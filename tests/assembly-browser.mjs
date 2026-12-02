@@ -16,6 +16,9 @@ try {
   let hold = false, held, truncate = false,malformedOnce=false;
   await page.route('**/api/ai', async route => {
     const prompt = route.request().postDataJSON().messages[0].content;
+    if (prompt.startsWith('Interpret the editor brief')) {
+      return route.fulfill({json:{content:[{type:'text',text:JSON.stringify({minCount:18,maxCount:18,minSeconds:3,maxSeconds:3,minTotal:null,maxTotal:null})}]}});
+    }
     const kind = prompt.includes('SOURCE CUES:\n') ? 'cues' : prompt.includes('CANDIDATE QUOTES:\n') ? 'story' : 'freeform';
     const items = kind === 'freeform' ? [] : JSON.parse(prompt.split(kind === 'cues' ? 'SOURCE CUES:\n' : 'CANDIDATE QUOTES:\n')[1].split('\nEditor brief:')[0].split('\nCorrect the previous format:')[0]);
     requests.push({ kind, items });
@@ -23,6 +26,9 @@ try {
     let result = kind === 'cues' ? { clips: [...new Set(items.map(c => c.assetKey))].map(key => {
       const own = items.filter(c => c.assetKey === key); return { from: own[0].id, to: own[Math.min(1, own.length - 1)].id, label: key + ' punchy quote', why: 'Strong opening' };
     }) } : kind === 'story' ? { sections: [{ title: 'Hook', clips: [items.at(-1).id] }, { title: 'Development', clips: [items[0].id] }] } : 'Retained chat output';
+    if (kind === 'cues' && prompt.includes('eighteen standalone quotes')) {
+      result = {clips:items.map(c=>({from:c.id,to:c.id,label:'Quote '+c.id,score:80}))};
+    }
     const reply = () => route.fulfill({ json: { content: [{ type: 'text', text: typeof result === 'string' ? result : JSON.stringify(result) }] } });
     if (truncate && items.length > 20) return route.fulfill({ json: { incomplete: true, content: [] } });
     if (hold) { held = { reply, items }; return; }
@@ -99,7 +105,22 @@ try {
   await seed(); await preset('timeline_get_clips'); truncate = true; const start = requests.length; await run();
   await expect(page.getByText(/Added 3 clips to Timeline/)).toBeVisible();
   expect(requests.slice(start).map(r => r.items.length)).toEqual([40, 20, 20, 5]);
-  truncate = false; fixture.media.one.words = fixture.media.two.words; fixture.media.one.cues = cues;
+  truncate = false;
+  await seed(); await preset('timeline_get_clips');
+  const brief = 'Find eighteen standalone quotes, each three seconds long';
+  await page.locator('textarea').filter({visible:true}).last().fill(brief);
+  await run(); await expect(page.getByText(/Added 18 clips to Timeline/)).toBeVisible();
+  await expect.poll(async () => (await read()).media.one.clips.length).toBe(19);
+  await undo(); await expect.poll(async () => (await read()).media.one.clips.length).toBe(1);
+  await page.keyboard.press('F3');
+  await page.getByRole('button',{name:'Find clips',exact:true}).click();
+  await page.locator('.modal input[placeholder]').fill(brief);
+  await page.locator('.modal').getByRole('button',{name:'Find',exact:true}).click();
+  await expect(page.locator('.findrow')).toHaveCount(18);
+  await page.getByRole('button',{name:'Add as clips',exact:true}).click();
+  await expect.poll(async () => (await read()).media.one.clips.length).toBe(19);
+  expect((await read()).media.one.clips.slice(1).every(c=>c.out-c.in===3 && c.cueRefs.length===1)).toBe(true);
+  fixture.media.one.words = fixture.media.two.words; fixture.media.one.cues = cues;
   // Export actual download, import it, and verify binary cache and every assembly.
   await seed(); await preset('story_suggestion'); await run(); await expect(page.getByText(/Added 2 source-linked cards/)).toBeVisible();
   await page.keyboard.press('F5'); await page.locator('.tlwrap').getByRole('button', { name: 'Fit', exact: true }).click();
