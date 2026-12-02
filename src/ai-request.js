@@ -4,7 +4,20 @@ export async function aiRequest(url,options,{thinking='off',onProgress=()=>{},js
   const signal=AbortSignal.any([...(options.signal?[options.signal]:[]),AbortSignal.timeout(timeoutMs)]);
   try {
     const response=await fetch(url,{...options,headers,body:JSON.stringify(body),signal});
-    if(!response.headers.get('content-type')?.includes('application/x-ndjson'))return response;
+    if (!response.headers.get('content-type')?.includes('application/x-ndjson')) {
+      if (response.redirected && new URL(response.url).pathname === '/auth/login')
+        throw new Error('Sign in again, then retry the AI request.');
+      const raw = await response.text();
+      let data;
+      try { data = JSON.parse(raw); }
+      catch {
+        const unavailable = [502, 503, 504].includes(response.status);
+        throw Object.assign(new Error(unavailable
+          ? 'The AI service is temporarily unavailable (HTTP ' + response.status + ').'
+          : 'The AI service returned an unreadable response (HTTP ' + response.status + ').'), { transient: unavailable });
+      }
+      return new Response(JSON.stringify(data), {status:response.status, headers:{'Content-Type':'application/json'}});
+    }
     const reader=response.body.getReader(),decoder=new TextDecoder();let pending='';
     try {
       while(true){const part=await reader.read();pending+=decoder.decode(part.value||new Uint8Array(),{stream:!part.done});const lines=pending.split('\n');pending=lines.pop();if(part.done&&pending){lines.push(pending);pending='';}

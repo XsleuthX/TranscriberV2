@@ -115,3 +115,8 @@ test('cancelling a progressive DeepSeek request aborts the upstream request afte
   controller.abort();await response.body.cancel().catch(()=>{});
   await Promise.race([cancelled,new Promise((resolve,reject)=>{const timer=setTimeout(()=>reject(new Error('DeepSeek cancellation was not forwarded')),2000);timer.unref();})]);
 });
+test('HTML gateway responses produce a retryable HTTP error even if labelled JSON',async t=>{
+  const {aiRequest}=await import('../src/ai-request.js');
+  t.mock.method(globalThis,'fetch',async()=>new Response('<!DOCTYPE html><title>Bad Gateway</title>',{status:502,headers:{'Content-Type':'application/json'}}));
+  await assert.rejects(aiRequest('/api/ai',{body:'{}'}),e=>e.transient && /HTTP 502/.test(e.message) && !e.message.includes('<'));
+});

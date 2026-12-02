@@ -3017,7 +3017,7 @@ export default function Transcriber() {
     return assemblySources({ media: { [key]: source } }, key, false, cueText, cueTime);
   };
   const askForQuotes = async (prompt, signal) => {
-    const response = await aiFetch(AI_URL, {
+    const send = () => aiFetch(AI_URL, {
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'x-ai-provider': aiProvider, 'x-ai-model': aiModel,
         ...(keys[aiKeyName] ? { 'x-user-key': keys[aiKeyName] } : {}) },
@@ -3025,6 +3025,14 @@ export default function Transcriber() {
         max_tokens: aiProvider === 'openai' && aiModel === 'gpt-3.5-turbo' ? 4096 : 8192,
         messages: [{ role: 'user', content: prompt }] })
     });
+    let response;
+    try { response = await send(); }
+    catch (error) {
+      if (!error.transient || signal?.aborted) throw error;
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      signal?.throwIfAborted();
+      response = await send();
+    }
     const data = await response.json();
     if (!response.ok || data.error) throw Error(data.error?.message || 'AI request failed.');
     if (data.incomplete) throw Object.assign(Error('The model returned an incomplete clip list.'), { incomplete:true });
@@ -3405,6 +3413,10 @@ export default function Transcriber() {
     pcmStore.current.delete(key);
     fileStore.current.set(key, file);
     patchAsset(key, { pcm: null, audioError: null, url: URL.createObjectURL(file), offline: false, ...(!collaboration.target ? { name: file.name } : {}), size: file.size, mimeType: file.type, mediaKind: file.type.startsWith("audio/") ? "audio" : "video", width: null, height: null });
+    if (history.current.media[key]?.cues?.length || history.current.media[key]?.cuesB?.length) {
+      setToast(`Relinked ${file.name}.`);
+      return;
+    }
     setToast(`Relinked ${file.name} — decoding audio…`);
     try {
       await prepareLocalAudio(key, file);

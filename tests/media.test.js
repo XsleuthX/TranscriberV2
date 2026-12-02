@@ -60,3 +60,19 @@ test('media chunks stage a complete camera file, isolate ownership and extract r
     assert.equal((await request('status')).status, 404);
   } finally { server.closeAllConnections(); await new Promise(r => server.close(r)); await middleware.close(); await rm(directory, { recursive: true, force: true }); }
 });
+test('hosted extraction reserves input and output before upload and releases capacity on delete', async t => {
+  const middleware = mediaMiddleware({RENDER:'true'});
+  const server = http.createServer((req,res)=>middleware(req,res,()=>res.end()));
+  await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));
+  t.after(async()=>{ server.closeAllConnections(); await new Promise(r=>server.close(r)); await middleware.close(); });
+  const base='http://127.0.0.1:'+server.address().port+'/api/media/';
+  const start=size=>fetch(base+'start',{method:'POST',body:JSON.stringify({size})});
+  assert.equal((await start(2*1024**3)).status,413);
+  const [a,b]=await Promise.all([start(700*1024**2),start(700*1024**2)]);
+  assert.deepEqual([a.status,b.status].sort(),[201,429]);
+  const ok=a.ok?a:b;
+  const {id}=await ok.json();
+  const cookie=ok.headers.get('set-cookie').split(';')[0];
+  assert.equal((await fetch(base+'delete?id='+id,{method:'DELETE',headers:{cookie}})).status,200);
+  assert.equal((await start(700*1024**2)).status,201);
+});

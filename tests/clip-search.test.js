@@ -46,3 +46,21 @@ test('prefers a feasible count over one broad overlapping quote, applies total r
       reply(prompt.includes('start inside c1 through') ? [quote(1,2,99),quote(1,1,95)] : [quote(42,42,98)]));
   assert.deepEqual(found.clips.map(p=>p.in),[0,205]);
 });
+test('a 30 minute podcast runtime is filled across the source with one first pass', async () => {
+  const source = cues(360);
+  const passages = new Set();
+  const brief = 'Find me the best quotes in the video, so that they can be pulled into a timeline that can be produced into a 30 minute podcast video.';
+  const found = await findSourceQuotes(source,brief,async prompt => {
+    if (prompt.startsWith('Interpret')) {
+      assert.ok(prompt.includes(brief));
+      return bounds({minTotal:1800,maxTotal:1800});
+    }
+    const batch = JSON.parse(prompt.split('SOURCE CUES:\n')[1].split('\nEditor brief:')[0]);
+    assert.ok(!passages.has(batch[0].id),'should read all passages before asking for more');
+    passages.add(batch[0].id);
+    return reply([{from:batch[0].id,to:batch.at(-1).id,label:'Selected quote'}]);
+  });
+  assert.ok(passages.size>1);
+  assert.equal(found.note,'');
+  assert.equal(found.clips.reduce((sum,c)=>sum+c.out-c.in,0),1800);
+});

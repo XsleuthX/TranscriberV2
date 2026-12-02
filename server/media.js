@@ -4,6 +4,7 @@ import { createReadStream } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { extractionBudget } from './extraction-budget.js';
 import ffmpeg from 'ffmpeg-static';
 import { sameOrigin, json, readBody } from './access.js';
 
@@ -11,7 +12,7 @@ export function mediaMiddleware(env = {}) {
   const jobs = new Map(), queue = []; let running = false;
   const maxSize = Number(env.MAX_MEDIA_BYTES) || 5 * 1024 ** 3;
   const ownerOf = req => /(?:^|;\s*)transcriber_media=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
-  async function remove(job) { jobs.delete(job.id); await rm(job.folder, { recursive: true, force: true }); }
+  async function remove(job) { jobs.delete(job.id); await rm(job.folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); job.space.release(); }
   async function work() {
     if (running) return;
     running = true;
@@ -57,8 +58,13 @@ export function mediaMiddleware(env = {}) {
         if (jobs.size >= 12) return json(res, 429, { error: 'Audio preparation is busy. Try again after current imports finish.' });
         const owner = ownerOf(req) || randomBytes(24).toString('hex');
         if (!ownerOf(req)) res.setHeader('Set-Cookie', `transcriber_media=${owner}; HttpOnly; SameSite=Strict; Path=/api/media; Max-Age=43200${env.APP_ORIGIN?.startsWith('https:') ? '; Secure' : ''}`);
-        const id = randomBytes(24).toString('hex'), folder = await mkdtemp(path.join(env.MEDIA_TEMP_DIR || tmpdir(), 'transcriber-media-'));
-        job = { id, owner, folder, input: path.join(folder, 'input'), audio: path.join(folder, 'audio.f32'), size: body.size, received: 0, state: 'uploading', touched: Date.now() };
+        const space = extractionBudget(env);
+        space.add(body.size + 7201 * 16000 * 4 + 1024 * 1024);
+        const id = randomBytes(24).toString('hex');
+        let folder;
+        try { folder = await mkdtemp(path.join(env.MEDIA_TEMP_DIR || tmpdir(), 'transcriber-media-')); }
+        catch (error) { space.release(); throw error; }
+        job = { id, owner, space, folder, input: path.join(folder, 'input'), audio: path.join(folder, 'audio.f32'), size: body.size, received: 0, state: 'uploading', touched: Date.now() };
         jobs.set(id, job);
         return json(res, 201, { id });
       }

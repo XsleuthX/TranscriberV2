@@ -10,6 +10,7 @@ import { mkdtemp, rm, stat } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
+import { extractionBudget } from './extraction-budget.js';
 import ffmpeg from 'ffmpeg-static';
 
 const API = 'https://app.iconik.io/API';
@@ -131,7 +132,7 @@ export function iconikMiddleware(env = {}, deps = {}) {
     if (!sameOrigin(req, env)) return json(res, 403, { error: 'Open the app from its configured address.' });
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-    let folder;
+    let folder, space;
     try {
       if (pathname === '/api/iconik/connect' && req.method === 'POST') {
         const body = await bodyJson(req);
@@ -167,12 +168,15 @@ export function iconikMiddleware(env = {}, deps = {}) {
         await pipeline(response, res);
         return;
       }
+      space = extractionBudget(env);
+      space.add(1073741824 + 1024 * 1024);
       folder = await mkdtemp(path.join(tmpdir(), 'transcriber-iconik-'));
       const input = path.join(folder, 'proxy'), output = path.join(folder, 'audio.f32');
       const response = await upstream(assetId, proxyId, session, {}, controller.signal);
       if (response.statusCode !== 200) { response.resume(); throw new Error(`Audio download failed (HTTP ${response.statusCode}).`); }
       let bytes = 0;
       const limit = new Transform({ transform(chunk, encoding, done) {
+        try { space.add(chunk.length); } catch (error) { return done(error); }
         bytes += chunk.length;
         done(bytes > 4 * 1024 ** 3 ? new Error('Proxy exceeds the 4 GB extraction limit. Select a smaller proxy.') : null, chunk);
       } });
@@ -190,10 +194,11 @@ export function iconikMiddleware(env = {}, deps = {}) {
       res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Length', info.size);
       await pipeline(createReadStream(output), res);
     } catch (error) {
-      if (!res.headersSent && !res.destroyed) json(res, 400, { error: error.message });
+      if (!res.headersSent && !res.destroyed) json(res, error.status || 400, { error: error.message });
       else res.destroy();
     } finally {
-      if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).catch(() => {});
+      if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).then(() => space?.release()).catch(() => {});
+      else space?.release();
     }
   };
 }
