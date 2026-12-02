@@ -23,6 +23,7 @@ import { textMatches, replaceText, timedText, replaceTimedWords } from './text-r
 import { useDocumentHistory } from './document-history.js';
 import { splitCueText, caretText } from './cue-split.js';
 import { AI_PRESETS, reviewTargets, reviewBatches, parseReview } from './ai-review.js';
+import { findSourceQuotes } from './clip-search.js';
 import { assemblySources, assemblyBatches, readAssemblyJSON, parseQuotePicks, parseStoryPlan } from './ai-assembly.js';
 import { exportProjectJSON, importProjectJSON } from './project-json.js';
 import { AIReviewContext, ReviewHint } from './AIReviewHints.jsx';
@@ -3008,69 +3009,69 @@ export default function Transcriber() {
     return () => window.removeEventListener("mouseup", up);
   }, []);
 
+  const clipFinderController = useRef(null);
+  const finderItems = (key, selectedTrack) => {
+    const asset = history.current.media[key];
+    if (!asset) return [];
+    const source = selectedTrack === 'B' ? { ...asset, cues: asset.cuesB || [] } : asset;
+    return assemblySources({ media: { [key]: source } }, key, false, cueText, cueTime);
+  };
+  const askForQuotes = async (prompt, signal) => {
+    const response = await aiFetch(AI_URL, {
+      method: 'POST', signal,
+      headers: { 'Content-Type': 'application/json', 'x-ai-provider': aiProvider, 'x-ai-model': aiModel,
+        ...(keys[aiKeyName] ? { 'x-user-key': keys[aiKeyName] } : {}) },
+      body: JSON.stringify({ model: aiProvider === 'anthropic' ? 'claude-sonnet-4-6' : aiModel,
+        max_tokens: aiProvider === 'openai' && aiModel === 'gpt-3.5-turbo' ? 4096 : 8192,
+        messages: [{ role: 'user', content: prompt }] })
+    });
+    const data = await response.json();
+    if (!response.ok || data.error) throw Error(data.error?.message || 'AI request failed.');
+    if (data.incomplete) throw Object.assign(Error('The model returned an incomplete clip list.'), { incomplete:true });
+    return (data.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
+  };
+  useEffect(() => {
+    return () => clipFinderController.current?.abort();
+  }, [activeAsset, editTrack, modal?.kind]);
   const runClipFinder = async () => {
-    if (!cues.length) { setToast("Transcribe or import subtitles first."); return; }
+    const items = finderItems(activeAsset, editTrack);
+    if (!items.length) { setToast('Transcribe or import timed subtitles first.'); return; }
     if (TRANSCRIBE_URL && !envKeys[aiKeyName] && !keys[aiKeyName]) { setKeyModal({ provider: aiKeyName }); return; }
-    setClipFind((c) => ({ ...c, busy: true, results: [] }));
+    clipFinderController.current?.abort();
+    const controller = new AbortController();
+    clipFinderController.current = controller;
+    const signature = JSON.stringify(items);
+    setClipFind(c => ({ ...c, busy:true, status:'Reading transcript…', results:[], picked:new Set() }));
     try {
-      const lines = cues.map((c, i) => {
-        const t = cueTime(c, words);
-        return `[${i}] ${tc(t.start)} (${Math.round(t.end - t.start)}s) ${cueText(c, words)}`;
-      }).join("\n");
-
-      const res = await aiFetch(AI_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json", "x-ai-provider": aiProvider, "x-ai-model": aiModel,
-          ...(keys[aiKeyName] ? { "x-user-key": keys[aiKeyName] } : {}) },
-        body: JSON.stringify({
-          model: aiProvider === "anthropic" ? "claude-sonnet-4-6" : aiModel, max_tokens: aiProvider === "openai" && aiModel === "gpt-3.5-turbo" ? 4096 : 8192,
-          messages: [{ role: "user", content:
-            `You are helping a video editor find usable segments in a transcript.\n` +
-            `Brief: ${clipFind.brief || "find the strongest, most quotable segments"}\n\n` +
-            `Each line below is one subtitle cue, numbered. Choose segments that stand alone ` +
-            `when cut: start on a sentence start, end on a sentence end, roughly 5–30 seconds.\n` +
-            `Return ONLY a JSON object with a "clips" array of at most 8 objects, no prose or markdown:\n` +
-            `{"clips":[{"from":0,"to":1,"label":"Short clip title","why":"A strong opening"}]}\n\n` +
-            lines }],
-        }),
-      });
-      if (res.status === 501) { setKeyModal({ provider: aiKeyName }); throw new Error("Provider key required."); }
-      const data = await res.json();
-      if (data?.error) throw new Error(modelHint(res.status, data.error.message));
-      if (data.incomplete) throw new Error("The reply is incomplete. Request fewer lines or clips before applying it.");
-      const raw = data.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-      const decoded = extractJson(raw), parsed=Array.isArray(decoded)?decoded:decoded.clips;
-      if(!Array.isArray(parsed)||parsed.length>8||parsed.some(p=>!p||!Number.isInteger(p.from)||!Number.isInteger(p.to)||p.from<0||p.to<p.from||p.to>=cues.length))throw new Error('Expected clips with valid cue number ranges from this source.');
-      const results = parsed.map((p2, i) => {
-        const from = Math.max(0, Math.min(cues.length - 1, Number(p2.from)));
-        const to = Math.max(from, Math.min(cues.length - 1, Number(p2.to)));
-        const a = cueTime(cues[from], words), b = cueTime(cues[to], words);
-        return {
-          id: `f${i}`, from, to, in: a.start, out: b.end,
-          label: String(p2.label || `Clip ${i + 1}`).slice(0, 60),
-          why: String(p2.why || ""),
-          text: cues.slice(from, to + 1).map((c) => cueText(c, words)).join(" "),
-        };
-      }).filter((r) => r.out > r.in);
-
-      setClipFind((c) => ({ ...c, busy: false, results, picked: new Set(results.map((r) => r.id)) }));
-      if (!results.length) setToast("No usable segments came back — try a more specific brief.");
-    } catch (err) {
-      setClipFind((c) => ({ ...c, busy: false }));
-      setToast(`Clip finder failed: ${err?.message || err}`);
+      const found = await findSourceQuotes(items, clipFind.brief, prompt => askForQuotes(prompt, controller.signal),
+        status => setClipFind(c => ({ ...c, status })));
+      controller.signal.throwIfAborted();
+      if (JSON.stringify(finderItems(activeAsset, editTrack)) !== signature) throw Error('The source changed. Run Find again.');
+      const results = found.clips.map((clip,i) => ({ ...clip, id:'f'+i }));
+      setClipFind(c => ({ ...c, results, picked:new Set(results.map(r=>r.id)), source:activeAsset, track:editTrack,
+        signature, status: found.note || (results.length ? '' : 'No matching quotes found.') }));
+    } catch (error) {
+      if (!controller.signal.aborted) setClipFind(c => ({ ...c, status:'Clip search failed: ' + error.message }));
+    } finally {
+      if (clipFinderController.current === controller) setClipFind(c => ({ ...c, busy:false }));
     }
   };
 
   const addFoundClips = (alsoStory) => {
+    if (clipFind.source !== activeAsset || clipFind.track !== editTrack ||
+        JSON.stringify(finderItems(activeAsset, editTrack)) !== clipFind.signature) {
+      setClipFind(c => ({...c, results:[], picked:new Set(), status:'Source or track changed. Run Find again.'}));
+      return;
+    }
     const chosen = clipFind.results.filter((r) => clipFind.picked.has(r.id));
     if (!chosen.length) return;
     setClips((cs) => [...cs, ...chosen.map((r, i) => ({
-      id: `ai_${Date.now()}_${i}`, in: r.in, out: r.out, label: r.label,
+      id: `ai_${Date.now()}_${i}`, in: r.in, out: r.out, label: r.label, cueRefs:r.cueRefs, notes:r.why,
       color: CLIP_COLORS[(cs.length + i) % CLIP_COLORS.length], enabled: true,
     }))]);
     if (alsoStory) {
       const built = chosen.map((r) => {
-        const ids = cues.slice(r.from, r.to + 1).map((c) => c.id);
+        const ids = r.cueRefs;
         return makeCard({ kind: "cue", col: "video", title: r.label, cueRefs: ids, sourceCueRefs: ids,
           sin: r.in, sout: r.out, notes: r.why });
       });
@@ -3271,29 +3272,38 @@ export default function Transcriber() {
       throw last;
     };
     try {
-      const batches = [...new Set(sourceItems.map(item => item.assetKey))].flatMap(key =>
-        assemblyBatches(sourceItems.filter(item => item.assetKey === key).map(item => ({ ...item, text: item.text.slice(0, 4000) }))));
-      const candidates = [], seen = new Set();
-      for (let index = 0; index < batches.length; index++) {
-        const batch = batches[index];
-        setAi(a => ({ ...a, status: 'Finding quotes: batch ' + (index + 1) + ' / ' + batches.length }));
-        let picks;
-        try {
-          picks = await requestJSON('Choose up to 4 interesting, punchy, self-contained quote ranges from these consecutive cues. Prefer complete sentences, roughly 5–30 seconds, meaningful to the brief. ' +
-            'Return ONLY JSON {"clips":[{"from":"c1","to":"c3","label":"Short title","why":"Why this quote matters"}]}. Both endpoints must be in this batch and from the same media. Return an empty clips array if nothing is useful.\nSOURCE CUES:\n' + JSON.stringify(batch),
-            text => parseQuotePicks(text, sourceItems.filter(item => batch.some(b => b.id === item.id))));
-        } catch (error) {
-          if (error.incomplete && batch.length > 1) {
-            const middle = Math.ceil(batch.length / 2); batches.splice(index, 1, batch.slice(0, middle), batch.slice(middle)); index--; continue;
+      let candidates = [], note = '';
+      if (!story) {
+        const found = await findSourceQuotes(sourceItems, assemblyBrief,
+          prompt => askForQuotes(prompt, aiRequestController.current?.signal),
+          status => setAi(a => ({ ...a, status })));
+        candidates = found.clips;
+        note = found.note;
+      } else {
+        const batches = [...new Set(sourceItems.map(item => item.assetKey))].flatMap(key =>
+          assemblyBatches(sourceItems.filter(item => item.assetKey === key).map(item => ({ ...item, text: item.text.slice(0, 4000) }))));
+        const seen = new Set();
+        for (let index = 0; index < batches.length; index++) {
+          const batch = batches[index];
+          setAi(a => ({ ...a, status: 'Finding quotes: batch ' + (index + 1) + ' / ' + batches.length }));
+          let picks;
+          try {
+            picks = await requestJSON('Choose up to 4 interesting, punchy, self-contained quote ranges from these consecutive cues. Prefer complete sentences, roughly 5–30 seconds, meaningful to the brief. ' +
+              'Return ONLY JSON {"clips":[{"from":"c1","to":"c3","label":"Short title","why":"Why this quote matters"}]}. Both endpoints must be in this batch and from the same media. Return an empty clips array if nothing is useful.\nSOURCE CUES:\n' + JSON.stringify(batch),
+              text => parseQuotePicks(text, sourceItems.filter(item => batch.some(b => b.id === item.id))));
+          } catch (error) {
+            if (error.incomplete && batch.length > 1) {
+              const middle = Math.ceil(batch.length / 2); batches.splice(index, 1, batch.slice(0, middle), batch.slice(middle)); index--; continue;
+            }
+            throw error;
           }
-          throw error;
-        }
-        for (const pick of picks) {
-          const id = JSON.stringify([pick.assetKey, pick.cueRefs]);
-          if (!seen.has(id)) { seen.add(id); candidates.push({ ...pick, id: 'q' + (candidates.length + 1) }); }
+          for (const pick of picks) {
+            const id = JSON.stringify([pick.assetKey, pick.cueRefs]);
+            if (!seen.has(id)) { seen.add(id); candidates.push({ ...pick, id: 'q' + (candidates.length + 1) }); }
+          }
         }
       }
-      if (!candidates.length) { setAi(a => ({ ...a, busy: false, status: 'No suitable quote ranges found. Try a more specific brief.' })); return; }
+      if (!candidates.length) { setAi(a => ({ ...a, busy: false, status: note || 'No suitable quote ranges found. Try a more specific brief.' })); return; }
       let sections;
       if (story) {
         let shortlist = candidates;
@@ -3338,7 +3348,7 @@ export default function Transcriber() {
           id: 'ai_clip_' + crypto.randomUUID(), in: pick.in, out: pick.out, label: pick.label, cueRefs: pick.cueRefs,
           notes: pick.why, color: CLIP_COLORS[(m[sourceKey].clips.length + index) % CLIP_COLORS.length], enabled: true }))] } }));
         setActiveAsset(sourceKey); setWs('timeline');
-        setAi(a => ({ ...a, busy: false, status: 'Added ' + candidates.length + ' clips to Timeline for ' + history.current.media[sourceKey].name + '. Existing clips kept. Undo is available.' }));
+        setAi(a => ({ ...a, busy: false, status: 'Added ' + candidates.length + ' clips to Timeline for ' + history.current.media[sourceKey].name + '. ' + note + ' Undo is available.' }));
       }
     } catch (error) { setAi(a => ({ ...a, busy: false, status: 'Assembly failed: ' + error.message + ' Existing work kept.' })); }
   };
@@ -3996,7 +4006,7 @@ export default function Transcriber() {
                 <Crosshair size={15} /> Snap
               </button>
               <span className="sep" />
-              <button className="tb" onClick={() => setModal({ kind: "clipfind" })}>
+              <button className="tb" onClick={() => { setClipFind(c => ({ ...c, busy:false, results:[], picked:new Set(), status:'' })); setModal({ kind: "clipfind" }); }}>
                 <Sparkles size={15} /> Find clips
               </button>
             </>
@@ -5332,7 +5342,7 @@ export default function Transcriber() {
               <div className="srch">
                 <Sparkles size={13} color="#9AA0A6" />
                 <input value={clipFind.brief} autoFocus
-                  placeholder="e.g. the strongest soundbites about jobs and AI"
+                  placeholder="e.g. 15 standalone quotes about jobs and AI, 20–35 seconds each"
                   onChange={(e) => setClipFind((c) => ({ ...c, brief: e.target.value }))}
                   onKeyDown={(e) => { if (e.key === "Enter" && !clipFind.busy) runClipFinder(); }} />
               </div>
@@ -5342,7 +5352,8 @@ export default function Transcriber() {
             </div>
 
             <div className="mlist">
-              {!clipFind.results.length && !clipFind.busy && (
+              {clipFind.status && <p role="status" className="note">{clipFind.status}</p>}
+              {!clipFind.status && !clipFind.results.length && !clipFind.busy && (
                 <div style={{ padding: 34, textAlign: "center", color: "var(--ink-3)", fontSize: 12.5 }}>
                   {cues.length ? `${cues.length} cues ready to search.` : "No subtitles on this asset yet."}
                 </div>
