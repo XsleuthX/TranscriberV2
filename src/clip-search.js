@@ -90,6 +90,7 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
       'Interpret the editor brief. Return ONLY JSON with all six nullable fields: ' +
       JSON.stringify(emptyLimits) + '. Count means number of clips across the whole source. ' +
       'Seconds means length of EACH clip. Total means combined running time in seconds. ' +
+      'A 30 minute podcast video means 1800 seconds of combined material, with both per-clip seconds null unless separately specified. ' +
       'Convert units and spelled-out numbers. Exact requests set both bounds equal. For an approximate duration use ±15% unless a tolerance is given. ' +
       'Use null for unspecified bounds. Never infer a count or duration from a topic, timestamp, or source length.\nEditor brief: ' + brief, readLimits);
   }
@@ -97,6 +98,8 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
   const candidates = [];
   const wire = batch => batch.map(({id, assetKey, start, end, text}) => ({id, assetKey, start, end, text:text.slice(0,4000)}));
   const positions = new Map(items.map((item,i) => [item.id,i]));
+  const remainingPassages = [];
+  let fillingRuntime = false;
   for (let i = 0; i < batches.length; i++) {
     const core = batches[i];
     const batch = [...core];
@@ -106,7 +109,9 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
       const boundary = batch.at(-1).end;
       for (let j = positions.get(batch.at(-1).id) + 1; j < items.length && batch.at(-1).end < boundary + horizon; j++) batch.push(items[j]);
     }
-    const local = [];
+    const local = fillingRuntime ? candidates.filter(pick => pick.from >= core[0].index && pick.from <= core.at(-1).index) : [];
+    const known = local.length;
+    if (fillingRuntime && selectQuotes(candidates, limits).total + 0.001 >= limits.minTotal) break;
     let retry = false;
     for (;;) {
       progress('Finding quotes in passage ' + (i + 1) + ' of ' + batches.length + '…');
@@ -131,14 +136,21 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
       for (const pick of decoded.picks) {
         if (pick.from <= core.at(-1).index && !local.some(other=>other.from===pick.from && other.to===pick.to)) local.push(pick);
       }
-      const {chosen,total} = selectQuotes(local, limits);
-      const needMore = chosen.length < (limits.minCount ?? 0) || total + 0.001 < (limits.minTotal ?? 0);
+      const {chosen} = selectQuotes(local, limits);
+      const total = fillingRuntime ? selectQuotes([...candidates, ...local.slice(known)], limits).total : 0;
+      const needMore = chosen.length < (limits.minCount ?? 0) || (fillingRuntime && total + 0.001 < limits.minTotal);
       if ((needMore && local.length > previous && chosen.length < core.length) || (decoded.invalid && !retry)) {
         retry = true;
         continue;
       }
-      candidates.push(...local);
+      candidates.push(...local.slice(known));
+      if (!fillingRuntime && limits.minTotal && local.length && chosen.length < core.length) remainingPassages.push(core);
       break;
+    }
+    if (!fillingRuntime && i === batches.length - 1 && limits.minTotal &&
+        selectQuotes(candidates, limits).total + 0.001 < limits.minTotal) {
+      fillingRuntime = true;
+      for (const passage of remainingPassages) batches.push(passage);
     }
   }
   const { chosen, total } = selectQuotes(candidates, limits);

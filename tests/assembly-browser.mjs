@@ -13,11 +13,16 @@ try {
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/fixture/playback.mp4', async route => route.fulfill({ contentType: 'video/mp4', body: await fs.readFile(playback) }));
   await page.route('**/api/keys', route => route.fulfill({ json: { anthropic: true } }));
+  let gatewayOnce = false;
   let hold = false, held, truncate = false,malformedOnce=false;
   await page.route('**/api/ai', async route => {
     const prompt = route.request().postDataJSON().messages[0].content;
     if (prompt.startsWith('Interpret the editor brief')) {
       return route.fulfill({json:{content:[{type:'text',text:JSON.stringify({minCount:18,maxCount:18,minSeconds:3,maxSeconds:3,minTotal:null,maxTotal:null})}]}});
+    }
+    if (gatewayOnce && prompt.includes('SOURCE CUES:')) {
+      gatewayOnce = false;
+      return route.fulfill({status:502,contentType:'text/html',body:'<!DOCTYPE html><title>Bad Gateway</title>'});
     }
     const kind = prompt.includes('SOURCE CUES:\n') ? 'cues' : prompt.includes('CANDIDATE QUOTES:\n') ? 'story' : 'freeform';
     const items = kind === 'freeform' ? [] : JSON.parse(prompt.split(kind === 'cues' ? 'SOURCE CUES:\n' : 'CANDIDATE QUOTES:\n')[1].split('\nEditor brief:')[0].split('\nCorrect the previous format:')[0]);
@@ -108,6 +113,7 @@ try {
   truncate = false;
   await seed(); await preset('timeline_get_clips');
   const brief = 'Find eighteen standalone quotes, each three seconds long';
+  gatewayOnce = true;
   await page.locator('textarea').filter({visible:true}).last().fill(brief);
   await run(); await expect(page.getByText(/Added 18 clips to Timeline/)).toBeVisible();
   await expect.poll(async () => (await read()).media.one.clips.length).toBe(19);

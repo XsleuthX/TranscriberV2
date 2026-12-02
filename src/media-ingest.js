@@ -33,7 +33,14 @@ export async function readMedia(file, progress) {
 }
 export async function serverSamples(file, progress) {
   const request = async (route, options) => {
-    const response = await fetch('/api/media/' + route, options);
+    const url = '/api/media/' + route;
+    let response = await fetch(url, options);
+    // Status and cleanup are safe to repeat. A chunk may already have been written.
+    if ((!options?.method || options.method === 'DELETE') && [502, 503, 504].includes(response.status)) {
+      await response.body?.cancel();
+      await new Promise(resolve => setTimeout(resolve, 1500));
+      response = await fetch(url, options);
+    }
     if (!response.ok) {
       const data = await response.json().catch(() => ({}));
       throw new Error(data.error?.message || data.error || `Audio extraction failed (HTTP ${response.status}).`);
@@ -62,5 +69,5 @@ export async function serverSamples(file, progress) {
       await new Promise(r => setTimeout(r, 500));
     }
     throw new Error('Audio extraction timed out. Try again.');
-  } finally { await fetch('/api/media/delete?id=' + id, { method: 'DELETE' }).catch(() => {}); }
+  } finally { await request('delete?id=' + id, { method: 'DELETE' }).catch(() => {}); }
 }
