@@ -50,6 +50,27 @@ test('Project JSON round-trips both subtitles, source links, Story, tracks, edit
   }
   assert.deepEqual(imported.media.two.transcriptionSource,original.media.two.transcriptionSource);
 });
+test('multi-megabyte audio and reference Story cards survive export and re-import', () => {
+  const original = project();
+  const audio = new Uint8Array(12 * 1024 * 1024 + 2);
+  for (let i = 0; i < audio.length; i++) audio[i] = i % 251;
+  original.media.two.pcm = audio.buffer;
+  original.rows[0].cards[0].aiAssembly = {
+    model: 'gpt-6.3-astra', mode: 'reconstruct', reference: 'two', start: 2, end: 8
+  };
+  const restored = importProjectJSON(exportProjectJSON(original));
+  assert.deepEqual(restored.rows, original.rows);
+  assert.deepEqual(new Uint8Array(restored.media.two.pcm), audio);
+});
+test('cached audio validation rejects embedded padding, whitespace and invalid final padding', () => {
+  const data = JSON.parse(exportProjectJSON(project()));
+  const pcm = data.project.media.one.pcm;
+  const valid = pcm.data;
+  for (const bad of ['=' + valid.slice(1), ' ' + valid.slice(1), valid.slice(0, -1) + 'A', valid + 'AAAA']) {
+    pcm.data = bad;
+    assert.throws(() => importProjectJSON(JSON.stringify(data)), /Invalid cached audio encoding/);
+  }
+});
 test('Invalid JSON/schema, unsafe keys, duplicate IDs, invalid references and corrupt audio fail before import', () => {
   const valid = JSON.parse(exportProjectJSON(project()));
   for (const change of [p => p.version = 999, p => p.project.media.one.cues.push(p.project.media.one.cues[0]),

@@ -23,6 +23,21 @@ test('GPT-6.1 Sol uses Responses, preserves instructions, and returns only answe
   const res = await fetch(base + '/api/ai', { method: 'POST', headers: { 'x-ai-provider': 'openai', 'x-ai-model': 'gpt-6.1-sol', 'x-user-key': 'fixture' }, body: JSON.stringify({ system: 'Translate faithfully.', messages: [{ role: 'user', content: 'Text' }] }) });
   assert.deepEqual(await res.json(), { content: [{ type: 'text', text: 'Translation.' }] });
 });
+test('current GPT text choices reach Responses with the selected model', async t => {
+  const base = await serve(t, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    const {model} = JSON.parse(options.body);
+    return Response.json({ output: [{ type: 'message', content: [{ type: 'output_text', text: model }] }] });
+  });
+  for (const model of ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6.2-sol', 'gpt-6.1-terra']) {
+    const response = await fetch(base + '/api/ai', {
+      method: 'POST', headers: { 'x-ai-provider': 'openai', 'x-ai-model': model, 'x-user-key': 'fixture' },
+      body: JSON.stringify({ messages: [{ role: 'user', content: 'Review transcript.' }] })
+    });
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).content[0].text, model);
+  }
+});
 test('speech models send compatible formats and real selected IDs; text models reject speech calls', async t => {
   const seen = [];
   const base = await serve(t, async (url, options) => {

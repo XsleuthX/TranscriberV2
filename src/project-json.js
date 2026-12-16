@@ -22,11 +22,17 @@ function encodePCM(buffer) {
 function decodePCM(value) {
   if (!object(value) || value.encoding !== 'pcm16-base64' || typeof value.data !== 'string' ||
     !Number.isSafeInteger(value.byteLength) || value.byteLength < 0 || value.byteLength % 2 ||
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(value.data) ||
-    Math.floor(value.data.length * 3 / 4) - (value.data.endsWith('==') ? 2 : value.data.endsWith('=') ? 1 : 0) !== value.byteLength)
+    value.data.length !== 4 * Math.ceil(value.byteLength / 3))
     fail('Invalid cached audio encoding.');
+  // A repeated group over an entire recording can overflow the regexp stack.
+  // Verify padding once, then validate each bounded chunk before decoding it.
+  const padding = (3 - value.byteLength % 3) % 3;
+  if (!value.data.endsWith('='.repeat(padding))) fail('Invalid cached audio encoding.');
+  const payloadLength = value.data.length - padding;
   const bytes = new Uint8Array(value.byteLength); let at = 0;
   for (let offset = 0; offset < value.data.length; offset += 32768) {
+    const payload = value.data.slice(offset, Math.min(offset + 32768, payloadLength));
+    if (/[^A-Za-z0-9+/]/.test(payload)) fail('Invalid cached audio encoding.');
     const chunk = atob(value.data.slice(offset, offset + 32768));
     for (let i = 0; i < chunk.length; i++) bytes[at++] = chunk.charCodeAt(i);
   }
