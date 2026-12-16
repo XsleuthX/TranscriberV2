@@ -1,5 +1,40 @@
 # Transcriber v2.42 - visible collaboration and comments
 
+## Analyze Reference Video
+
+Open **AI Assistant → Analyze Reference Video**. Select a connected video from
+Media Pool or choose **Import video**. Import adds the file to Media Pool even
+if you later cancel analysis. Other AI presets keep their own provider and model.
+
+| Output | Result in Story |
+| --- | --- |
+| Reconstruct original | Visual cards linked to the reference. With Dialogue enabled, available Sub A cues are linked locally to the beat where each cue starts. |
+| Extract template | Unlinked shot prompts and audio directions scaled to the target length. |
+| Rewrite for a new subject | A new script based on your editorial brief. Record suggested interviews and narration separately. |
+| Assemble my footage | Choose up to five other videos. The app shares their Sub A transcripts and up to six sample frames each. Check visual matches carefully. Unmatched beats are labelled “Shot needed”. |
+
+Choose the detail, language, script elements and target length. **Analyze video**
+uses a billed OpenAI API request. Enter a key in the dialog, use your existing
+OpenAI session key or configure OPENAI_API_KEY on the server. The account needs
+access to gpt-6.3-astra. Review the reference timestamps and proposed Story
+timing. **Add to Story** appends a section in one Undo step. **Back** lets you
+change settings and run a new paid analysis. Closing discards the preview.
+Unlinked plans need footage before they can produce a playable timeline.
+
+The app stages the selected file on the Transcriber server in chunks. FFmpeg
+creates a 12 fps MP4 proxy up to 768 × 432 with mono audio when available.
+Shot-by-shot mode also supplies scene-change hints. The server uploads the
+proxy to OpenAI with a one-hour expiry, requests deletion after use and sends
+the brief and selected matching data to the Responses API with storage disabled.
+Cancellation cannot undo prior processing or charges. The estimate covers a
+single pass of the proxy at the requested sampling rate. Actual reads, text,
+other sources and output affect the bill. Review cuts, coverage and dialogue.
+Long videos may need shorter excerpts to fit the proxy and response limits.
+See [OpenAI video understanding](https://developers.openai.com/api/docs/guides/tools-video-understanding).
+
+Run `npm run build` and `npm run test:reference-browser` to exercise this workflow
+using a generated test clip, real FFmpeg and a simulated provider.
+
 The **Live collaboration** strip shows participant colours and their current
 workspace. Click a participant to locate their selection. Transcript, Subtitle
 and Story support coloured text selections/carets; Timeline and Multi-Timeline
@@ -77,7 +112,8 @@ actual source cues; the model supplies selections, section order and labels.
 Existing work stays intact, and each addition is one Undo action. A source edit
 while the request is running rejects the stale result. Switching footage cannot
 redirect clips to a different source. Multi-Timeline Review has been removed.
-AI analysis uses transcript text, not audiovisual analysis. Review every cut.
+Get Clips and Story Suggestion use transcript text. Analyze Reference Video
+uses audiovisual input. Review every cut.
 
 File → Export Project JSON saves source metadata, words, both subtitle tracks,
 source clips, Story cards and references, Multi-Timeline tracks/clips/markers,

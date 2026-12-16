@@ -6,6 +6,8 @@ import { sharedDocument } from './collaboration-core.js';
 import CollaborationWorkspace from './CollaborationWorkspace.jsx';
 import { editTranscript } from './transcript-edit.js';
 import BatchTranscribe from './BatchTranscribe.jsx';
+import ReferenceVideo from './ReferenceVideo.jsx';
+import { shotLabels } from './reference-plan.js';
 import {serialScheduler,transcribeQueue,cacheAudio} from './media-queue.js';
 import { aiRequest } from './ai-request.js';
 import { DEEPSEEK_MODELS } from './deepseek-models.js';
@@ -457,7 +459,7 @@ function buildSecondWords() {
 }
 const SPEAKERS = { S1: { name: "Archivist", color: "#35A7B8" }, S2: { name: "Interviewer", color: "#C4456B" } };
 const DEFAULT_RULES = { maxChars: 42, maxDur: 5.5, gapBreak: 0.7, targetCps: 17 };
-const SHOT_LABELS = ["Main Shot", "B-Roll", "Cutaway", "Interview", "Archive", "Studio"];
+const SHOT_LABELS = shotLabels;
 const CAPTION_TYPES = ["Lower Third", "Title Card", "Subtitle", "Credit"];
 const AUDIO_KINDS = [["vo", "VO 旁白", "A3"], ["music", "Music 音乐", "A4"], ["sfx", "SFX 音效", "A2"]];
 const KIND_COLOR = { cue: "#35A7B8", clip: "#7A5CB8", caption: "#C9973F", generic: "#828B98", audio: "#6FA35C" };
@@ -2236,13 +2238,16 @@ export default function Transcriber() {
     rows.forEach((row) => {
       const cards = row.cards || [];
       const visuals = cards.filter((c) => (c.col || "video") !== "audio");
-      const audio = cards.filter((c) => (c.col || "video") === "audio");
+      const audio = cards.filter(c => c.col === "audio" && (!c.aiAssembly?.reference ||
+        (c.assetKey && !(c.aiAssembly.embeddedAudio && visuals.some(v => v.assetKey === c.assetKey)))));
       const rowStart = cursor;
 
       visuals.forEach((c) => {
         const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
         const { start, end } = cardRange(c, cc, cw);
         const d = end>start?end-start:0.5;
+        // Unfilmed reference beats reserve time without pointing at unrelated footage.
+        if (c.aiAssembly?.reference && !c.assetKey) { cursor += d; return; }
         const gid = `g_${out.length}`;
         const base = { assetKey: c.assetKey, groupId: gid, storyCardId: c.id, sin: start, sout: end, pin: cursor, pout: cursor + d };
         if (c.kind === "caption") {
@@ -2269,6 +2274,10 @@ export default function Transcriber() {
       }));
       if (cursor === rowStart && audio.length) cursor = rowEnd;
     });
+    if (!out.length && rows.some(row=>row.cards.some(c=>c.aiAssembly?.reference))) {
+      setToast("Link footage to your planned shots before pushing to Multi-Timeline.");
+      return;
+    }
     mtlCommit((d) => ({ ...d, clips: out }));
     setMtlSel(new Set());
     setWs("multi");
@@ -3611,6 +3620,7 @@ export default function Transcriber() {
       setToast(failures.length ? "Audio preparation failed for " + failures.length + " file(s): " + failures[0].reason.message
         : "Audio ready. Run Transcribe from the drawer.");
     });
+    return Object.keys(added)[0];
   };
   const onSrt = async (e, tk = "A") => {
     const f = e.target.files?.[0];
@@ -3704,6 +3714,7 @@ export default function Transcriber() {
     const h = (e) => {
       const typing = e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
       if (keyModal) { if (e.key === "Escape") setKeyModal(null); return; }
+      if (modal?.kind === "reference") return;
       if (modal) { if (e.key === "Escape") setModal(null); return; }
       if (ctx && e.key === "Escape") { setCtx(null); return; }
       if (document.querySelector('dialog[open], [aria-label="Project collaboration"]')) return;
@@ -4706,6 +4717,10 @@ export default function Transcriber() {
               {drawer === "ai" && (
                 <>
                   <div className="ttl">AI Assistant</div>
+                  <button className="ref-launch" disabled={sharedReadOnly || ai.busy}
+                    onClick={()=>{videoRef.current?.pause();setPlaying(false);setModal({kind:"reference"});}}>
+                    <FileVideo size={16}/> Analyze Reference Video
+                  </button>
                   <div className="fld"><label>Model provider</label>
                     <select aria-label="AI provider" disabled={ai.busy||tr.busy} value={aiProvider} onChange={(e) => setAiProvider(e.target.value)}>
                       <option value="anthropic">Anthropic — Claude</option>
@@ -5143,6 +5158,20 @@ export default function Transcriber() {
           <div className="sep" />
           <button onClick={() => { addCaption(ctx.i); setCtx(null); }}>Add Caption <small>⌃⏎</small></button>
         </div>
+      )}
+
+      {modal?.kind === "reference" && (
+        <ReferenceVideo {...{media,activeAsset,makeCard,cueText,cueTime,history}}
+          readOnly={sharedReadOnly} apiKey={keys.openai} serverKey={envKeys.openai}
+          fileFor={id=>fileStore.current.get(id)} onImport={importFiles} onClose={()=>setModal(null)}
+          onApply={added=>{
+            setRows(current=>[...current,...added]);
+            if (added.some(row=>row.cards.some(c=>c.col==='audio'))) setStoryAudio(true);
+            setModal(null); setWs('story'); setTrack('A');
+            setActiveCard({rowId:added[1].id,cardId:added[1].cards[0].id});
+            setToast('Added '+(added.length-1)+' beats to Story. Undo removes this section.');
+            requestAnimationFrame(()=>document.querySelector('[data-story-row="'+added[1].id+'"]')?.scrollIntoView({block:'center'}));
+          }} />
       )}
 
       {modal?.kind === "add" && (
@@ -5746,7 +5775,7 @@ function strideRuns(segs, tol = 0.02, min = 3) {
 /* ═══ api keys ══════════════════════════════════════════════════════════ */
 
 const PROVIDERS = {
-  openai: { label: "OpenAI", use: "Speech transcription, translation and text AI", prefix: "sk-",
+  openai: { label: "OpenAI", use: "Speech transcription, translation, text AI and reference video analysis", prefix: "sk-",
             url: "https://platform.openai.com/api-keys" },
   groq:   { label: "Groq", use: "Transcription (whisper-large-v3, ~9x cheaper)", prefix: "gsk_",
             url: "https://console.groq.com/keys" },

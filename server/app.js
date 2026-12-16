@@ -24,7 +24,7 @@ export function createAppServer(env = {}, options = {}) {
   const salt = randomBytes(16), passwordHash = env.APP_PASSWORD ? scryptSync(env.APP_PASSWORD, salt, 32) : null;
   const failures = []; // One shared workspace; bound login attempts without trusting proxy headers.
   const collaboration = collaborationMiddleware(env, options.collaboration);
-  const middleware = [mediaMiddleware(env), iconikMiddleware(env, options.iconik), providerMiddleware(env, options.providers), collaboration];
+  const middleware = [mediaMiddleware(env, options.providers), iconikMiddleware(env, options.iconik), providerMiddleware(env, options.providers), collaboration];
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Cache-Control', 'no-store');

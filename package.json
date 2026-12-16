@@ -17,6 +17,7 @@
     "test:review-browser": "node tests/review-browser.mjs",
     "test:story-review-browser": "node tests/story-review-browser.mjs",
     "test:assembly-browser": "node tests/assembly-browser.mjs",
+    "test:reference-browser": "node tests/reference-browser.mjs",
     "test:subtitle-quality-browser": "node tests/subtitle-quality-browser.mjs",
     "test:subtitle-vet-browser": "node tests/subtitle-vet-browser.mjs",
     "test:transcript-copy-browser": "node tests/transcript-copy-browser.mjs",

@@ -7,8 +7,9 @@ import { spawn } from 'node:child_process';
 import { extractionBudget } from './extraction-budget.js';
 import ffmpeg from 'ffmpeg-static';
 import { sameOrigin, json, readBody } from './access.js';
+import { analyzeReference } from './reference.js';
 
-export function mediaMiddleware(env = {}) {
+export function mediaMiddleware(env = {}, deps = {}) {
   const jobs = new Map(), queue = []; let running = false;
   const maxSize = Number(env.MAX_MEDIA_BYTES) || 5 * 1024 ** 3;
   const ownerOf = req => /(?:^|;\s*)transcriber_media=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
@@ -42,7 +43,7 @@ export function mediaMiddleware(env = {}) {
     } finally { running = false; }
   }
   const sweeper = setInterval(() => {
-    for (const job of jobs.values()) if (!job.child && Date.now() - job.touched > 3600000) void remove(job);
+    for (const job of jobs.values()) if (!job.child && !job.analysis && Date.now() - job.touched > 3600000) void remove(job);
   }, 60000); sweeper.unref();
   const middleware = async (req, res, next) => {
     const url = new URL(req.url, 'http://localhost');
@@ -71,6 +72,32 @@ export function mediaMiddleware(env = {}) {
       job = jobs.get(url.searchParams.get('id'));
       if (!job || job.owner !== ownerOf(req)) return json(res, 404, { error: 'Media preparation expired. Import it again.' });
       job.touched = Date.now();
+      if (route === 'reference' && req.method === 'POST') {
+        if (job.state !== 'uploading' || job.writing || job.received !== job.size)
+          return json(res, 409, { error: 'Reference upload is incomplete.' });
+        const key = req.headers['x-user-key'] || env.OPENAI_API_KEY;
+        if (!key) return json(res, 501, { error: 'Add an OpenAI API key first.' });
+        job.state = 'analyzing';
+        const controller = job.analysis = new AbortController();
+        const cancel = () => controller.abort();
+        res.once('close', cancel);
+        try {
+          const body = JSON.parse((await readBody(req, 8 * 1024 * 1024)).toString());
+          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(15 * 60 * 1000)]);
+          const result = await analyzeReference(job, body, env, key, signal, deps.fetch);
+          if (!res.destroyed) return json(res, 200, result);
+        } catch (error) {
+          if (!res.destroyed) return json(res, error.status || 502, { error: error.message });
+        } finally {
+          res.off('close',cancel);
+          await remove(job);
+        }
+        return;
+      }
+      if (job.analysis && route === 'delete' && req.method === 'DELETE') {
+        job.analysis.abort();
+        return json(res, 202, { cancelled: true });
+      }
       if (route === 'chunk' && req.method === 'POST') {
         if (job.state !== 'uploading' || job.writing || Number(url.searchParams.get('offset')) !== job.received)
           return json(res, 409, { error: 'Upload offset does not match. Import it again.' });
