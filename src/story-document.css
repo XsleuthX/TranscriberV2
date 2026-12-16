@@ -82,3 +82,13 @@
   .storywrap .tnum{padding-left:8px}
   .storywrap .dcard{padding-left:12px;padding-right:12px}
 }
+
+.storywrap .story-type{font:600 11px var(--ui);color:#56616a;letter-spacing:.03em;margin-right:3px}
+.storywrap .story-dialogue,.storywrap .story-vo{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:6px 0;color:#17674e;font:500 12px var(--ui)}
+.storywrap .story-dialogue span{font:11px var(--mono);color:#5b6869}
+.storywrap .story-notes{display:block;font:600 11px var(--ui);color:#80581a;background:#fffaf0;border-left:2px solid #e1bf69;padding:7px 10px 4px;margin-top:8px}
+.storywrap .story-notes .dnotes{display:block;min-height:44px;margin:3px 0 0;border:0;padding:0;line-height:1.45;font:400 13px/1.5 var(--ui);width:100%;resize:vertical;field-sizing:content}
+
+.tx .storywrap button.story-carry,.tx .storywrap button.story-fresh{display:block;text-align:left;padding:4px 0;color:#236350;font:500 12px var(--ui)}
+.tx .storywrap button.story-fresh{color:var(--ink);font:var(--doc-size,17px)/1.5 Arial,sans-serif}
+.tx .storywrap button.story-carry:hover{text-decoration:underline}

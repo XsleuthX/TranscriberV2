@@ -16,6 +16,7 @@
     "test:editing-browser": "node tests/editing-browser.mjs",
     "test:review-browser": "node tests/review-browser.mjs",
     "test:story-review-browser": "node tests/story-review-browser.mjs",
+    "test:multi-browser": "node tests/multi-browser.mjs",
     "test:assembly-browser": "node tests/assembly-browser.mjs",
     "test:reference-browser": "node tests/reference-browser.mjs",
     "test:subtitle-quality-browser": "node tests/subtitle-quality-browser.mjs",

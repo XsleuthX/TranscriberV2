@@ -9,8 +9,9 @@ export function storyRange(card,cues,time) {
 export function saveStoryRange(card,{start,end,refs,relink},currentBody='') {
   if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end<=start)throw new Error('Enter a nonnegative In and a later Out.');
   const patch={sin:start,sout:end,rangeMode:'manual'};
-  if(!relink)return patch;
-  if(refs.length)return {...patch,kind:card.kind==='clip'?'clip':'cue',cueRefs:refs.map(canonical),sourceCueRefs:refs.map(canonical),body:'',bodyManual:false};
+  if(!relink || ['music','sfx','caption'].includes(card.kind))return patch;
+  if(card.kind==='vo')return {...patch,cueRefs:refs.map(canonical),sourceCueRefs:refs.map(canonical),captions:!!card.captions && !!refs.length};
+  if(refs.length)return {...patch,kind:card.kind==='cue'?'cue':'clip',cueRefs:refs.map(canonical),sourceCueRefs:refs.map(canonical),body:'',bodyManual:false};
   // A range in a speech gap must not erase the existing authored text.
   return {...patch,cueRefs:[],sourceCueRefs:card.sourceCueRefs?.length?card.sourceCueRefs:card.cueRefs||[],body:currentBody||card.body||'',bodyManual:true};
 }

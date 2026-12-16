@@ -7,7 +7,8 @@ import CollaborationWorkspace from './CollaborationWorkspace.jsx';
 import { editTranscript } from './transcript-edit.js';
 import BatchTranscribe from './BatchTranscribe.jsx';
 import ReferenceVideo from './ReferenceVideo.jsx';
-import { shotLabels } from './reference-plan.js';
+import { audioRoles, canLinkDialogue, cardNames, changeColumn, continuedDialogue, createStoryCard, isSourceCard, labelPatch, storyLabels } from './story-cards.js';
+import { assembleStory, cardSubtitles, producerTrack } from './story-sequence.js';
 import {serialScheduler,transcribeQueue,cacheAudio} from './media-queue.js';
 import { aiRequest } from './ai-request.js';
 import { DEEPSEEK_MODELS } from './deepseek-models.js';
@@ -30,6 +31,9 @@ import { assemblySources, assemblyBatches, readAssemblyJSON, parseQuotePicks, pa
 import { exportProjectJSON, importProjectJSON } from './project-json.js';
 import { AIReviewContext, ReviewHint } from './AIReviewHints.jsx';
 import StoryBodyEditor from './StoryBodyEditor.jsx';
+import './multi-timeline.css';
+import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
+import { mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
@@ -459,10 +463,7 @@ function buildSecondWords() {
 }
 const SPEAKERS = { S1: { name: "Archivist", color: "#35A7B8" }, S2: { name: "Interviewer", color: "#C4456B" } };
 const DEFAULT_RULES = { maxChars: 42, maxDur: 5.5, gapBreak: 0.7, targetCps: 17 };
-const SHOT_LABELS = shotLabels;
-const CAPTION_TYPES = ["Lower Third", "Title Card", "Subtitle", "Credit"];
-const AUDIO_KINDS = [["vo", "VO 旁白", "A3"], ["music", "Music 音乐", "A4"], ["sfx", "SFX 音效", "A2"]];
-const KIND_COLOR = { cue: "#35A7B8", clip: "#7A5CB8", caption: "#C9973F", generic: "#828B98", audio: "#6FA35C" };
+const KIND_COLOR = { cue: "#35A7B8", clip: "#7A5CB8", caption: "#C9973F", generic: "#828B98", vo:"#a14920", music:"#9e4264", sfx:"#45693e" };
 const MIN_CLIP = 0.4;
 
 /**
@@ -543,7 +544,7 @@ const CLIP_COLORS = ["#2A6E78", "#7A5CB8", "#8A6A20", "#3D5540", "#8A3350", "#3A
 
 /* ── Multi-Timeline document ───────────────────────────────────────────── */
 
-const TRACK_ORDER = { video: 0, audio: 1, subtitle: 2, overlay: 3 };
+const TRACK_ORDER = { subtitle: 0, overlay: 1, video: 2, audio: 3, note: 4 };
 function defaultTracks() {
   return [
     { id: "V2", kind: "video", name: "V2", height: 46, collapsed: false, locked: false, visible: true },
@@ -553,15 +554,16 @@ function defaultTracks() {
     { id: "A3", kind: "audio", name: "A3 VO", height: 32, muted: false, solo: false, locked: false },
     { id: "A4", kind: "audio", name: "A4 Music", height: 32, muted: false, solo: false, locked: false },
     { id: "SUB", kind: "subtitle", name: "Subtitle", language: "EN", height: 26, locked: false, visible: true },
+    producerTrack(),
     { id: "OVL", kind: "overlay", name: "Overlay", height: 26, locked: false, visible: true },
   ];
 }
-/** Video descends V2→V1, then audio, then subtitle and overlay. */
+/** Captions stay above titles, picture and audio. */
 const orderTracks = (ts) => [...ts].sort((a, b) =>
   TRACK_ORDER[a.kind] - TRACK_ORDER[b.kind] ||
   (a.kind === "video" ? b.name.localeCompare(a.name, undefined, { numeric: true }) : a.name.localeCompare(b.name)));
 
-const trackH = (t) => (t.collapsed ? 20 : t.height);
+const trackH = (t) => (t.collapsed ? 23 : (t.height || 32));
 const clipDur = (c) => c.pout - c.pin;
 
 /** Every edge worth snapping to: zero, playhead, markers, other clip edges. */
@@ -588,37 +590,6 @@ const groupOf = (doc, id) => {
   if (!c) return [];
   return c.groupId ? doc.clips.filter((x) => x.groupId === c.groupId) : [c];
 };
-
-/**
- * Subtitle clips for a story card, laid at `projectIn` on `trackId`.
- * A live cue card yields ONE CLIP PER CUE, each keeping its own source in/out
- * and shifted by (projectIn − cardStart) so the cue rhythm survives into the
- * edit. Cues with no text are skipped. A manual card yields a single clip
- * spanning its range. (`multiTimelineBuildSubtitleClipsFromCard`.)
- */
-function subtitleClipsFromCard(card, cues, words, projectIn, cardStart, trackId, seed) {
-  const refs = (card.cueRefs || []).map((id) => findRef(cues, id)).filter(Boolean);
-  const off = projectIn - cardStart;
-  const bounds=cardRange(card,cues,words);
-  const mk = (text, s, e, i) => {
-    if (!String(text || "").trim() || !(e > s)) return null;
-    return {
-      id: `sub_${seed}_${i}`, trackId, kind: "subtitle",
-      title: String(text).slice(0, 60), text: String(text),
-      sin: s, sout: e,
-      pin: Math.round((s + off) * FPS) / FPS,
-      pout: Math.round((e + off) * FPS) / FPS,
-      color: "#4A5560", storyCardId: card.id,
-    };
-  };
-  if (refs.length)
-    return refs.map((cu, i) => {
-      const t = cueTime(cu, words);
-      return mk(cueText(cu, words), Math.max(t.start,bounds.start), Math.min(t.end,bounds.end), i);
-    }).filter(Boolean);
-  const one = mk(card.body || card.title, card.sin ?? 0, card.sout ?? 0, 0);
-  return one ? [one] : [];
-}
 
 /** Would this clip overlap anything already on its track? */
 const overlapsTrack = (clips, c) =>
@@ -1232,10 +1203,13 @@ export default function Transcriber() {
   const wordsOf = useCallback((k) => media[k]?.words || [], [media]);
   const assets = useMemo(() =>
     Object.entries(media).map(([key, v]) => ({ key, type: v.type, name: v.name, startTc:v.startTc })), [media]);
-  const programDoc = useMemo(() => resolveTimeline(mtl, rows), [mtl, rows]);
+  const resolvedTimeline = useMemo(() => resolveTimeline(mtl, rows), [mtl, rows]);
+  // A drag is transient until mouse-up. Avoid serialising the entire project on every frame.
+  const [dragPreview, setDragPreview] = useState(null);
+  const programDoc = dragPreview || resolvedTimeline;
   const [mtlSel, setMtlSel] = useState(() => new Set());
   const [mtlMarks, setMtlMarks] = useState({ in: null, out: null });
-  const [mtlZoom, setMtlZoom] = useState(28);
+  const [mtlZoom, setMtlZoom] = useState(64);
   const [mtlSnap, setMtlSnap] = useState(true);
   const [mtlCtx, setMtlCtx] = useState(null);
   const [sel, setSel] = useState(null);
@@ -1351,6 +1325,7 @@ export default function Transcriber() {
   const [uiZoom, setUiZoom] = useState(1);
   const [docSize, setDocSize] = useState(17);
   const [storyAudio, setStoryAudio] = useState(null);
+  const continued=useMemo(()=>continuedDialogue(rows),[rows]);
   const storyAudioCount=rows.reduce((n,row)=>n+row.cards.filter(c=>c.col==='audio').length,0);
   const storyAudioVisible=storyAudio??(storyAudioCount>0);
   const [poolOpenV, setPoolOpenV] = useState(true);
@@ -1538,7 +1513,7 @@ export default function Transcriber() {
     const fromWords = words.length ? words[words.length - 1].e : 0;
     return Math.max(mediaDur, cur.duration || 0, fromCues, fromWords, 1);
   }, [mediaDur, cur.duration, words, cues]);
-  const mtlDur = useMemo(() => mtl.clips.reduce((a, c) => Math.max(a, c.pout), 0) || 1, [mtl]);
+  const mtlDur = useMemo(() => programDoc.clips.reduce((a, c) => Math.max(a, c.pout), 0) || 1, [programDoc]);
   const used = useMemo(() => usedCueMap(rows, activeAsset), [rows, activeAsset]);
 
   // Which providers the server can already serve, so we only prompt when needed.
@@ -1607,12 +1582,12 @@ export default function Transcriber() {
   }, [tcPop]);
 
   useEffect(() => {
-    if (!ctx) return;
-    const h = () => setCtx(null);
+    if (!ctx && !mtlCtx) return;
+    const h = () => { setCtx(null); setMtlCtx(null); };
     window.addEventListener("click", h);
     window.addEventListener("resize", h);
     return () => { window.removeEventListener("click", h); window.removeEventListener("resize", h); };
-  }, [ctx]);
+  }, [ctx, mtlCtx]);
 
   useEffect(() => {
     if (!playing || ws === "multi") return;
@@ -2036,28 +2011,7 @@ export default function Transcriber() {
 
   /* ── story ────────────────────────────────────────────────────────────── */
 
-  const makeCard = (o) => {
-    const c = {
-      id: `card_${Math.random().toString(36).slice(2, 9)}`,
-      kind: "generic", col: "video", title: "Untitled", label: "Main Shot",
-      cueRefs: [], sourceCueRefs: [], body: "", bodyManual: false,
-      sin: null, sout: null, notes: "", speaker: null, assetKey: activeAsset, ...o,
-    };
-    /**
-     * References are stored track-agnostically, so a card built while Sub B is
-     * displayed still resolves against Sub A and vice versa. Without this,
-     * making a card on Sub B produced references nothing else could find.
-     */
-    c.cueRefs = (c.cueRefs || []).map(canonRef);
-    c.sourceCueRefs = (c.sourceCueRefs || []).map(canonRef);
-    /**
-     * A blank card or a free caption is authored text, not a view of footage,
-     * so it starts unlinked. Silently attaching it to whatever happened to be
-     * mounted produced cards that claimed a source they had nothing to do with.
-     */
-    if (c.kind === "caption" && o.assetKey === undefined) c.assetKey = null;
-    return c;
-  };
+  const makeCard = input => createStoryCard(input, activeAsset);
   const patchCard = (rowId, cardId, p) =>
     setRows((rs) => rs.map((r) => (r.id !== rowId ? r
       : { ...r, cards: r.cards.map((c) => (c.id === cardId ? { ...c, ...p } : c)) })));
@@ -2089,7 +2043,7 @@ export default function Transcriber() {
     const start = words[a].s, end = words[b].e;
     const ids = cueRefsForRange(start, end, cues, words);
     const built = ids.length ? cardsFromCueIds(ids) : [makeCard({
-      title: words.slice(a, b + 1).map((w) => w.t).slice(0, 5).join(" ") + "…",
+      kind:"clip", title: words.slice(a, b + 1).map((w) => w.t).slice(0, 5).join(" ") + "…",
       body: words.slice(a, b + 1).map((w) => w.t).join(" "),
       sin: start, sout: end, speaker: words[a].sp,
     })];
@@ -2112,7 +2066,11 @@ export default function Transcriber() {
       if (r.id !== rowId) return r;
       const i = r.cards.findIndex((c) => c.id === card.id);
       if (i < 0) return r;
-      if (!clean.length) return { ...r, cards: r.cards.filter((c) => c.id !== card.id) };
+      if (!clean.length) {
+        if (card.kind==='clip' && manualStoryRange(card)) return {...r,cards:r.cards.map(c=>c.id===card.id ?
+          {...c,cueRefs:[],body:'',bodyManual:true,editMode:false} : c)};
+        return { ...r, cards: r.cards.filter((c) => c.id !== card.id) };
+      }
       const mk = (g, first) => ({
         ...card,
         id: first ? card.id : `card_${Math.random().toString(36).slice(2, 9)}`,
@@ -2156,7 +2114,7 @@ export default function Transcriber() {
       patchCard(rowId, card.id, { body: value, bodyManual: true });
       return;
     }
-    const live = card.kind === "cue" || card.kind === "clip";
+    const live = isSourceCard(card);
     if (!live) { patchCard(rowId, card.id, { body: value, bodyManual: true }); return; }
 
     const { baseRefs, kept, groups, texts: anchoredTexts } = cueGroupsFromBody(card, value, disp, ownWords, editedLines);
@@ -2169,7 +2127,7 @@ export default function Transcriber() {
     }
     if (!kept.length) {
       applyGroupsToCard(rowId, card, []);
-      setToast("All cue text removed — card deleted.");
+      setToast(card.kind==='clip' && manualStoryRange(card) ? 'Dialogue removed. Picture and notes kept.' : 'All cue text removed — card deleted.');
       return;
     }
 
@@ -2211,78 +2169,55 @@ export default function Transcriber() {
     }));
 
   const relink = (rowId, c) => {
+    if (!canLinkDialogue(c) || !c.assetKey) return setToast('Choose footage with a transcript first.');
     const ownCues = storyCuesOf(c.assetKey), ownWords = wordsOf(c.assetKey);
     const ids = cueRefsForRange(c.sin ?? 0, c.sout ?? 0, ownCues, ownWords).map(canonRef);
     if (!ids.length) { setToast("No cues in that range."); return; }
     const rem = c.sourceCueRefs || [];
     patchCard(rowId, c.id, {
-      kind: "cue", cueRefs: ids,
-      body: c.bodyManual ? c.body : ids.map((id) => cueText(findRef(ownCues, id), ownWords)).join(" "),
+      kind: c.kind==='generic'?'clip':c.kind, cueRefs:ids, sourceCueRefs:ids,
+      ...(c.kind==='vo'?{captions:true}:{body:'',bodyManual:false}),
     });
     setToast(rem.length
       ? `Linked ${ids.length} cues — ${rem.filter((r) => ids.includes(r)).length} of ${rem.length} remembered survived.`
       : `Linked to ${ids.length} cue${ids.length === 1 ? "" : "s"}.`);
   };
 
-  /**
-   * Visuals lay end to end along V1 and set each row's duration. Audio in the
-   * same row runs parallel across that span. Each visual card creates a linked
-   * V + A + SUB group so the three move together until explicitly unlinked.
-   */
-  const pushToMulti = () => {
-    let cursor = 0;
-    const out = [];
-    rows.forEach((row) => {
-      const cards = row.cards || [];
-      const visuals = cards.filter((c) => (c.col || "video") !== "audio");
-      const audio = cards.filter(c => c.col === "audio" && (!c.aiAssembly?.reference ||
-        (c.assetKey && !(c.aiAssembly.embeddedAudio && visuals.some(v => v.assetKey === c.assetKey)))));
-      const rowStart = cursor;
+  const storySource = card => ({
+    cues:storyCuesOf(card.assetKey),words:wordsOf(card.assetKey),cueTime,cueText
+  });
+  const timelineCards = useMemo(() => ws !== 'multi' ? [] : rows.flatMap((row, i) => row.cards.map(card => {
+    const cues=storyCuesOf(card.assetKey), words=wordsOf(card.assetKey);
+    const {start,end}=cardRange(card,cues,words);
+    const dialogue=isSourceCard(card) && card.cueRefs?.length ? bodyFromCues(card.cueRefs,cues,words) : '';
+    return {card,row:i+1,start,end,description:dialogue || card.body || card.notes || '',
+      asset:media[card.assetKey],planned:!card.assetKey && card.kind!=='caption'};
+  })), [ws, rows, media, storyCuesOf, wordsOf]);
 
-      visuals.forEach((c) => {
-        const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
-        const { start, end } = cardRange(c, cc, cw);
-        const d = end>start?end-start:0.5;
-        // Unfilmed reference beats reserve time without pointing at unrelated footage.
-        if (c.aiAssembly?.reference && !c.assetKey) { cursor += d; return; }
-        const gid = `g_${out.length}`;
-        const base = { assetKey: c.assetKey, groupId: gid, storyCardId: c.id, sin: start, sout: end, pin: cursor, pout: cursor + d };
-        if (c.kind === "caption") {
-          out.push({ ...base, id: `k${out.length}`, trackId: "OVL", kind: "overlay",
-            title: c.title, text: c.body, color: KIND_COLOR.caption });
-        } else {
-          out.push({ ...base, id: `v${out.length}`, trackId: "V1", kind: "video",
-            title: c.title, color: KIND_COLOR[c.kind] || "#2A6E78" });
-          out.push({ ...base, id: `a${out.length}`, trackId: "A1", kind: "audio",
-            title: c.title, color: "#3D5540" });
-          // One subtitle clip per cue, not one per card.
-          subtitleClipsFromCard(c, cc, cw, cursor, start, "SUB", `p${out.length}`)
-            .forEach((sc) => out.push({ ...sc, groupId: gid,
-              color: SPEAKERS[c.speaker]?.color || "#4A5560" }));
-        }
-        cursor += d;
-      });
-
-      const rowEnd = cursor > rowStart ? cursor : rowStart + 3;
-      audio.forEach((c, i) => out.push({
-        id: `m${out.length}`, trackId: ["A3", "A4", "A2"][i % 3], kind: "audio",
-        title: c.title, assetKey: c.assetKey, storyCardId: c.id, sin: c.sin || 0, sout: manualStoryRange(c)?c.sout:(c.sin || 0) + rowEnd - rowStart,
-        pin: rowStart, pout: manualStoryRange(c)?rowStart+c.sout-c.sin:rowEnd, color: KIND_COLOR.audio,
-      }));
-      if (cursor === rowStart && audio.length) cursor = rowEnd;
+  const pushToMulti = (selection, at = 0, lane = null) => {
+    const inserting = Array.isArray(selection);
+    if (!inserting && mtl.clips.length && !window.confirm('Replace the current timeline with the full Story? You can undo this edit.')) return false;
+    const {clips,tracks,duration}=assembleStory(rows,mtl.tracks,storySource,{
+      selection:inserting ? selection : null,at,silentOverlay:lane==='V2'
     });
-    if (!out.length && rows.some(row=>row.cards.some(c=>c.aiAssembly?.reference))) {
-      setToast("Link footage to your planned shots before pushing to Multi-Timeline.");
-      return;
+    if (!clips.length) return false;
+    const base={...mtl,tracks,clips:inserting ? mtl.clips : []};
+    const next=insertAtCut(base,clips,at,clips.some(sequenceShot) ? duration : 0);
+    if (next === base || (!inserting && mtl.tracks.some(t => t.locked && mtl.clips.some(c => c.trackId === t.id)))) {
+      setToast('Cannot place these cards. Check for locked tracks or overlapping clips.');
+      return false;
     }
-    mtlCommit((d) => ({ ...d, clips: out }));
+    mtlCommit(next);
     setMtlSel(new Set());
+    setPlaying(false);
+    setTime(at);
     setWs("multi");
+    return true;
   };
 
   /* ── multi-timeline operations ────────────────────────────────────────── */
 
-  const mtlBeginEdit = () => history.begin();
+  useEffect(() => { setDragPreview(null); setMtlCtx(null); }, [ws, mtl]);
   const mtlCommit = fn => setMtl(fn);
   const mtlUndoStep = () => docUndo();
   const mtlRedoStep = () => docRedo();
@@ -2291,11 +2226,13 @@ export default function Transcriber() {
     mtlCommit(d => razorClips(d, Math.round(time * FPS) / FPS, mtlSel));
     setMtlSel(new Set());
   };
-  const mtlDelete = ripple => {
-    if (lockedSelection(mtl, expandedSelection(mtl, mtlSel))) {
+  const mtlDelete = (ripple, selection = mtlSel) => {
+    if (lockedSelection(mtl, expandedSelection(mtl, selection))) {
       setToast('Unlock all linked tracks before deleting this selection.'); return;
     }
-    mtlCommit(d => deleteClips(d, mtlSel, ripple));
+    const next = deleteClips(mtl, selection, ripple);
+    if (next === mtl) return setToast('Check locked tracks or overlaps before closing this gap.');
+    mtlCommit(next);
     setMtlSel(new Set());
   };
 
@@ -2328,33 +2265,16 @@ export default function Transcriber() {
     const card = rows.flatMap((r) => r.cards).find((c) => c.id === clip.storyCardId);
     if (!card) { setToast("This clip has no linked story card."); return; }
     if (lockedSelection(mtl, expandedSelection(mtl, new Set([clip.id])))) { setToast('Unlock linked tracks first.'); return; }
-    const subTracks = mtl.tracks.filter((t) => t.kind === "subtitle" && !t.locked);
-    if (!subTracks.length) { setToast("No subtitle tracks."); return; }
-    const cc = cuesOf(card.assetKey), cw = wordsOf(card.assetKey);
-    const cardStart = clip.sin ?? cardRange(card, cc, cw).start;
-
-    let placed = 0, skipped = 0;
-    mtlCommit((d) => {
-      // Clear whatever this clip previously laid, then re-lay.
-      let clips = d.clips.filter((c) => !(subTracks.some(t => t.id === c.trackId) && c.kind === "subtitle" &&
-        c.storyCardId === card.id && c.pin >= clip.pin - 0.001 && c.pout <= clip.pout + 0.001));
-      subTracks.forEach((tr) => {
-        subtitleClipsFromCard(card, cc, cw, clip.pin, cardStart, tr.id, `${clip.id}_${tr.id}`)
-          .forEach((original) => {
-            const pin = Math.max(original.pin, clip.pin), pout = Math.min(original.pout, clip.pout);
-            if (pout <= pin) return;
-            const sc = { ...original, pin, pout, sin: original.sin + pin - original.pin,
-              sout: original.sout - (original.pout - pout), groupId: clip.groupId, assetKey: clip.assetKey };
-            if (overlapsTrack(clips, sc)) { skipped++; return; }
-            clips = [...clips, sc];
-            placed++;
-          });
-      });
-      return { ...d, clips };
-    });
-    setToast(placed
-      ? `Laid ${placed} subtitle clip${placed === 1 ? "" : "s"}${skipped ? ` (${skipped} skipped as overlapping)` : ""}.`
-      : "No clips placed — check the card's cues have text.");
+    const lane=mtl.tracks.find(t=>t.kind==='subtitle' && !t.locked);
+    if (!lane) return setToast('Unlock a subtitle track first.');
+    const captions=cardSubtitles(card,storySource(card),clip);
+    if (!captions.length) return setToast('No linked dialogue in this range.');
+    const kept=mtl.clips.filter(c=>!(c.kind==='subtitle' && c.storyCardId===card.id &&
+      c.groupId===clip.groupId && c.pin>=clip.pin-1e-5 && c.pout<=clip.pout+1e-5));
+    const added=captions.map(c=>({...c,trackId:lane.id}));
+    if (hasCollisions([...kept,...added],new Set(added.map(c=>c.id)))) return setToast('Subtitle range occupied.');
+    mtlCommit({...mtl,clips:[...kept,...added]});
+    setToast('Restored '+added.length+' linked subtitles.');
   };
 
   const patchTrack = (id, p) =>
@@ -3713,6 +3633,7 @@ export default function Transcriber() {
       if (keyModal) { if (e.key === "Escape") setKeyModal(null); return; }
       if (modal?.kind === "reference") return;
       if (modal) { if (e.key === "Escape") setModal(null); return; }
+      if (mtlCtx && e.key === "Escape") { setMtlCtx(null); return; }
       if (ctx && e.key === "Escape") { setCtx(null); return; }
       if (document.querySelector('dialog[open], [aria-label="Project collaboration"]')) return;
       if ((e.target.closest?.('.team-ui') || window.getSelection()?.anchorNode?.parentElement?.closest('.team-ui')) && !/^F[1-5]$/.test(e.key)) return;
@@ -3784,7 +3705,7 @@ export default function Transcriber() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [ws, selCue, cues, words, modal, keyModal, ctx, toggle, time, snapCue, media, rows, mtl, rowSel, selectedCuesText, sel, findOpen]);
+  }, [ws, selCue, cues, words, modal, keyModal, ctx, mtlCtx, toggle, time, snapCue, media, rows, mtl, rowSel, selectedCuesText, sel, findOpen]);
 
   /**
    * A selection holds WORD INDICES, and the word stream is replaced wholesale
@@ -3901,6 +3822,32 @@ export default function Transcriber() {
   if(ws==='timeline'){const clip=clips.find(c=>c.id===selClip);Object.assign(teamContext,{kind:selClip?'clip':'range',id:selClip||'source-range',timeStart:tlSel?.start??clip?.in??time,timeEnd:tlSel?.end??clip?.out});}
   if(ws==='multi'){const clip=mtl.clips.find(c=>mtlSel.has(c.id));const start=mtlMarks.in??clip?.pin??time;Object.assign(teamContext,{kind:mtlSel.size?'multi':'range',id:[...mtlSel][0]||'sequence-range',selectionIds:[...mtlSel].slice(0,100),timeStart:start,timeEnd:mtlMarks.out!=null&&mtlMarks.out>start?mtlMarks.out:clip?.pout});}
 
+  const player = (<Viewer key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
+                mediaInfo={cur}
+                videoRef={videoRef} videoUrl={videoUrl} playing={playing} toggle={toggle}
+                time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
+                stage={ws === 'multi' ? <ProgramMonitor openPool={() => setModal({kind:'pool'})} doc={programDoc} media={media} time={time} playing={playing}
+                  rate={rate} volume={vol} muted={muted} cc={cc} duration={mtlDur} onTime={setTime} onStop={() => setPlaying(false)}
+                  onMetadata={(key, d) => { if (Number.isFinite(d) && d > 0 && media[key]?.duration !== d) patchAsset(key, { duration: d }); }} /> : null}
+                caption={captionText}
+                vol={vol} setVol={setVol} muted={muted} setMuted={setMuted}
+                rate={rate} setRate={setRate} cc={cc} setCc={setCc}
+                follow={follow} setFollow={setFollow} name={ws === "multi" ? "PROGRAM · " + projectName : cur.name}
+                tcMain={ws === "multi" ? tc(time) : Tapp(time)}
+                tcDur={tc(ws === "multi" ? mtlDur : duration)}
+                onMeta={(d, metadata = {}) => {
+                  if (isFinite(d) && d > 0) {
+                    setMediaDur(d);
+                    if (cur.duration !== d || Object.keys(metadata).some(k => cur[k] !== metadata[k])) patchAsset(activeAsset, { duration: d, ...metadata });
+                    const pending = pendingStorySeek.current;
+                    pendingStorySeek.current = null;
+                    if (pending?.key === activeAsset && videoRef.current) {
+                      const target = Math.max(0, Math.min(d, pending.time));
+                      videoRef.current.currentTime = target; setTime(target);
+                    }
+                  }
+                }}
+              />);
   return (
     <AIReviewContext.Provider value={{ flags: [...liveReviews,...vetFlags], activeAsset, editTrack, reveal: f => f.origin==='vet'?revealVet(f,true):revealReview(f), apply: f => f.origin==='vet'?applyVetFlags([f]):applyReview(f), dismiss: f => f.origin==='vet'?dismissVetFlags([f]):dismissReview(f) }}>
     <TcOffset.Provider value={useSrcTc ? (parseTc(cur.startTc || "") ?? 0) : 0}>
@@ -3944,7 +3891,7 @@ export default function Transcriber() {
           </div>
         </div>
 
-        <div className="bar">
+        {ws !== "multi" && <div className="bar">
           <button className="tb" title="Undo ⌘Z" onClick={() => (ws === "multi" ? mtlUndoStep() : docUndo())}>
             <Undo2 size={15} />
           </button>
@@ -4032,24 +3979,13 @@ export default function Transcriber() {
             </>
           )}
 
-          {ws === "multi" && (
-            <>
-              <button className="tb" onClick={() => window.dispatchEvent(new Event('transcriber-fit-timeline'))}>Fit</button>
-              <button className={`tb${mtlSnap ? " on" : ""}`} onClick={() => setMtlSnap((v) => !v)}>
-                <Crosshair size={15} /> Snap
-              </button>
-              <button className="tb" onClick={mtlRazor} title="Razor at playhead (B)"><Scissors size={15} /> Razor</button>
-              <button className="tb" disabled={!mtlSel.size} onClick={() => mtlDelete(false)}><Trash2 size={15} /></button>
-            </>
-          )}
-
           {['transcript','subtitle'].includes(ws)&&<><button className={'tb'+(findOpen?' on':'')} aria-expanded={findOpen} onClick={()=>{setFindOpen(v=>!v);requestAnimationFrame(()=>document.querySelector('[aria-label="Find text"]')?.focus());}}><Search size={15}/>Find</button><button className={'tb'+(drawer==='vet'?' on':'')} aria-expanded={drawer==='vet'} onClick={()=>{document.activeElement?.blur?.();setVetOpen(true);setDrawer(drawer==='vet'?null:'vet');}}>Vet</button></>}
           {ws==='transcript'&&<><button className="tb" disabled={!words.length} onClick={async()=>{document.activeElement?.blur?.();try{await copyText(transcriptText(history.current.media[activeAsset]?.words||[]));setToast('Full transcript copied.');}catch(e){setToast(e.message);}}}>Copy transcript</button><button className="tb" disabled={!words.length} onClick={()=>{document.activeElement?.blur?.();save(baseName()+'_transcript.txt',transcriptText(history.current.media[activeAsset]?.words||[]),'text/plain;charset=utf-8');}}>Download transcript TXT</button></>}
           <div className="spacer" />
           <span className={`savedot ${saved}`} />
           <button className={`tb${drawer ? " on" : ""}`} onClick={() => setDrawer(drawer ? null : "info")}
             title="Details panel"><Info size={15} /></button>
-        </div>
+        </div>}
         {findOpen && (ws === 'transcript' || ws === 'subtitle') && <div className="bar" role="toolbar" aria-label="Find and replace" style={{ flexWrap: 'wrap', borderRadius: 8, marginTop: 0 }}>
           <Search size={14} />
           <input aria-label="Find text" placeholder="Find text" value={findState.query}
@@ -4074,36 +4010,10 @@ export default function Transcriber() {
       <CollaborationWorkspace collaboration={collaboration} document={documentState} context={teamContext} onNavigate={navigateTeam} />
       <div className="body">
         {/* viewer — resizable, only where the work surface is text */}
-        {(
+        {ws !== "multi" && (
           <>
             <div className="viewer" style={{ width: viewerW }}>
-              <Viewer key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
-                mediaInfo={cur}
-                videoRef={videoRef} videoUrl={videoUrl} playing={playing} toggle={toggle}
-                time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
-                stage={ws === 'multi' ? <ProgramMonitor doc={programDoc} media={media} time={time} playing={playing}
-                  rate={rate} volume={vol} muted={muted} cc={cc} duration={mtlDur} onTime={setTime} onStop={() => setPlaying(false)}
-                  onMetadata={(key, d) => { if (Number.isFinite(d) && d > 0 && media[key]?.duration !== d) patchAsset(key, { duration: d }); }} /> : null}
-                caption={captionText}
-                vol={vol} setVol={setVol} muted={muted} setMuted={setMuted}
-                rate={rate} setRate={setRate} cc={cc} setCc={setCc}
-                follow={follow} setFollow={setFollow} name={ws === "multi" ? "PROGRAM · " + projectName : cur.name}
-                tcMain={ws === "multi" ? tc(time) : Tapp(time)}
-                tcDur={tc(ws === "multi" ? mtlDur : duration)}
-                onMeta={(d, metadata = {}) => {
-                  if (isFinite(d) && d > 0) {
-                    setMediaDur(d);
-                    if (cur.duration !== d || Object.keys(metadata).some(k => cur[k] !== metadata[k])) patchAsset(activeAsset, { duration: d, ...metadata });
-                    const pending = pendingStorySeek.current;
-                    pendingStorySeek.current = null;
-                    if (pending?.key === activeAsset && videoRef.current) {
-                      const target = Math.max(0, Math.min(d, pending.time));
-                      videoRef.current.currentTime = target; setTime(target);
-                    }
-                  }
-                }}
-              />
-
+              {player}
               {/* Media lives directly under the player it feeds, not in a
                   separate rail competing with the document for width. */}
               <div className="mediadrawer">
@@ -4320,7 +4230,7 @@ export default function Transcriber() {
                 onPlayRanges: playRanges,
                 onAddClipsToStory: (list) => {
                   const built = list.map((c) => makeCard({
-                    kind: "cue", col: "video", title: c.label,
+                    kind: "clip", col: "video", title: c.label,
                     cueRefs: cueRefsForRange(c.in, c.out, cues, words),
                     sourceCueRefs: cueRefsForRange(c.in, c.out, cues, words),
                     sin: c.in, sout: c.out,
@@ -4344,7 +4254,7 @@ export default function Transcriber() {
                 <div className={'tbl'+(storyAudioVisible?' with-audio':'')} aria-label="Story assembly document" data-audio-visible={storyAudioVisible}>
                   <div className="thead"><div>#</div><div>Script</div>{storyAudioVisible&&<div className="audio-heading">Audio</div>}</div>
                   {rows.map((row, ri) => (
-                    <StoryRow key={row.id} row={row} ri={ri} number={rows.slice(0,ri+1).filter(r=>!r.isSection).length} showAudio={storyAudioVisible} sourceTimecode={useSrcTc} cues={cues} words={words}
+                    <StoryRow key={row.id} continued={continued} row={row} ri={ri} number={rows.slice(0,ri+1).filter(r=>!r.isSection).length} showAudio={storyAudioVisible} sourceTimecode={useSrcTc} cues={cues} words={words}
                       activeCard={activeCard} over={overRow === row.id}
                       onDragStart={() => setDragRow(row.id)}
                       onDragOver={() => setOverRow(row.id)}
@@ -4379,10 +4289,15 @@ export default function Transcriber() {
                         if (!cardDrag) return;
                         const { card, fromRow } = cardDrag;
                         if (fromRow === row.id && (card.col || "video") === col) { setCardDrag(null); return; }
+                        const moved=changeColumn(card,col);
+                        if (!moved) {
+                          setCardDrag(null);
+                          return setToast('Only source cues and clips can move between Script and Audio.');
+                        }
                         setRows((rs) => rs.map((r) => {
                           let n = r;
                           if (r.id === fromRow) n = { ...n, cards: n.cards.filter((x) => x.id !== card.id) };
-                          if (r.id === row.id) n = { ...n, cards: [...n.cards, { ...card, col }] };
+                          if (r.id === row.id) n = { ...n, cards: [...n.cards, moved] };
                           return n;
                         }));
                         setCardDrag(null);
@@ -4433,13 +4348,14 @@ export default function Transcriber() {
               snapOn={mtlSnap} setSnapOn={setMtlSnap}
               sel={mtlSel} setSel={setMtlSel}
               marks={mtlMarks} setMarks={setMtlMarks}
-              onBeginEdit={mtlBeginEdit} onLive={setMtl} onPatchTrack={patchTrack}
+              onLive={setDragPreview} onDropEdit={next=>{ setDragPreview(null); if (next) setMtl(current=>current===mtl?next:current); }} onPatchTrack={patchTrack}
               onRazor={mtlRazor} onDelete={mtlDelete}
               onUndo={mtlUndoStep} onRedo={mtlRedoStep}
               canUndo={history.canUndo} canRedo={history.canRedo}
               onCtx={(v) => setMtlCtx({ ...v, x: v.x / uiZoom, y: v.y / uiZoom })}
               playing={playing} toggle={toggle}
-              onPicker={() => setModal({ kind: "picker" })}
+              player={player} cards={timelineCards} insert={pushToMulti} openPool={() => setModal({kind:'pool'})}
+              notify={setToast} previewTime={setTime} pause={() => setPlaying(false)}
             />
           )}
         </div>
@@ -4990,18 +4906,18 @@ export default function Transcriber() {
                       <div className="fld">
                         <label>Label</label>
                         <select value={activeCardObj.label}
-                          onChange={(e) => patchCard(activeCard.rowId, activeCardObj.id, { label: e.target.value })}>
-                          {(activeCardObj.kind === "caption" ? CAPTION_TYPES : SHOT_LABELS).map((l) => <option key={l}>{l}</option>)}
+                          onChange={(e) => patchCard(activeCard.rowId, activeCardObj.id, labelPatch(activeCardObj,e.target.value))}>
+                          {storyLabels(activeCardObj).map((l) => <option key={l}>{l}</option>)}
                         </select>
                       </div>
                       <div className="fld">
                         <button className="btn sm" style={{ width: "100%", justifyContent: "center" }}
-                          onClick={() => relink(activeCard.rowId, activeCardObj)}>
+                          disabled={!activeCardObj.assetKey || !canLinkDialogue(activeCardObj)} onClick={() => relink(activeCard.rowId, activeCardObj)}>
                           <Link2 size={11} /> Link to range
                         </button>
                       </div>
                       <div className="fld">
-                        <label>Notes</label>
+                        <label>Producer notes / edit instructions</label>
                         <textarea style={{ minHeight: 52, fontFamily: "var(--ui)", fontSize: 12 }}
                           value={activeCardObj.notes}
                           onChange={(e) => patchCard(activeCard.rowId, activeCardObj.id, { notes: e.target.value })} />
@@ -5203,10 +5119,8 @@ export default function Transcriber() {
             return;
           }
           setModal(null);
-          if (AUDIO_KINDS.some(([k]) => k === kind)) {
-            const a = AUDIO_KINDS.find(([k]) => k === kind);
-            addCards(rowId, [makeCard({ kind: "audio", col: "audio", title: a[1], label: `→ ${a[2]}`, sin: time, sout: time + 5 })]);
-          }
+          const role=audioRoles.find(r=>r.kind===kind);
+          if (role) addCards(rowId,[makeCard({kind,title:role.title,sin:0,sout:5})]);
         }} />
       )}
 
@@ -5227,12 +5141,12 @@ export default function Transcriber() {
       )}
 
       {mtlCtx && (
-        <div className="ctx" style={{ left: Math.min(mtlCtx.x, window.innerWidth / uiZoom - 220), top: mtlCtx.y }}
+        <div className="ctx" style={{ left: Math.min(mtlCtx.x, window.innerWidth / uiZoom - 220), top: Math.max(0,Math.min(mtlCtx.y,window.innerHeight / uiZoom - 176)) }}
           onClick={(e) => e.stopPropagation()}>
           {mtlCtx.clip.storyCardId && (mtlCtx.clip.kind === "video" || mtlCtx.clip.kind === "audio") && (
             <button onClick={() => { mtlLaySubs(mtlCtx.clip); setMtlCtx(null); }}>Lay Subs</button>
           )}
-          {mtlCtx.clip.groupId ? (
+          {mtlCtx.clip.groupId && !independentText(mtlCtx.clip) ? (
             <button onClick={() => { mtlUnlink(mtlCtx.clip.id); setMtlCtx(null); }}>
               Unlink group <small>{groupOf(mtl, mtlCtx.clip.id).length}</small>
             </button>
@@ -5240,11 +5154,11 @@ export default function Transcriber() {
             <button onClick={() => { mtlRelink(mtlCtx.clip); setMtlCtx(null); }}>Link to partner clip</button>
           ) : null}
           <div className="sep" />
-          <button onClick={() => { setMtlSel(new Set(groupOf(mtl, mtlCtx.clip.id).map((c) => c.id))); mtlDelete(false); setMtlCtx(null); }}>
+          <button onClick={() => { mtlDelete('main', new Set([mtlCtx.clip.id])); setMtlCtx(null); }}>
             Delete clip <small>Del</small>
           </button>
-          <button onClick={() => { setMtlSel(new Set(groupOf(mtl, mtlCtx.clip.id).map((c) => c.id))); mtlDelete(true); setMtlCtx(null); }}>
-            Ripple delete <small>⇧Del</small>
+          <button onClick={() => { mtlDelete(false, new Set([mtlCtx.clip.id])); setMtlCtx(null); }}>
+            Delete and leave gap <small>⇧Del</small>
           </button>
         </div>
       )}
@@ -5456,48 +5370,6 @@ export default function Transcriber() {
           preparations={audioPreparation} onImport={importFiles} onIconik={importIconik}
           onRename={(k, name) => patchAsset(k, { name })}
           onRelink={relinkAsset} />
-      )}
-
-      {modal?.kind === "picker" && (
-        <div className="ovl" onClick={() => setModal(null)}>
-          <div className="modal" style={{ maxWidth: 620 }} onClick={(e) => e.stopPropagation()}>
-            <div className="mhead">
-              <div style={{ flex: 1 }}>
-                <strong>Story Card Picker</strong>
-                <p>Append a card to the end of V1 as a linked V + A group.</p>
-              </div>
-              <button className="btn sm gh" onClick={() => setModal(null)}><X size={13} /></button>
-            </div>
-            <div className="mlist">
-              {rows.flatMap((r, ri) => r.cards.map((c) => ({ c, ri }))).map(({ c, ri }) => {
-                const t = cardRange(c, cuesOf(c.assetKey), wordsOf(c.assetKey));
-                return (
-                  <div key={c.id} className="crow" style={{ gridTemplateColumns: "34px 130px 1fr 60px" }}
-                    onClick={() => {
-                      const at = mtl.clips.reduce((a, x) => Math.max(a, x.pout), 0);
-                      const d = t.end>t.start?t.end-t.start:0.5;
-                      const gid = `g_${Date.now()}`;
-                      mtlCommit((doc) => ({ ...doc, clips: [...doc.clips,
-                        { id: `v_${Date.now()}`, trackId: "V1", kind: "video", title: c.title, groupId: gid,
-                          assetKey: c.assetKey, storyCardId: c.id, sin: t.start, sout: t.end, pin: at, pout: at + d, color: KIND_COLOR[c.kind] },
-                        { id: `a_${Date.now()}`, trackId: "A1", kind: "audio", title: c.title, groupId: gid,
-                          assetKey: c.assetKey, storyCardId: c.id, sin: t.start, sout: t.end, pin: at, pout: at + d, color: "#3D5540" }] }));
-                      setModal(null);
-                      setToast(`Appended “${c.title}” at ${tc(at)}.`);
-                    }}>
-                    <span className="no">{ri + 1}</span>
-                    <span className="tcs"><b>{Tapp(t.start)}</b>{Tapp(t.end)}</span>
-                    <span className="txt">{c.title}</span>
-                    <span className="ub">{c.kind}</span>
-                  </div>
-                );
-              })}
-              {!rows.some((r) => r.cards.length) && (
-                <div style={{ padding: 30, textAlign: "center", color: "var(--chrome-dim)" }}>No story cards yet.</div>
-              )}
-            </div>
-          </div>
-        </div>
       )}
 
       {tcPop && (
@@ -6051,16 +5923,23 @@ const serialisable = (media) =>
  */
 const STORY_MARK = "TRANSCRIBER-PROJECT-V1";
 
+function scriptBody(card,cues,words,continued) {
+  if (!isSourceCard(card) || !card.cueRefs?.length) return card.body;
+  return bodyFromCues(card.cueRefs.filter(id=>!continued.get(card.id)?.has(id)),cues,words);
+}
 function storyToHtml(rows, cuesOf, wordsOf, media, title) {
+  const continued=continuedDialogue(rows);
   const esc = (t) => String(t ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
   const cell = (cards) => cards.map((c) => {
     const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
     const t = cardRange(c, cc, cw);
-    const body = (c.cueRefs || []).length && !c.bodyManual ? bodyFromCues(c.cueRefs, cc, cw) : c.body;
+    const body = scriptBody(c,cc,cw,continued);
     const src = media[c.assetKey]?.name || "unlinked";
     return `<p style="margin:0 0 4pt"><b>${esc(c.label)}</b> · <span style="color:#666">${tc(t.start)} → ${tc(t.end)}</span>` +
+      (c.title && c.kind==='clip' ? `<br><b>${esc(c.title)}</b>` : '') +
       `<br><span style="color:#888;font-size:9pt">${esc(src)}</span>` +
-      `<br>${esc(body).replace(/\n/g, "<br>")}</p>`;
+      `<br>${esc(body).replace(/\n/g, "<br>")}</p>` +
+      (c.notes ? `<p style="background:#fffaf0"><b>Producer notes</b><br>${esc(c.notes).replace(/\n/g,"<br>")}</p>` : "");
   }).join("") || "&nbsp;";
 
   const body = rows.map((r, i) => {
@@ -6090,6 +5969,7 @@ ${body}
 }
 
 function storyToMarkdown(rows, cuesOf, wordsOf, media, title) {
+  const continued=continuedDialogue(rows);
   const out = [`# ${title}`, ""];
   rows.forEach((r, i) => {
     if (r.isSection) { out.push(`## ${r.sectionLabel || "Section"}`, ""); return; }
@@ -6101,10 +5981,12 @@ function storyToMarkdown(rows, cuesOf, wordsOf, media, title) {
       cards.forEach((c) => {
         const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
         const t = cardRange(c, cc, cw);
-        const body = (c.cueRefs || []).length && !c.bodyManual ? bodyFromCues(c.cueRefs, cc, cw) : c.body;
+        const body = scriptBody(c,cc,cw,continued);
         out.push("- `" + tc(t.start) + " → " + tc(t.end) + "` **" + c.label + "** — " +
           (media[c.assetKey]?.name || "unlinked"));
+        if (c.title && c.kind==='clip') out.push('  '+c.title);
         String(body || "").split("\n").forEach((ln) => ln.trim() && out.push("  > " + ln.trim()));
+        if (c.notes) out.push('  **Producer notes**\n  '+c.notes.replace(/\n/g,'\n  '));
       });
       out.push("");
     });
@@ -6634,10 +6516,10 @@ function Viewer({
         <button className={`vtog${cc ? " on" : ""}`} onClick={() => setCc(!cc)} title="Burn-in preview of captions">
           CC {cc ? "On" : "Off"}
         </button>
-        <button className={`vtog${follow ? " on" : ""}`} onClick={() => setFollow(!follow)}
+        {!stage && <button className={`vtog${follow ? " on" : ""}`} onClick={() => setFollow(!follow)}
           title="Scroll the transcript to the active cue during playback">
           Follow
-        </button>
+        </button>}
       </div>
     </>
   );
@@ -7187,7 +7069,7 @@ function ClipPreview({ clip, videoUrl, cues, words, onClose }) {
 /* ═══ story doc table ═══════════════════════════════════════════════════ */
 
 function StoryRow({
-  row, ri, number=ri+1, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
+  continued, row, ri, number=ri+1, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
   onSelectCard, onPatchCard, onCommitBody, onCommitCue, onDropCue, onDeleteCard, onMoveCard,
   onCueCtx, onNudge,
   onSeek, onAdd, onPatchRow, onMoveRow, onDeleteRow, assets, activeAsset, onOpenTc,
@@ -7233,7 +7115,7 @@ function StoryRow({
             setOverCell(null); onDropCard(col);
           }}>
           {row.cards.filter((c) => (c.col || "video") === col).map((c) => (
-            <DocCard key={c.id} c={c} cues={cues} words={words}
+            <DocCard key={c.id} continued={continued.get(c.id)} c={c} cues={cues} words={words}
               on={activeCard?.cardId === c.id}
               onSelect={() => onSelectCard(c.id)}
               onPatch={(p) => onPatchCard(c.id, p)}
@@ -7260,11 +7142,21 @@ function StoryRow({
 }
 
 function DocCard({
-  c, cues, words, on, onSelect, onPatch, onCommitBody, onCommitCue, onDropCue, onDelete, onSeek, onMove,
+  continued, c, cues, words, on, onSelect, onPatch, onCommitBody, onCommitCue, onDropCue, onDelete, onSeek, onMove,
   onCueCtx, onNudge,
   assets, activeAsset, onOpenTc, onDragStart, cuesOf, wordsOf, sourceTimecode=false,
 }) {
   const [notes, setNotes] = useState(!!c.notes);
+  const [showLine,setShowLine]=useState(false);
+  const selectAsset = key => {
+    if (key === c.assetKey) return;
+    const refs=key && canLinkDialogue(c) ?
+      cueRefsForRange(c.sin??0,c.sout??0,cuesOf(key),wordsOf(key)).map(canonRef) : [];
+    // Never resolve a stale cue ID against an unrelated recording.
+    onPatch({assetKey:key, cueRefs:refs, sourceCueRefs:refs,
+      ...(key && c.kind==='generic' ? {kind:'clip',rangeMode:c.sout>c.sin?'manual':'cues'} : {}),
+      ...(isSourceCard(c) ? {bodyManual:!refs.length,body:live?'':c.body} : {})});
+  };
 
   // A card ALWAYS resolves against its own asset's cues, never the active
   // asset's. That is what lets Story stay coherent while the user switches
@@ -7274,7 +7166,7 @@ function DocCard({
   const onSource = !!c.assetKey;
   const isActive = c.assetKey === activeAsset;
   const linked = (c.cueRefs || []).map((x) => findRef(ownCues, x)).filter(Boolean);
-  const live = (c.kind === "cue" || c.kind === "clip") && linked.length > 0;
+  const live = isSourceCard(c) && linked.length > 0;
   const asset = assets.find((a) => a.key === c.assetKey);
   const cardOffset=sourceTimecode?(parseTc(asset?.startTc||"")??0):0;
   const formatCardTime=t=>tc(t+cardOffset);
@@ -7294,14 +7186,11 @@ function DocCard({
           onClick={(e) => e.stopPropagation()} title="Drag this card to another cell">⋮⋮</span>
         <span className="dot" title={live ? "Live linked" : "Manual card"}
           style={{ background: live ? "var(--green)" : "#C2C6CB" }} />
-        {c.kind === "caption"
-          ? <span className="dtag">{c.label}</span>
-          : (
-            <select className="dsel" aria-label="Shot type" value={c.label} onClick={(e) => e.stopPropagation()}
-              onChange={(e) => onPatch({ label: e.target.value })}>
-              {[...new Set([...SHOT_LABELS,c.label].filter(Boolean))].map((l) => <option key={l}>{l}</option>)}
-            </select>
-          )}
+        <span className="story-type">{cardNames[c.kind]}</span>
+        <select className="dsel" aria-label={c.kind==='caption'?'Caption type':c.col==='audio'?'Audio type':'Shot type'}
+          value={c.label} onClick={e=>e.stopPropagation()} onChange={e=>onPatch(labelPatch(c,e.target.value))}>
+          {storyLabels(c).map(l=><option key={l}>{l}</option>)}
+        </select>
         <div className="dcacts">
           <button title="Move up" onClick={(e) => { e.stopPropagation(); onMove(-1); }}><ChevronUp size={11} /></button>
           <button title="Move down" onClick={(e) => { e.stopPropagation(); onMove(1); }}><ChevronDown size={11} /></button>
@@ -7309,26 +7198,24 @@ function DocCard({
         </div>
       </div>
 
-      {!live && (
+      {(!live || c.kind==="clip") && (
         <input className="dtitle" data-collab-field="title" value={c.title} placeholder="Clip / card name"
           onClick={(e) => e.stopPropagation()}
           onChange={(e) => onPatch({ title: e.target.value })} />
       )}
 
-      {/* Footage source. Switching it re-binds the card; Unlinked keeps refs
-          remembered so the card can be restored later. */}
-      <div className="dsrc">
+      {c.kind !== 'caption' && <div className="dsrc">
         <select aria-label="Footage source" className={missing?"missing":onSource && !isActive ? "off" : ""} value={c.assetKey || ""}
           title={!c.assetKey ? "Unlinked from any footage"
             : !isActive ? "Linked to footage that is not the active source — still resolves"
             : assetLabel(asset)}
           onClick={(e) => e.stopPropagation()}
-          onChange={(e) => onPatch({ assetKey: e.target.value || null })}>
+          onChange={(e) => selectAsset(e.target.value || null)}>
           <option value="">Unlinked</option>
           {missing&&<option value={c.assetKey}>Missing source — reconnect footage</option>}
           {assets.map((a) => <option key={a.key} value={a.key}>{a.name}</option>)}
         </select>
-      </div>
+      </div>}
 
       {/* One timecode for the whole block, live-derived when linked. */}
       <div className="dmeta">
@@ -7344,7 +7231,24 @@ function DocCard({
         )}
       </div>
 
-      {live && c.editMode ? (
+      {live && <div className="story-dialogue">Linked dialogue · {linked.length} {linked.length===1?'cue':'cues'}
+        <span>{formatCardTime(cueTime(linked[0],ownWords).start)} → {formatCardTime(cueTime(linked.at(-1),ownWords).end)}</span>
+      </div>}
+      {c.kind==='vo' && <label className="story-vo"><input type="checkbox" checked={!!c.captions}
+        disabled={c.assetKey ? !linked.length : !manualStoryRange(c)}
+        onChange={e=>onPatch({captions:e.target.checked})}/>
+        {c.assetKey ? (linked.length?'Use transcript subtitles':'Link transcript cues to enable subtitles') :
+          manualStoryRange(c)?'Subtitle this timed script':'Set In / Out to subtitle this script'}</label>}
+      {live && continued && !c.editMode && <button className="story-carry" aria-expanded={showLine}
+        title={linked.filter(cue=>continued.has(canonRef(cue.id))).map(cue=>cueText(cue,ownWords)).join(' ')}
+        onClick={e=>{e.stopPropagation();setShowLine(v=>!v);}}>
+        {showLine?'Hide continued dialogue':'Dialogue continues from previous shot · Show line'}
+      </button>}
+      {live && continued && !showLine && !c.editMode ? (
+        linked.filter(cue=>!continued.has(canonRef(cue.id))).map(cue=>
+          <button key={cue.id} className="story-fresh" title="Show full dialogue to edit"
+            onClick={e=>{e.stopPropagation();setShowLine(true);}}>{cueText(cue,ownWords)}</button>)
+      ) : live && c.editMode ? (
         <div className="mini">
           {linked.map((cu) => {
             const t = cueTime(cu, ownWords);
@@ -7387,15 +7291,17 @@ function DocCard({
         </div>
       ) : (
         <StoryBodyEditor lines={live ? linked.map(cu => ({ id: cu.id, text: cueText(cu, ownWords) })) : null}
+          placeholder={c.kind==='vo'?'Narration script':c.kind==='caption'?'On-screen text':c.col==='audio'?'Audio description':'Script or dialogue draft'}
           text={body} onSelect={onSelect} onCommit={onCommitBody}
           onPreview={id => { const cue = linked.find(cu => cu.id === id); if (cue) onSeek(cueTime(cue, ownWords).start); }} />
       )}
 
-      {notes && (
-        <textarea className="dnotes" data-collab-field="notes" value={c.notes} placeholder="Producer notes / edit instructions"
-          onClick={(e) => e.stopPropagation()}
-          onChange={(e) => onPatch({ notes: e.target.value })} />
-      )}
+      {notes && <label className="story-notes">
+        Producer notes / edit instructions
+        <textarea className="dnotes" data-collab-field="notes" value={c.notes || ''} rows={Math.min(9,Math.max(3,(c.notes||'').split('\n').length+1))}
+          placeholder="Visual, audio and editing directions" onClick={e=>e.stopPropagation()}
+          onChange={e=>onPatch({notes:e.target.value})}/>
+      </label>}
 
       <div className={"dfoot"+(missing?" has-warning":"")}>
         <span>
@@ -7407,18 +7313,18 @@ function DocCard({
           {!live && (c.sourceCueRefs || []).length > 0 ? ` · ${c.sourceCueRefs.length} remembered` : ""}
         </span>
         {onSource && !isActive && (
-          <button onClick={(e) => { e.stopPropagation(); onPatch({ assetKey: activeAsset }); }}>
+          <button onClick={(e) => { e.stopPropagation(); selectAsset(activeAsset); }}>
             move to active
           </button>
         )}
-        {onSource && !live && (c.sourceCueRefs || []).length > 0 && (
+        {onSource && isSourceCard(c) && !live && (c.sourceCueRefs || []).length > 0 && (
           <button onClick={(e) => {
             e.stopPropagation();
-            onPatch({ kind: "cue", cueRefs: [...c.sourceCueRefs], body: "", bodyManual: false });
+            onPatch({ cueRefs: [...c.sourceCueRefs], body: "", bodyManual: false });
           }}>relink</button>
         )}
         <button onClick={(e) => { e.stopPropagation(); setNotes((v) => !v); }}>
-          {notes ? "hide notes" : "notes"}
+          {notes ? "hide notes" : "Producer notes"}
         </button>
       </div>
     </div>
@@ -7449,11 +7355,12 @@ function TimelineInsert({ doc, media, activeAsset, time, onCommit }) {
     if (kind !== 'subtitle') setTarget(id);
   };
   return <div style={{ padding: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--rule)', fontSize: 11 }}>
+    <strong style={{width:'100%',overflowWrap:'anywhere'}}>{asset?.name}</strong>
     <label>Source <select aria-label="Timeline source" style={{ maxWidth: 200 }} value={key} onChange={e => { setKey(e.target.value); setIn(0); setOut(''); }}>
       {Object.entries(media).map(([id, a]) => <option key={id} value={id}>{a.name}</option>)}
     </select></label>
     <label>Track <select aria-label="Destination track" value={target} onChange={e => setTarget(e.target.value)}>
-      {orderTracks(doc.tracks).filter(t => ['video', 'audio'].includes(t.kind)).map(t => <option key={t.id} disabled={t.locked} value={t.id}>{t.name}</option>)}
+      {orderTracks(doc.tracks).filter(t => ['video', 'audio'].includes(t.kind)).map(t => <option key={t.id} disabled={t.locked} value={t.id}>{trackLabel(t)}</option>)}
     </select></label>
     <label>Source in (s) <input aria-label="Source in seconds" type="number" min="0" step="0.04" style={{ width: 70 }} value={sin} onChange={e => setIn(e.target.value)} /></label>
     <label>Out (s) <input aria-label="Source out seconds" type="number" min="0" step="0.04" style={{ width: 70 }} value={sout} placeholder={String(asset?.duration?.toFixed(2) || '')} onChange={e => setOut(e.target.value)} /></label>
@@ -7496,8 +7403,8 @@ function TimelineInsert({ doc, media, activeAsset, time, onCommit }) {
   </div>;
 }
 
-function TimelineInspector({ doc, sel, onCommit }) {
-  const [inspected, setInspected] = useState(null);
+function TimelineInspector({ doc, sel, onCommit, active }) {
+  const [inspected, setInspected] = useState(active);
   const selected = doc.clips.filter(c => sel.has(c.id) && ['video', 'audio'].includes(c.kind));
   const clip = selected.find(c => c.id === inspected) || selected[0];
   if (!clip) return null;
@@ -7539,19 +7446,48 @@ const TimelineWaveform = React.memo(function TimelineWaveform({ asset, clip }) {
 
 function MultiTimeline({
   doc, media, activeAsset, onCommit, time, seek, dur, zoom, setZoom, snapOn, setSnapOn, sel, setSel, marks, setMarks,
-  onBeginEdit, onLive, onPatchTrack, onRazor, onDelete, onUndo, onRedo, canUndo, canRedo,
-  onCtx, playing, toggle, onPicker,
+  onDropEdit, onLive, onPatchTrack, onRazor, onDelete, onUndo, onRedo, canUndo, canRedo,
+  onCtx, playing, player, cards, insert, openPool, notify, previewTime, pause,
 }) {
   const lanesRef = useRef(null);
   const timelineScroll = useRef(null);
   const [marquee, setMarquee] = useState(null);
-  const [headW, setHeadW] = useState(148);
-  const [showInsert, setShowInsert] = useState(true);
+  const headW = 148;
   const [autoScroll, setAutoScroll] = useState(true);
-  const [density, setDensity] = useState(1.5);
-  const laneHeight = t => t.collapsed ? trackH(t) : trackH(t) * density;
-  const ordered = useMemo(() => orderTracks(doc.tracks), [doc.tracks]);
-  const width = Math.max(dur * zoom + 200, 600);
+  const [compact, setCompact] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const [showNotes,setShowNotes] = useState(true);
+  const [magnetic, setMagnetic] = useState(true);
+  const [inspect, setInspect] = useState(false);
+  const [size, setSize] = useState(51);
+  const [hint, setHint] = useState(null);
+  const dragging = useRef(null);
+  const [drop, setDrop] = useState(null);
+  const [active, setActive] = useState(null);
+  const selected = doc.clips.find(c => sel.has(c.id) && c.id === active) || doc.clips.find(c => sel.has(c.id));
+  const laneHeight = t => t.collapsed ? trackH(t) : compact ? 30 : t.kind === 'video' ? 55 : t.kind === 'audio' ? 45 : 36;
+  const ordered = useMemo(() => orderTracks(doc.tracks.filter(t =>
+    (showNotes || t.kind!=='note') && (showAll || ['V1','V2','A1','SUB'].includes(t.id) ||
+    doc.clips.some(c=>c.trackId===t.id)))),[doc,showAll,showNotes]);
+  const changeZoom = (value, focus) => {
+    const el = timelineScroll.current;
+    const x = focus ?? Math.max(0, (el.clientWidth - headW) / 2);
+    const next = Math.max(2, Math.min(800, value)), at = (el.scrollLeft + x) / zoom;
+    setZoom(next);
+    requestAnimationFrame(() => { el.scrollLeft = Math.max(0, at * next - x); });
+  };
+  useEffect(() => {
+    const el = timelineScroll.current;
+    const wheel = e => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      changeZoom(zoom * (e.deltaY < 0 ? 1.2 : 1/1.2), Math.max(0, localX(el,e.clientX)-headW));
+    };
+    el.addEventListener('wheel',wheel,{passive:false});
+    return () => el.removeEventListener('wheel',wheel);
+  }, [zoom]);
+  useEffect(() => { if (time > dur && !playing) seek(dur); }, [dur,playing]);
+  const width = Math.max(dur * zoom + 60, 320);
   const soloed = doc.tracks.some((t) => t.solo);
   const fitTimeline = () => {
     const viewport = timelineScroll.current;
@@ -7576,41 +7512,113 @@ function MultiTimeline({
     return Math.max(0, localX(el, clientX) / zoom);
   };
 
+  const add = (ids, at, lane) => {
+    const items = cards.filter(item => ids?.includes(item.card.id));
+    if (lane === 'V2' && items.some(({card}) => card.col === 'audio' || card.kind === 'caption')) {
+      notify('Choose a video card for B-roll.'); return false;
+    }
+    const hasShot=items.some(x=>['V1','V2'].includes(storyDestination(x.card)));
+    const start = at ?? (ids ? (hasShot ? mainCut(doc) : time) : 0);
+    if (!insert(ids, start, lane)) return false;
+    setInspect(false);
+    requestAnimationFrame(() => {
+      if (!ids) setZoom(z => Math.max(z, 64));
+      if (timelineScroll.current) timelineScroll.current.scrollLeft = Math.max(0, start*zoom - 120);
+    });
+    return true;
+  };
+  const finishDrop = () => { dragging.current = null; setDrop(null); };
+  const cardDrop = (e, t, commit) => {
+    if (!dragging.current || t.locked) return;
+    const items = cards.filter(item=>dragging.current.includes(item.card.id));
+    if (!['V1','V2'].includes(t.id)) return;
+    e.preventDefault();
+    const pos = xToTime(e.clientX);
+    const at = t.id === 'V1' ? mainCut(doc,pos) : maybeSnap(pos,doc,time,zoom,snapOn);
+    const targetTrack = t.id==='V1' && items.every(({card})=>storyDestination(card)==='V2') ? 'V2' : t.id;
+    if (!commit) return setDrop({track:targetTrack, at});
+    add(dragging.current, at, t.id);
+    finishDrop();
+  };
+  const snap = (clip, edge, pos, ids) => {
+    const result = maybeSnap(pos,doc,time,zoom,snapOn,ids);
+    if (!snapOn || clip.kind !== 'subtitle' || edge === 'move') return result;
+    const parent = doc.clips.find(c => c.groupId && c.groupId === clip.groupId && c.kind === 'video');
+    if (!parent) return result;
+    let best = result, distance = result === Math.round(pos*FPS)/FPS ? 8/zoom : Math.abs(result-pos);
+    for (const w of media[parent.assetKey]?.words || []) {
+      const word = (edge === 'l' ? w.s : w.e) + parent.pin - parent.sin;
+      if (Math.abs(word-pos) < distance) { best=word; distance=Math.abs(word-pos); }
+    }
+    return Math.round(best*FPS)/FPS;
+  };
+  const preview = (clip, edge) => {
+    previewTime(edge === 'r' ? Math.max(clip.pin,clip.pout-frame) : clip.pin);
+  };
+  const nudge = (edge, delta) => {
+    const next = trimClips(doc,selected.id,edge,delta,media,magnetic);
+    if (next === doc) return notify('Check source limits, track locks or overlapping clips.');
+    pause(); onCommit(next);
+    preview(next.clips.find(c=>c.id===selected.id),edge);
+  };
   const clipDown = (e, clip, edge) => {
     e.stopPropagation();
     const track = doc.tracks.find((t) => t.id === clip.trackId);
     if (track?.locked) return;
     e.preventDefault();
     if (e.button !== 0) return;
-    const selection = e.shiftKey ? new Set([...sel, clip.id]) : sel.has(clip.id) ? sel : new Set([clip.id]);
+    const selection = e.shiftKey ? new Set([...sel, clip.id]) :
+      !independentText(clip) && sel.has(clip.id) ? sel : new Set([clip.id]);
     const ids = expandedSelection(doc, selection);
-    if (lockedSelection(doc, ids)) return;
+    if (lockedSelection(doc, ids)) return notify('Unlock linked tracks before editing.');
+    setActive(clip.id);
     setSel(ids);
+    pause();
     const t0 = xToTime(e.clientX);
-    let began = false;
+    let began = false, blocked = false, candidate = null;
     const move = ev => {
+      if (!began && Math.hypot(ev.clientX-e.clientX, ev.clientY-e.clientY) < 3) return;
       const raw = xToTime(ev.clientX) - t0;
-      let target = null;
       const lane = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-track-id]');
-      if (lane) target = lane.dataset.trackId;
-      if (Math.abs(raw) < 0.001 && (!target || target === clip.trackId)) return;
+      const target = lane?.dataset.trackId || clip.trackId;
       const origin = edge === 'r' ? clip.pout : clip.pin;
-      const delta = maybeSnap(origin + raw, doc, time, zoom, snapOn, ids) - origin;
-      const next = edge === 'move' ? moveClips(doc, ids, delta, target, clip.id) : trimClips(doc, clip.id, edge, delta, media);
-      if (next === doc) return;
-      if (!began) { began = true; onBeginEdit(); }
-      onLive(next);
+      const delta = snap(clip,edge,origin+raw,ids) - origin;
+      const reorder = edge === 'move' && magnetic && sequenceShot(clip) && target === clip.trackId &&
+        doc.clips.every(c => !ids.has(c.id) || c.id === clip.id || (clip.groupId && c.groupId === clip.groupId));
+      const at = mainCut(doc,xToTime(ev.clientX));
+      const next = reorder ? reorderMain(doc,clip.id,at) : edge === 'move' ?
+        moveClips(doc,ids,delta,target,clip.id) : trimClips(doc,clip.id,edge,delta,media,magnetic);
+      blocked = next === doc && !(reorder && at >= clip.pin && at <= clip.pout);
+      began = true;
+      candidate = next === doc ? null : next;
+      onLive(candidate);
+      const changed = next.clips.find(c=>c.id===clip.id);
+      if (edge !== 'move' || changed.kind === 'subtitle') preview(changed,edge);
+      setHint({ x:ev.clientX, y:ev.clientY, text:blocked ? 'Track locked or occupied' :
+        edge==='move' ? 'Move to ' + tc(changed.pin) : (edge==='l'?'In ':'Out ') + tc(edge==='l'?changed.pin:changed.pout)+' · '+clipDur(changed).toFixed(2)+'s' });
+      setDrop(reorder ? {track:clip.trackId,at:changed.pin} : null);
     };
-    const up = () => {
+    const cancel = ev => { if (ev.key === 'Escape' || ev.type === 'blur') up(true); };
+    const up = (cancelled) => {
       window.removeEventListener("mousemove", move);
       window.removeEventListener("mouseup", up);
+      window.removeEventListener("keydown", cancel);
+      window.removeEventListener("blur", cancel);
+      setHint(null); setDrop(null);
+      if (began) onDropEdit(cancelled === true ? null : candidate);
+      if (cancelled === true) { previewTime(time); return; }
+      setInspect(true);
+      if (!began && independentText(clip) && (time < clip.pin || time >= clip.pout)) preview(clip,'l');
+      if (blocked) notify('Cannot move here. Check track locks, type and available space.');
     };
     window.addEventListener("mousemove", move);
     window.addEventListener("mouseup", up);
+    window.addEventListener("blur", cancel);
+    window.addEventListener("keydown", cancel);
   };
 
   const laneDown = (e, track) => {
-    if (e.target.closest(".mtlclip")) return;
+    if (e.button !== 0 || e.target.closest(".mtlclip")) return;
     const startX = e.clientX, startY = e.clientY;
     const r = lanesRef.current.getBoundingClientRect();
     const z = elScale(lanesRef.current);
@@ -7636,9 +7644,15 @@ function MultiTimeline({
 
   useEffect(() => {
     const h = (e) => {
-      if (e.target.closest?.('.team-ui, .collab-panel') || window.getSelection()?.anchorNode?.parentElement?.closest('.team-ui') || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable) return;
-      if (e.key === "b" || e.key === "B") { e.preventDefault(); onRazor(); }
-      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); onDelete(e.shiftKey); }
+      if (document.querySelector('.ovl') || e.target.closest?.('.team-ui, .collab-panel') || window.getSelection()?.anchorNode?.parentElement?.closest('.team-ui') || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName) || e.target.isContentEditable) return;
+      if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        const delta = e.key === 'ArrowLeft' ? -frame : frame;
+        if (selected && (e.altKey || e.shiftKey)) nudge(e.altKey ? 'l' : 'r', delta);
+        else { pause(); seek(time+delta); }
+      }
+      if ((e.key === "b" || e.key === "B") && !e.ctrlKey && !e.metaKey) { e.preventDefault(); onRazor(); }
+      if (e.key === "Delete" || e.key === "Backspace") { e.preventDefault(); onDelete(!e.shiftKey && magnetic ? 'main' : false); }
       if (e.key === "i") setMarks((m) => ({ ...m, in: time }));
       if (e.key === "o") setMarks((m) => ({ ...m, out: time }));
       if (e.key.toLowerCase() === 's' && !e.ctrlKey && !e.metaKey) { e.preventDefault(); setSnapOn(v => !v); }
@@ -7646,55 +7660,64 @@ function MultiTimeline({
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [onRazor, onDelete, onUndo, onRedo, time, setMarks, dur, headW, setSnapOn]);
+  }, [onRazor, onDelete, onUndo, onRedo, time, setMarks, dur, headW, setSnapOn, selected, magnetic]);
 
   return (
-    <div className="tlwrap">
-      {showInsert && <TimelineInsert {...{ doc, media, activeAsset, time, onCommit }} />}
-      <TimelineInspector {...{ doc, sel, onCommit }} />
-
+    <div className="tlwrap cut-workspace">
+      <div className="cut-top" style={{height:size+'%'}}>
+        <CardShelf {...{doc,cards,add,openPool,pause}} begin={ids=>dragging.current=ids} finish={finishDrop}
+          mediaForm={<TimelineInsert {...{ doc, media, activeAsset, time, onCommit }} />} />
+        <div className="viewer">{player}</div>
+        {inspect && selected && <aside className="cut-properties">
+          <header><b>{selected.kind === 'note' ? 'Producer notes' : selected.kind === 'subtitle' ? 'Subtitle' : 'Clip properties'}</b>
+            <button title="Close properties" onClick={()=>setInspect(false)}><X size={16}/></button></header>
+          {selected.kind === 'note' ? <ProducerNoteEditor clip={selected} {...{doc,onCommit}}/> :
+           selected.kind === 'subtitle' ? <CaptionEditor clip={selected} {...{doc,onCommit,notify}} trim={nudge}/> :
+            <TimelineInspector key={active} {...{doc,sel,onCommit}} active={active}/>}
+        </aside>}
+      </div>
+      <div className="cut-resize" title="Drag to resize preview" onMouseDown={e=>{
+        const parent = e.currentTarget.parentElement.getBoundingClientRect();
+        const move = m=>setSize(Math.max(28,Math.min(74,(m.clientY-parent.top)/parent.height*100)));
+        window.addEventListener('mousemove',move);
+        window.addEventListener('mouseup',()=>window.removeEventListener('mousemove',move),{once:true});
+      }}/>
       <div className="tlhead">
-        <button className={`btn sm${showInsert ? ' pri' : ''}`} aria-expanded={showInsert} onClick={() => setShowInsert(v => !v)}>Add media</button>
-        <button className="btn sm" onClick={onPicker}>Story cards</button>
-        <button className="btn sm" title="Fit the entire sequence to the available width (F)" onClick={fitTimeline}>Fit</button>
-        <button className="btn sm" aria-label="Zoom timeline out" onClick={() => setZoom((z) => Math.max(2, z / 1.25))}>−</button>
-        <label>Zoom
-          <input aria-label="Timeline zoom" type="range" min="2" max="800" step="any" value={zoom} style={{ width: 88, accentColor: "var(--cyan)" }}
-            onChange={(e) => setZoom(+e.target.value)} />
-        </label>
-        <button className="btn sm" aria-label="Zoom timeline in" onClick={() => setZoom((z) => Math.min(800, z * 1.25))}>+</button>
-        <button className={`btn sm${snapOn ? " pri" : ""}`} aria-pressed={snapOn} title="Snap to clip edges and playhead (S)" onClick={() => setSnapOn((v) => !v)}>
-          <Crosshair size={11} /> Snap
-        </button>
-        <button className="btn sm" onClick={onRazor} title="Split selected linked clips at the playhead (B)">Split · B</button>
-        <button className="btn sm" disabled={!sel.size} onClick={() => onDelete(false)}>Delete</button>
-        <button className="btn sm" disabled={!sel.size} onClick={() => onDelete(true)}>Ripple delete</button>
-        <button className="btn sm" disabled={!canUndo} onClick={onUndo}>Undo</button>
-        <button className="btn sm" disabled={!canRedo} onClick={onRedo}>Redo</button>
-        <button className="btn sm" aria-pressed={autoScroll} onClick={() => setAutoScroll(v => !v)}>Follow playhead</button>
-        <button className="btn sm" onClick={() => setDensity(v => v === 1 ? 1.5 : 1)}>{density === 1 ? 'Comfortable tracks' : 'Compact tracks'}</button>
-        <div className="spacer" />
-        <span style={{ fontSize: 11, color: 'var(--chrome-dim)' }}>Program preview in the viewer</span>
+        <button className="btn sm" title="Undo" aria-label="Undo" disabled={!canUndo} onClick={onUndo}><Undo2 size={15}/></button>
+        <button className="btn sm" title="Redo" aria-label="Redo" disabled={!canRedo} onClick={onRedo}><Redo2 size={15}/></button>
+        <button className="btn sm" title="Split at playhead (B)" onClick={onRazor}><Scissors size={14}/> Split</button>
+        <button className="btn sm" disabled={!sel.size} onClick={()=>onDelete(magnetic?'main':false)}><Trash2 size={14}/> Delete</button>
+        <button className="btn sm" aria-pressed={magnetic} title="Automatically close gaps on Main video" onClick={()=>setMagnetic(!magnetic)}>Magnetic</button>
+        <button className="btn sm" aria-pressed={snapOn} title="Snap to edits, speech and playhead (S)" onClick={()=>setSnapOn(!snapOn)}><Crosshair size={13}/> Snap</button>
+        <details className="cut-options"><summary>View ▾</summary><div>
+          <label><input type="checkbox" checked={autoScroll} onChange={()=>setAutoScroll(!autoScroll)}/>Follow playhead</label>
+          <label><input type="checkbox" checked={compact} onChange={()=>setCompact(!compact)}/>Compact tracks</label>
+          <label><input type="checkbox" checked={showNotes} onChange={()=>setShowNotes(!showNotes)}/>Producer notes</label>
+          <label><input type="checkbox" checked={showAll} onChange={()=>setShowAll(!showAll)}/>Show empty tracks</label>
+        </div></details>
+        <div className="spacer"/>
+        {selected && <button className="btn sm" title="Zoom to selected clip" onClick={()=>{
+          const el = timelineScroll.current;
+          const pps = Math.min(800,Math.max(2,(el.clientWidth-headW)*.55/clipDur(selected)));
+          setZoom(pps);
+          requestAnimationFrame(()=>el.scrollLeft=Math.max(0,selected.pin*pps-100));
+        }}>Zoom to clip</button>}
+        <button className="btn sm" aria-label="Zoom timeline out" onClick={()=>changeZoom(zoom/1.25)}>−</button>
+        <input aria-label="Timeline zoom" type="range" min="2" max="800" step="any" value={zoom} style={{width:92,accentColor:'var(--cyan)'}} onChange={e=>changeZoom(+e.target.value)}/>
+        <button className="btn sm" aria-label="Zoom timeline in" onClick={()=>changeZoom(zoom*1.25)}>+</button>
+        <button className="btn sm" onClick={fitTimeline}>Fit</button>
       </div>
-
-      <div className="tlstat">
-        {sel.size ? `${sel.size} clip${sel.size === 1 ? "" : "s"} selected`
-          : marks.in != null || marks.out != null
-          ? `Marks ${marks.in != null ? tc(marks.in) : "—"} → ${marks.out != null ? tc(marks.out) : "—"}`
-          : `${doc.clips.length} clips · ${clock(dur)} · Drag to move · Edges to trim · B split · S snap · F fit · Ctrl/Cmd+Z undo`}
-      </div>
-      {!doc.clips.length && <div className="note" style={{ padding: '10px 12px', margin: 0 }}><b>Build your first sequence.</b> Choose a source and range above, then Add at playhead. Place footage on different video tracks to layer it; video, audio and subtitles stay linked. Higher video tracks appear above lower tracks.</div>}
-
+      {hint && <span className="cut-hint" style={{left:hint.x/elScale(lanesRef.current)+8,top:hint.y/elScale(lanesRef.current)-38}}>{hint.text}</span>}
       <div ref={timelineScroll} aria-label="Multi-Timeline tracks" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "auto", alignItems: "flex-start" }}>
         <div style={{ width: headW, flex: "0 0 auto", position: "sticky", left: 0, zIndex: 10, background: "var(--bay2)", borderRight: "1px solid var(--rule)", overflow: "hidden" }}>
-          <div style={{ height: 22, borderBottom: "1px solid var(--rule)", background: "#0C0E12" }} />
+          <div className="cut-time">{tc(time)}</div>
           {ordered.map((t) => (
             <TrackHead key={t.id} t={t} height={laneHeight(t)} soloed={soloed} onPatch={(p) => onPatchTrack(t.id, p)} />
           ))}
         </div>
 
         <div style={{ flex: "0 0 auto", minWidth: `calc(100% - ${headW}px)` }}>
-          <div style={{ width, position: "relative" }}>
+          <div style={{ width, minWidth:"100%", position: "relative" }}>
             <div style={{ position: 'sticky', top: 0, zIndex: 9, background: 'var(--bay2)' }}><Ruler dur={Math.max(dur, 10)} pps={zoom} onSeek={seek} offset={0} /></div>
             <div ref={lanesRef} data-collab-lane="sequence" data-collab-pps={zoom} style={{ position: "relative" }}>
               {ordered.map((t) => {
@@ -7703,28 +7726,34 @@ function MultiTimeline({
                   (t.kind !== "audio" && t.visible === false);
                 return (
                   <div key={t.id} data-track-id={t.id} onMouseDown={(e) => laneDown(e, t)}
+                    onDragOver={e=>cardDrop(e,t,false)} onDrop={e=>cardDrop(e,t,true)}
                     style={{ position: "relative", height: h, borderBottom: "1px solid var(--rule)",
-                      background: t.kind === "video" ? "var(--bay)" : "#12151A", opacity: dim ? 0.4 : 1 }}>
+                      background: t.id === "V1" ? "#e3e9ef" : "#f1f4f6", opacity: dim ? 0.4 : 1 }}>
+                    {t.id==='V1' && !doc.clips.some(c=>c.trackId==='V1') && <div className="cut-empty">Drop a Story card here or use + to add it</div>}
+                    {drop?.track === t.id && <div className="cut-drop" style={{left:drop.at*zoom}}/>}
                     {doc.clips.filter((c) => c.trackId === t.id).map((c) => (
-                      <div key={c.id} className="mtlclip" data-multi-id={c.id} data-collab-kind="multi" data-collab-id={c.id} data-collab-asset={c.assetKey||''} data-collab-start={c.pin} data-collab-end={c.pout}
-                        title={`${c.title || t.kind} · ${media[c.assetKey]?.name || 'No source'}\nTimeline ${tc(c.pin)} → ${tc(c.pout)}\nSource ${tc(c.sin)} → ${tc(c.sout)}${t.locked ? '\nTrack locked' : '\nDrag to move; drag either edge to trim'}`}
+                      <div key={c.id} className="mtlclip" data-mini={clipDur(c)*zoom<38} data-multi-id={c.id} data-collab-kind="multi" data-collab-id={c.id} data-collab-asset={c.assetKey||''} data-collab-start={c.pin} data-collab-end={c.pout}
+                        title={c.kind==='note' ? (c.text || c.title) : `${c.title || t.kind} · ${media[c.assetKey]?.name || 'No source'}\nTimeline ${tc(c.pin)} → ${tc(c.pout)}\nSource ${tc(c.sin)} → ${tc(c.sout)}${t.locked ? '\nTrack locked' : '\nDrag to move; drag either edge to trim'}`}
                         onMouseDown={(e) => clipDown(e, c, "move")}
+                        onDoubleClick={e=>{if(independentText(c)){setInspect(true);requestAnimationFrame(()=>document.querySelector('.cut-caption textarea')?.focus());}}}
                         onContextMenu={(e) => { e.preventDefault(); onCtx({ x: e.clientX, y: e.clientY, clip: c }); }}
                         style={{
                           position: "absolute", left: c.pin * zoom, width: Math.max(clipDur(c) * zoom, 6),
-                          top: 2, bottom: 2, background: c.color, borderRadius: 3, color: "#fff",
+                          top: 2, bottom: 2, background: trackColor(t), borderRadius: 5, color: t.kind==="subtitle"?"#402a08":"white",
                           border: sel.has(c.id) ? "1px solid #fff" : "1px solid rgba(255,255,255,.18)",
-                          boxShadow: sel.has(c.id) ? "0 0 0 1px #fff" : "none",
-                          overflow: "hidden", cursor: "grab", fontSize: 10,
+                          boxShadow: sel.has(c.id) ? "0 0 0 2px #1967d2" : "none",
+                          overflow: "hidden", cursor: "grab", fontSize: 11,
                         }}>
+                        {!compact && !t.collapsed && c.kind==='video' && clipDur(c)*zoom>44 &&
+                          <Filmstrip url={media[c.assetKey]?.url} start={c.sin} end={c.sout} count={Math.min(12,Math.max(1,Math.round(clipDur(c)*zoom/95)))}/>}
                         <ReviewHint kind="multi" id={c.id} assetKey={c.assetKey} />
                         <div className="tlh l" onMouseDown={(e) => clipDown(e, c, "l")} />
                         <div style={{ padding: t.collapsed ? "1px 8px" : "3px 9px", whiteSpace: "nowrap", pointerEvents: "none",
                           textOverflow: "ellipsis", overflow: "hidden" }}>
-                          {c.groupId && <span style={{ opacity: .7, marginRight: 4 }}>⛓</span>}{c.title}
+                          {c.planned?'Planned · ':''}{independentText(c) ? c.text || c.title : c.title}
                         </div>
                         {!t.collapsed && c.kind === 'audio' && <TimelineWaveform asset={media[c.assetKey]} clip={c} />}
-                        {!t.collapsed && c.kind === 'video' && <div style={{ padding: '2px 9px', fontSize: 9, opacity: .8, whiteSpace: 'nowrap', pointerEvents: 'none' }}>{clock(clipDur(c))} · {media[c.assetKey]?.offline ? 'Relink source' : 'Video'}</div>}
+                        {!compact && !t.collapsed && c.kind === 'video' && <div style={{ padding: '2px 9px', fontSize: 9, opacity: .8, whiteSpace: 'nowrap', pointerEvents: 'none' }}>{clipDur(c).toFixed(1)}s</div>}
                         <div className="tlh r" onMouseDown={(e) => clipDown(e, c, "r")} />
                       </div>
                     ))}
@@ -7743,7 +7772,9 @@ function MultiTimeline({
         </div>
       </div>
 
-      <Transport {...{ playing, toggle, time, duration: Math.max(dur, 1), seek }} />
+      <div className="tlstat">{selected ? (selected.kind==='note' ? 'Producer notes stay off screen · Drag to move or trim · Double-click to edit' : selected.kind==='subtitle' ? 'Drag either edge to time the subtitle · Double-click to edit text' :
+        'Drag to move · Drag edges to trim · Alt + arrows adjusts In · Shift + arrows adjusts Out') :
+        'Drag Story cards between clips · Drop on B-roll for a silent cutaway · B to split · F to fit'} · {clock(dur)}</div>
     </div>
   );
 }
@@ -7760,16 +7791,13 @@ function TrackHead({ t, height, soloed, onPatch }) {
       alignItems: "center", gap: 4, padding: "0 6px", opacity: t.locked ? 0.6 : 1 }}>
       <button onClick={() => onPatch({ collapsed: !t.collapsed })} title={t.collapsed ? "Expand" : "Collapse"}
         style={{ color: "var(--chrome-dim)", fontSize: 9 }}>{t.collapsed ? "▸" : "▾"}</button>
-      <span style={{ fontFamily: "var(--mono)", fontSize: 8, padding: "1px 3px", borderRadius: 2,
-        background: t.kind === "video" ? "#2A6E78" : t.kind === "audio" ? "#3D5540" : t.kind === "subtitle" ? "#4A5560" : "#8A6A20",
-        color: "#fff" }}>{t.kind[0].toUpperCase()}</span>
-      <span title={`${t.kind} track · ${t.name}${t.locked ? ' · Locked' : ''}`} style={{ fontSize: 10.5, flex: 1, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>{t.name}</span>
-      {t.language && <span style={{ fontFamily: "var(--mono)", fontSize: 8, color: "var(--chrome-dim)" }}>{t.language}</span>}
+      <i style={{background:trackColor(t),width:4,height:16,borderRadius:3}}/>
+      <span title={t.name} style={{fontSize:11,fontWeight:600,flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{trackLabel(t)}</span>
       {!t.collapsed && (
         <div style={{ display: "flex", gap: 2 }}>
           {t.kind === "audio" && mini("M", t.muted, { muted: !t.muted }, "Mute")}
           {t.kind === "audio" && mini("S", t.solo, { solo: !t.solo }, "Solo")}
-          {t.kind !== "audio" && mini("V", t.visible !== false, { visible: t.visible === false }, "Visible")}
+          {t.kind !== "audio" && t.kind !== "note" && mini("V", t.visible !== false, { visible: t.visible === false }, t.kind === "video" ? "Visible" : "Show")}
           {mini("L", t.locked, { locked: !t.locked }, "Lock")}
         </div>
       )}
@@ -7787,7 +7815,7 @@ function TrackHead({ t, height, soloed, onPatch }) {
 function TimecodePopover({ anchor, card, cues, words, live, onSeek, onApply, onClose, onPlay, onCueTiming, offset=0 }) {
   const T=t=>tc(t+offset);
   const P=text=>parseStoryTimecode(text,offset,FPS);
-  const [relink,setRelink]=useState(live);
+  const [relink,setRelink]=useState(live || (card.kind==="vo" && !!card.assetKey));
   const [inTc, setInTc] = useState(T(card.sin ?? 0));
   const [outTc, setOutTc] = useState(T(card.sout ?? 0));
   const [pos, setPos] = useState(null);
@@ -7845,7 +7873,7 @@ function TimecodePopover({ anchor, card, cues, words, live, onSeek, onApply, onC
         </label>
         <div className="tcpop-n">
           Save keeps your exact In / Out at {FPS} fps. Linked cues never snap these points.
-          <label className="range-link"><input type="checkbox" checked={relink} onChange={ev=>setRelink(ev.target.checked)}/>Update linked cue text to this range</label>
+          {canLinkDialogue(card) && card.assetKey && <label className="range-link"><input type="checkbox" checked={relink} onChange={ev=>setRelink(ev.target.checked)}/>Update linked cue text to this range</label>}
           {!valid&&<p role="alert">Enter HH:MM:SS:FF (frames 00–24), with a nonnegative In and a later Out.</p>}
         </div>
         <div className="tcpop-a">
@@ -7899,7 +7927,7 @@ function AddMenu({ onClose, onPick, col }) {
     ["caption", "Caption", "Lower third, title card or credit"],
     ["blank", "Blank card", "Free text — opens the range finder"],
   ];
-  const audio = AUDIO_KINDS.map(([k, label, track]) => [k, label, `Routes to ${track}`]);
+  const audio = audioRoles.map(({kind,title,label})=>[kind,title,'Add a '+label.toLowerCase()+' card']);
   const items = col === "audio" ? audio : video;
   return (
     <div className="ovl" onClick={onClose}>

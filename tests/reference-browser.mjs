@@ -38,7 +38,7 @@ const server=createAppServer({MEDIA_TEMP_DIR:folder},{providers:{fetch:async (ur
     if (hold) await new Promise((_,reject)=>init.signal.addEventListener('abort',()=>reject(init.signal.reason)));
     const match=content[1].text.includes('using only candidate IDs');
     if (match) expect(content.some(c=>c.type==='input_image')).toBeTruthy();
-    const beat={title:'The opening',start:0,end:2,shot:'B-Roll',script:'Close-up of hands',audio:'Natural sound',notes:'Build curiosity',
+    const beat={title:'The opening',start:0,end:2,shot:'B-Roll',visual:'Close-up of hands',sound:'Natural sound',edit:'Build curiosity',dialogue:'',narration:'',graphic:'',graphicType:'',
       first:match?'m1':'',last:match?'m1':''};
     const plan={title:'At the workshop',beats:[beat,{...beat,start:2,end:4,title:'The reveal',shot:'Studio',first:'',last:''}]};
     return Response.json({status:'completed',output:[
@@ -115,13 +115,19 @@ try {
   };
   await apply();
   await expect(page.locator('[data-story-row^="ref_"] .dsrc select').first()).not.toHaveValue('');
-  await expect(page.getByText('Close-up of hands').first()).toBeVisible();
+  const shot=page.locator('[data-story-row^="ref_"] .dcard').first();
+  await expect(shot.locator('.dnotes')).toHaveValue('Visual — Close-up of hands\nAudio — Natural sound\nEdit — Build curiosity');
+  await expect(shot.locator('.dbody')).toHaveText('');
+  await expect(page.locator('[data-story-row^="ref_"] .dcard')).toHaveCount(2);
   await undo();
   await open();await key();
   await apply();
   await expect(page.locator('[data-story-row^="ref_"] .dsrc select').first()).toHaveValue('');
   await button('Push to Multi-Timeline').first().click();
-  await expect(page.getByText('Link footage to your planned shots before pushing to Multi-Timeline.')).toBeVisible();
+  await expect(page.locator('[data-track-id=NOTES] .mtlclip')).toHaveCount(2);
+  await expect(page.locator('[data-track-id=SUB] .mtlclip')).toHaveCount(0);
+  await page.keyboard.press('Control+z');
+  await page.keyboard.press('F4');
   await undo();
   await open();await key();
   await importVideo();
@@ -129,7 +135,7 @@ try {
   await dialog.locator('.ref-sources input').first().check();
   await apply();
   await expect(page.locator('[data-story-row^="ref_"] .dsrc select').first()).not.toHaveValue('');
-  await expect(page.locator('[data-story-row^="ref_"] .dtitle').nth(2)).toHaveValue(/Shot needed/);
+  await expect(page.locator('[data-story-row^="ref_"] .dtitle').nth(1)).toHaveValue(/Shot needed/);
   expect(errors).toEqual([]);
   expect(deleted).toBe(uploads);
   console.log('Reference video modal, FFmpeg, mocked API, preview, cancellation, 4 modes and Undo passed.');

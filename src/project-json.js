@@ -100,6 +100,7 @@ export function importProjectJSON(text) {
       if (card.body != null && typeof card.body !== 'string') fail('Invalid Story text.');
       for (const field of ['title', 'label', 'notes', 'speaker']) if (card[field] != null && typeof card[field] !== 'string') fail('Invalid Story label.');
       if (!['cue', 'clip', 'audio', 'caption', 'generic', 'music', 'sfx', 'vo', 'nat', 'ambience'].includes(card.kind) || !['video', 'audio'].includes(card.col)) fail('Invalid Story card type.');
+      if(card.captions!=null && typeof card.captions!=='boolean')fail('Invalid Story subtitle setting.');
       if(card.rangeMode!=null&&!['manual','cues'].includes(card.rangeMode))fail('Invalid Story range mode.');
       if(card.rangeMode==='manual'&&(!Number.isFinite(card.sin)||!Number.isFinite(card.sout)||card.sin<0||card.sout<=card.sin))fail('Invalid manual Story range.');
       for (const field of ['sin', 'sout']) if (card[field] != null && (!Number.isFinite(card[field]) || card[field] < 0)) fail('Invalid Story timing.');
@@ -108,12 +109,20 @@ export function importProjectJSON(text) {
   if (!object(p.mtl)) fail('Multi-Timeline is missing.');
   const tracks = ids(p.mtl.tracks, 'Tracks'); ids(p.mtl.clips, 'Timeline clips'); array(p.mtl.markers, 'Markers');
   for (const track of p.mtl.tracks) {
-    if (!['video', 'audio', 'subtitle', 'overlay'].includes(track.kind) || typeof track.name !== 'string') fail('Invalid track.');
+    if (!['video', 'audio', 'subtitle', 'overlay', 'note'].includes(track.kind) || typeof track.name !== 'string') fail('Invalid track.');
     if (track.height != null && (!Number.isFinite(track.height) || track.height < 12 || track.height > 300)) fail('Invalid track height.');
   }
   for (const clip of p.mtl.clips) {
     if (!tracks.has(clip.trackId) || (clip.assetKey != null && typeof clip.assetKey !== 'string')) fail('Unknown timeline track or invalid source reference.');
     for (const field of ['pin', 'pout', 'sin', 'sout']) if (!Number.isFinite(clip[field]) || clip[field] < 0) fail('Invalid timeline timing.');
+    const style = clip.captionStyle;
+    if (style != null && (!object(style) ||
+        (style.size != null && (!Number.isFinite(style.size) || style.size < 12 || style.size > 48)) ||
+        (style.color != null && (typeof style.color !== 'string' || !/^#[a-f0-9]{6}$/i.test(style.color))) ||
+        (style.font != null && !['System','Serif','Monospace'].includes(style.font)) ||
+        (style.background != null && !['Dark','Light','None'].includes(style.background)) ||
+        (style.align != null && !['Center','Left','Right'].includes(style.align)) ||
+        (style.position != null && !['Top','Middle','Bottom'].includes(style.position)))) fail('Invalid subtitle style.');
     if (clip.pout <= clip.pin || clip.sout < clip.sin) fail('Invalid timeline range.');
     for (const field of ['title', 'text', 'color']) if (clip[field] != null && typeof clip[field] !== 'string') fail('Invalid timeline label.');
   }

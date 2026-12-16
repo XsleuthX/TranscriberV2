@@ -70,3 +70,87 @@ test('ripple delete never shifts into surviving footage or locked tracks', () =>
   const d = doc([clip('v', 'V1', 'video', 0, 5), clip('music', 'A1', 'audio', 0, 9), clip('next', 'V1', 'video', 5, 9)]);
   assert.equal(deleteClips(d, new Set(['v']), true).clips.at(-1).pin, 5);
 });
+
+import { mainCut, reorderMain, insertAtCut, mergeSubtitle } from '../src/timeline.js';
+const sequence = () => doc([
+  clip('v','V1','video',0,10,{groupId:'g'}), clip('a','A1','audio',0,10,{groupId:'g'}),
+  clip('s','SUB','subtitle',2,4,{groupId:'g',text:'One two'}), clip('s2','SUB','subtitle',5,7,{groupId:'g',text:'Three'}),
+  clip('v2','V1','video',10,14,{groupId:'h'}), clip('a2','A1','audio',10,14,{groupId:'h'}),
+  clip('music','A2','audio',0,14), clip('cutaway','V2','video',1,7)
+]);
+test('editing a subtitle cannot change other cues, sound or picture',()=>{
+  const d=sequence(), ids=new Set(['s']);
+  d.tracks[0].locked=true;
+  const left=trimClips(d,'s','l',.4);
+  assert.equal(left.clips[2].pin,2.4);
+  assert.equal(trimClips(d,'s','r',3).clips[2].pout,5);
+  const moved=moveClips(d,ids,.5,'SUB','s');
+  assert.equal(moved.clips[2].pin,2.5);
+  const others=d.clips.filter(c=>c.id!=='s');
+  for(const result of [left,moved,deleteClips(d,ids,'main')])
+    assert.deepEqual(result.clips.filter(c=>c.id!=='s'),others);
+  const split=razorClips(d,3,ids);
+  assert.equal(split.clips.length,d.clips.length+1);
+  assert.equal(split.clips[3].groupId,'g');
+  assert.equal(mergeSubtitle(split,split.clips[2].id).clips[2].text,'One two');
+});
+test('magnetic insert and reorder carry captions, leave music and cutaways fixed, and respect locks',()=>{
+  const d=sequence();
+  const starts=d=>d.clips.map(c=>c.pin);
+  assert.equal(mainCut(d,8),10);
+  assert.equal(mainCut(d),14);
+  const moved=reorderMain(d,'v2',0);
+  assert.deepEqual(starts(moved),[4,4,6,9,0,0,0,1]);
+  assert.deepEqual(starts(reorderMain(moved,'v2',14)),starts(d));
+  const added=[clip('new','V1','video',10,12)];
+  assert.deepEqual(starts(insertAtCut(d,added,10,2)),[0,0,2,5,12,12,0,1,10]);
+  assert.deepEqual(starts(deleteClips(d,new Set(['v']),'main')),[0,0,0,1]);
+  d.tracks[2].locked=true;
+  assert.equal(insertAtCut(d,added,10,2),d);
+  assert.equal(reorderMain(d,'v2',0),d);
+});
+test('magnetic edge trims ripple the main sequence without cutting independent layers',()=>{
+  const d=sequence();
+  const left=trimClips(d,'v','l',3,{},true);
+  assert.deepEqual(left.clips.map(c=>c.pin),[0,0,0,2,7,7,0,1]);
+  assert.equal(left.clips[0].sin,13);
+  const right=trimClips(d,'v','r',2,{a:{duration:22}},true);
+  assert.deepEqual(right.clips.map(c=>c.pin),[0,0,2,5,12,12,0,1]);
+});
+
+import { storyDestination, expandedSelection } from '../src/timeline.js';
+
+test('Story labels route production notes, picture and typed audio without reading the script', () => {
+  for (const label of ['B-Roll','Cutaway','Archive']) assert.equal(storyDestination({label,col:'video'}),'V2');
+  assert.equal(storyDestination({label:'Interview',body:'B-roll',col:'video'}),'V1');
+  for (const [kind,track] of [['cue','DIALOGUE'],['music','A4'],['vo','A3'],['sfx','A2']])
+    assert.equal(storyDestination({col:'audio',kind}),track);
+  assert.equal(storyDestination({kind:'caption',label:'Subtitle'}),'SUB');
+  assert.equal(storyDestination({kind:'caption',label:'Title Card'}),'OVL');
+});
+
+test('Story B-roll is a sequence shot, while producer notes can be edited independently and never play', () => {
+  const d=doc([
+    clip('cut','V2','video',0,4,{groupId:'g',storySequence:true}),
+    clip('sound','A1','audio',0,4,{groupId:'g'}),
+    clip('speech','SUB','subtitle',1,3,{groupId:'g'}),
+    clip('note','NOTES','note',0,4,{groupId:'g',text:'Crickets'}),
+    clip('main','V1','video',4,7)
+  ]);
+  d.tracks.push({id:'NOTES',name:'Producer notes',kind:'note'});
+  assert.deepEqual([...expandedSelection(d,new Set(['note']))],['note']);
+  assert.deepEqual(programClips(d,2).text.map(c=>c.id),['speech']);
+  assert.deepEqual(programClips(d,2).audio.map(c=>c.id),['sound']);
+  assert.equal(mainCut(d,1),0);
+  const trim=trimClips(d,'note','l',1,{},true);
+  assert.deepEqual(trim.clips.map(c=>c.pin),[0,0,1,1,4]);
+  assert.deepEqual(deleteClips(d,new Set(['note']),'main').clips.map(c=>c.id),['cut','sound','speech','main']);
+  const split=razorClips(d,2,new Set(['note']));
+  assert.equal(split.clips.length,6);
+  assert.deepEqual(split.clips.filter(c=>c.kind==='note').map(c=>c.groupId),['g','g']);
+  assert.deepEqual(reorderMain(d,'cut',7).clips.map(c=>c.pin),[3,3,4,3,0]);
+  assert.equal(trimClips(d,'cut','r',-1,{},true).clips.at(-1).pin,3);
+  assert.equal(deleteClips(d,new Set(['cut']),'main').clips[0].pin,0);
+  d.tracks.at(-1).locked=true;
+  assert.equal(reorderMain(d,'cut',7),d);
+});

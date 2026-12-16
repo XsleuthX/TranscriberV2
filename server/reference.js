@@ -2,12 +2,13 @@ import { spawn } from 'node:child_process';
 import { openAsBlob } from 'node:fs';
 import path from 'node:path';
 import ffmpeg from 'ffmpeg-static';
-import { referenceModel, validateSettings, validatePlan, shotLabels } from '../src/reference-plan.js';
+import { referenceModel, validateSettings, validatePlan, shotLabels, graphicLabels } from '../src/reference-plan.js';
 
 const fields = {
   title:{type:'string'}, start:{type:'number'}, end:{type:'number'},
-  shot:{type:'string',enum:shotLabels}, script:{type:'string'}, audio:{type:'string'},
-  notes:{type:'string'}, first:{type:'string'}, last:{type:'string'},
+  shot:{type:'string',enum:shotLabels}, visual:{type:'string'}, sound:{type:'string'}, edit:{type:'string'},
+  dialogue:{type:'string'}, narration:{type:'string'}, graphic:{type:'string'},
+  graphicType:{type:'string',enum:graphicLabels}, first:{type:'string'}, last:{type:'string'},
 };
 const strictObject = properties => ({type:'object', additionalProperties:false, properties, required:Object.keys(properties)});
 const schema = strictObject({title:{type:'string'}, beats:{type:'array', items:strictObject(fields)}});
@@ -57,7 +58,9 @@ function analysisPrompt(config,cuts,items) {
     config.localDialogue ? 'The editor will add timed source dialogue locally. Omit spoken words from the result. Describe other sounds as requested.' : '',
     'One sequential beat per row. Use start and end in seconds on the REFERENCE, ordered, positive duration, no overlap. Reference length '+config.duration+' seconds. Target length '+config.target+' seconds. Account for this in pacing and writing.',
     ({quick:'Summarize major beats. Sample around 0.5 fps.',detailed:'Break down scenes and changes of shot. Aim for 2 fps.',shots:'Identify individual shots. Aim for 4 fps and check likely cuts near these FFmpeg scene changes in seconds: '+JSON.stringify(cuts)})[config.detail],
-    'Return a short title and up to 500 beats. In each beat use a concise editorial title, shot label, script for visual directions, audio for sound and spoken material, notes for editorial guidance. Use empty strings for irrelevant fields. Distinguish observation from inference and label proposed voiceover.',
+    'Return a short title and up to 500 beats. Use empty strings for irrelevant fields. Give each beat an editorial title and shot label. Separate production instructions into visual (shot and camera), sound (music, ambience, effects and audio transitions), and edit (pacing and instructions).',
+    'Use dialogue only for spoken words in reconstruction when no local transcript is available. Never invent a quote. Use narration only for actual proposed VO copy in a new assembly. In reconstruction the source track already contains any narration. Keep instructions and descriptions out of both fields.',
+    'For actual on-screen title or credit text, use graphic plus graphicType. Exclude dialogue subtitles and instructions. Leave both fields empty if absent. For reconstruction describe baked-in graphics in edit instead of creating duplicate overlays.',
     'Include only these optional elements: '+config.include.join(', ')+'. Write in '+config.language+'. Preserve verbatim source quotes in their original language.',
     'first and last are inclusive IDs from one contiguous run of candidates of the same source and type, or BOTH empty strings. For a single item repeat the ID. Frame samples show the midpoint of their interval. Choose only a single frame ID for a visual match. Use empty strings outside match mode.',
     'Editor brief: '+config.brief,

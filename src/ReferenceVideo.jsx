@@ -158,7 +158,7 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
             {mode!=='reconstruct' && <p className="ref-sub">Story · {result.timings[i]}</p>}
             <b>{visual.title}</b><p>{visual.body}</p>
             {cards.slice(1).map(c=><p key={c.id}><b>{c.label}</b> · {c.body}</p>)}
-            {beat.notes && <p className="ref-sub">{beat.notes}</p>}
+            {visual.notes && <p className="ref-sub" style={{whiteSpace:'pre-line'}}>{visual.notes}</p>}
             {mode==='match' && <small>{visual.assetKey ? media[visual.assetKey]?.name+' · '+time(visual.sin)+' – '+time(visual.sout) : 'Unlinked · footage needed'}</small>}
           </article>;
         })}

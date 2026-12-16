@@ -28,7 +28,7 @@ function Layer({ clip, url, time, playing, rate, volume, muted, audio, register,
       transform: `translate(${clip.x || 0}%, ${clip.y || 0}%) scale(${clip.scale ?? 1})` }} />;
 }
 
-export default function ProgramMonitor({ doc, media, time, playing, rate, volume, muted, cc, duration, onTime, onStop, onMetadata }) {
+export default function ProgramMonitor({ openPool, doc, media, time, playing, rate, volume, muted, cc, duration, onTime, onStop, onMetadata }) {
   const elements = useRef(new Map());
   const latest = useRef();
   const [error, setError] = useState('');
@@ -37,7 +37,7 @@ export default function ProgramMonitor({ doc, media, time, playing, rate, volume
   latest.current = { doc, media, time, rate, duration, onTime, onStop };
   const register = (id, el) => el ? elements.current.set(id, el) : elements.current.delete(id);
   const fail = message => { setError(message); onStop(); };
-  useEffect(() => { if (playing) setError(''); }, [playing]);
+  useEffect(() => { setError(''); }, [playing, time, media]);
   useEffect(() => {
     if (!playing) { setBuffering(false); return; }
     let raf, last = performance.now();
@@ -66,7 +66,8 @@ export default function ProgramMonitor({ doc, media, time, playing, rate, volume
     raf = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(raf);
   }, [playing]);
-  const captions = active.text.filter(c => c.kind === 'subtitle').map(c => c.text || c.title).join('\n');
+  const captions = active.text.filter(c => c.kind === 'subtitle');
+  const offline = [...active.video,...active.audio].some(c => !media[c.assetKey]?.url);
   return <div className="vstage" aria-label="Program monitor" style={{ background: '#000', overflow: 'hidden' }}>
     {active.video.map(c => media[c.assetKey]?.url && <Layer key={c.id} clip={c} url={media[c.assetKey].url}
       {...{ time, playing, rate, volume, muted, register, onMetadata }} onError={fail} />)}
@@ -75,8 +76,27 @@ export default function ProgramMonitor({ doc, media, time, playing, rate, volume
     {active.text.filter(c => c.kind === 'overlay').map(c => <div key={c.id}
       style={{ position: 'absolute', inset: '35% 8% auto', textAlign: 'center', color: 'white', fontSize: 24,
         whiteSpace: 'pre-wrap', textShadow: '0 2px 4px black' }}>{c.text || c.title}</div>)}
-    {cc && captions && <div className="vcc"><span style={{ whiteSpace: 'pre-wrap' }}>{captions}</span></div>}
-    {(error || buffering) && <div role="status" style={{ position: 'absolute', top: 8, left: 8, right: 8,
+    {!doc.clips.length && <div className="cut-monitor-empty">Add a Story card or media to start your preview</div>}
+    {offline && <div className="cut-monitor-empty">
+      <p>Source offline</p>
+      <button className="btn pri" onClick={openPool}>Relink in Media Pool</button>
+    </div>}
+    {cc && ['Top','Middle','Bottom'].map(position => {
+      const lines = captions.filter(c => (c.captionStyle?.position || 'Bottom') === position);
+      if (!lines.length) return null;
+      return <div key={position} className="vcc" style={position === 'Bottom' ? {} :
+        {bottom:'auto',top:position==='Top'?'5%':'50%',transform:position==='Middle'?'translateY(-50%)':undefined}}>
+        {lines.map(c => {
+          const s=c.captionStyle || {};
+          return <div key={c.id} style={{textAlign:(s.align || 'Center').toLowerCase()}}>
+            <span style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere',fontSize:s.size || 18,
+              fontFamily:({Serif:'Georgia, serif',Monospace:'monospace'})[s.font] || 'system-ui',
+              background:({Light:'#ffffffe0',None:'transparent'})[s.background] || '#101114d9',
+              color:s.color || '#ffffff'}}>{c.text ?? c.title}</span></div>;
+        })}
+      </div>;
+    })}
+    {!offline && (error || buffering) && <div role="status" style={{ position: 'absolute', top: 8, left: 8, right: 8,
       color: 'white', background: '#181818dd', padding: 8, fontSize: 12 }}>{error || 'Buffering sources…'}</div>}
   </div>;
 }

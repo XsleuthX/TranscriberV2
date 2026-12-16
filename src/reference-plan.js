@@ -9,7 +9,9 @@ export const details = {
   quick: 'Quick overview', detailed: 'Detailed breakdown', shots: 'Shot by shot',
 };
 export const options = ['Shot descriptions', 'Camera movement', 'Dialogue', 'Voiceover', 'Music and SFX', 'On-screen text', 'Editorial purpose', 'Pacing', 'Missing shots', 'Story structure'];
-export const shotLabels = ['Main Shot', 'B-Roll', 'Cutaway', 'Interview', 'Archive', 'Studio'];
+export { shotLabels } from './story-cards.js';
+import { shotLabels, producerNotes, createStoryCard } from './story-cards.js';
+export const graphicLabels = ['','Lower Third','Title Card','Credit'];
 
 export function mediaEstimate(seconds, detail) {
   // Example single pass at 768 x 432 before compression. Astra chooses actual reads.
@@ -37,8 +39,8 @@ export function validatePlan(plan, config) {
     throw new Error('Astra returned an empty or oversized assembly. Try a shorter reference or less detail.');
   let end = 0;
   for (const beat of beats) {
-    const invalid = ['title','script','audio','notes','first','last'].some(k => typeof beat?.[k] !== 'string' || beat[k].length > 5000);
-    if (invalid || !beat.title.trim() || !beat.script.trim() || !shotLabels.includes(beat.shot) ||
+    const invalid = ['title','visual','sound','edit','dialogue','narration','graphic','graphicType','first','last'].some(k => typeof beat?.[k] !== 'string' || beat[k].length > 5000);
+    if (invalid || !beat.title.trim() || !graphicLabels.includes(beat.graphicType) || !!beat.graphic.trim() !== !!beat.graphicType || !shotLabels.includes(beat.shot) ||
         !Number.isFinite(beat.start) || !Number.isFinite(beat.end) ||
         beat.start < end || beat.end <= beat.start || beat.end > config.duration + 0.05 ||
         beat.start >= config.duration || (config.mode !== 'match' && (beat.first || beat.last)))
@@ -61,7 +63,7 @@ export function resolveMatch(beat, candidates) {
     refs:items.filter(c => c.cueId).map(c => c.cueId), quote:items.map(c => c.text).filter(Boolean).join(' ')};
 }
 
-export function buildReferenceRows(plan, config, candidates, reference, makeCard) {
+export function buildReferenceRows(plan, config, candidates, reference, makeCard=createStoryCard) {
   validatePlan(plan, config);
   const id = () => 'ref_' + crypto.randomUUID();
   const rows = [{id:id(), isSection:true, label:plan.title, sectionLabel:modes[config.mode][0] + ' · ' + plan.title, cards:[]}];
@@ -82,19 +84,20 @@ export function buildReferenceRows(plan, config, candidates, reference, makeCard
     const assetKey = original ? reference.key : match?.assetKey ?? null;
     const aiAssembly = {model:referenceModel, mode:config.mode, reference:reference.key, start:b.start, end:b.end};
     const title = (missing ? 'Shot needed · ' : '') + b.title;
-    const cards = [makeCard({kind:assetKey?'clip':'generic', assetKey, title, label:b.shot,
-      body:b.script, bodyManual:true, notes:b.notes, sin:start, sout:end, rangeMode:'manual', aiAssembly})];
-    // Quotes retain actual Sub A words and timing. Generated sound directions are
-    // unlinked production notes, never a second copy of the reference soundtrack.
-    const local = original && config.include.includes('Dialogue') ?
-      (reference.cues || []).filter(c=>c.start>=start && c.start<end) : [];
-    const refs = local.length ? local.map(c=>c.cueId) : match?.refs;
-    const quote = local.length ? local.map(c=>c.text).join(' ') : match?.quote;
-    if (quote) cards.push(makeCard({kind:'cue', col:'audio', label:'Soundbite', title:'Soundbite',
-      assetKey, cueRefs:refs, sourceCueRefs:refs, body:quote, sin:start, sout:end,
-      aiAssembly:{...aiAssembly, embeddedAudio:true}}));
-    if (b.audio.trim()) cards.push(makeCard({kind:'audio', col:'audio', label:'Audio notes', title:'Audio notes',
-      assetKey:null, body:b.audio, bodyManual:true, sin:cursor, sout:cursor + end-start, aiAssembly}));
+    const speech = config.include.includes('Dialogue');
+    const local = original && speech ? (reference.cues || []).filter(c=>c.start<end && c.end>start) : [];
+    const refs = speech ? (original ? local.map(c=>c.cueId) : match?.refs || []) : [];
+    const body = refs.length ? (original ? local.map(c=>c.text).join('\n') : match.quote) :
+      (original && speech && !config.localDialogue ? b.dialogue.trim() : '');
+    const timing = {sin:start,sout:end,rangeMode:'manual',aiAssembly};
+    const cards = [makeCard({...timing,kind:assetKey?'clip':'generic',assetKey,title,label:b.shot,
+      body,cueRefs:refs,notes:producerNotes(b)})];
+    if (config.include.includes('Voiceover') && b.narration.trim() && !original) {
+      cards.push(makeCard({...timing,kind:'vo',assetKey:null,body:b.narration.trim()}));
+    }
+    if (config.include.includes('On-screen text') && b.graphicType && b.graphic.trim()) {
+      cards.push(makeCard({...timing,kind:'caption',label:b.graphicType,title:b.graphicType,body:b.graphic.trim(),assetKey:null}));
+    }
     rows.push({id:id(), label:title, cards});
     cursor += end-start;
   }

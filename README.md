@@ -128,12 +128,9 @@ usable for transcription. Expiring playback/session URLs and API credentials
 are not included. Audio makes project JSON larger; this is a project backup,
 not a video export. Missing-source placeholders retain their original links.
 
-Multi-Timeline adds comfortable/compact track heights, accessible named
-mute/solo/visibility/lock controls, sticky ruler and track headers, source-range
-clip tooltips, selection timecodes, audio waveforms from persisted PCM, an empty
-sequence guide, a collapsible Add media panel, viewport-aware Fit and optional
-playhead following. F fits, S toggles snapping, B splits at playhead; linked
-trim/move and lock protection remain in place. The source selector follows an
+Multi-Timeline adds a dockable Story cards panel, a Program Monitor and a
+magnetic main video track. Use **View** to reveal empty tracks, adjust track
+heights or follow the playhead. The Media tab follows an
 active-media change and falls back to an unlocked destination track.
 
 Still planned: video thumbnail strips, dragging media directly onto tracks,
@@ -342,36 +339,67 @@ sign-in are not implemented. This is on-demand playback of stored footage.
 Extraction currently limits a proxy to 4 GB and decoded audio to 1 GB; it needs
 temporary disk space. For large masters, generate a smaller proxy in Iconik.
 
+## Story assembly
+
+Open **Story** with **F4**. Manual cards and **Analyze Reference Video** share
+the same seven card types. Add Cues, Clip, Caption or Blank Card on the left
+and VO 旁白, Music 音乐 or SFX 音效 on the right. Move a source clip or cue to
+the right for an audio-only edit. Each row plays its pictures in sequence.
+Audio and graphics start alongside the first picture in the row.
+
+A picture can link to transcript cues while keeping its own In and Out.
+When a line spans adjacent shots, **Show line** reveals the continued text.
+On the timeline the line becomes separately editable subtitle blocks at each
+cut. Correct the original transcript before building to update the wording.
+
+Use **Producer notes / edit instructions** for visual descriptions, sound
+directions and editing instructions. These stay out of subtitles. For text
+the audience should see, add a Caption and choose **Subtitle** or a graphic
+label. VO subtitles are opt-in and require linked cues or a timed script.
+
 ## Multi-Timeline
 
-Open **F5**. Select a pool source and an unlocked destination track. Enter source
-In/Out in seconds, position the playhead, and choose **Add at playhead**.
+Press **F5** and open **Story cards**. Search by title, dialogue or source.
+Click **+** to append a shot or select several and choose **Add selected**.
+**Build from Story** uses all rows and asks before replacing an existing timeline.
+The Story label determines the destination for all three actions.
 
-- Video insertion creates linked video and audio clips. The subtitles option
-  copies intersecting Sub A cues onto a subtitle track. Occupied audio/subtitle
-  tracks get a separate track when necessary. You can also add video/audio tracks.
-- Upper video tracks cover lower ones. Select clips to change opacity, scale,
-  position, or audio volume in the inspector. Use its clip selector to inspect
-  the audio member of a linked group.
-- Drag clips horizontally or between tracks of the same type. Shift-click adds
-  to the selection; marquee selection uses both time and track boundaries.
-- Drag edges to trim. Source In/Out follow the trim and stop at source limits.
-  Linked subtitles are cropped; moves retain their offsets.
-- Tracks support video/subtitle visibility, audio mute/solo, and locks. All
-  active audio clips mix independently; video layers themselves are muted.
-- **B** cuts selected groups at the playhead (all unlocked clips if none are
-  selected). **Delete** removes selection; **Shift+Delete** closes empty sequence
-  intervals without shifting through surviving or locked material.
-- **Ctrl+Z / Ctrl+Shift+Z** undo/redo. Snap uses clip edges, markers and playhead.
-  Same-track collisions reject a move; choose another track or an empty span.
-- The program monitor shows project-time subtitles and overlays, source-correct
-  footage at each cut, and black gaps. Playback pauses while sources buffer and
-  reports missing media. **Space** toggles playback.
-- Story → **Push to Multi-Timeline** rebuilds the sequence from cards and is now
-  undoable. Existing v2.25 story-linked clips resolve their media from the cards.
+- **B-Roll**, **Cutaway** and **Archive** go to B-roll. Other shots go to
+  Main video. Drag a card between shots to insert it with its original audio
+  and dialogue, or drop it onto B-roll for an independent silent cutaway.
+- **Voice-over**, **Music** and **SFX** use their own audio tracks. Unlinked
+  audio cards reserve time silently until you add a recording.
+- **Subtitle** goes to Subtitles. Other captions go to Overlay.
+- **View → Producer notes** toggles timeline annotations. Notes follow their
+  shots. Double-click a note to edit its timeline copy, or drag its edges to
+  adjust its timing. Notes never play or appear on the monitor.
+
+Float the panel with the expand icon and drag its handle to reposition it.
+Use **B-roll** or **With notes** to narrow the list. Use **Relink in Media Pool**
+to restore local footage after importing a JSON project.
+
+- **Media** adds source ranges in seconds at the playhead. Choose the destination
+  track and optionally include Sub A captions. Add video and audio tracks here.
+- Drag the middle of a sequence shot to reorder it. Drag an edge to trim. **Magnetic**
+  closes sequence gaps and carries linked sound, captions and notes with it.
+  Music and independent cutaways stay in place. Turn Magnetic off to place
+  clips freely. Same-track overlaps and locked tracks block incompatible edits.
+- Select a clip for picture or volume controls. Shift-click adds to the selection.
+  Drag across empty track space to select a region.
+- Double-click a subtitle to edit its text. Drag its edges to adjust In and Out,
+  or move the whole block. Editing a subtitle leaves picture and sound alone.
+  Use **CC** for preview, **Merge next** within one group and **Apply style to
+  all** for unlocked subtitles. **Snap** includes spoken-word boundaries for
+  linked subtitles.
+- **B** splits selected clips at the playhead, or all unlocked clips if nothing
+  is selected. **Delete** follows Magnetic. **Shift+Delete** leaves a gap.
+  **Ctrl+Z** undoes and **Ctrl+Shift+Z** redoes. **Escape** cancels a clip drag.
+- **Space** toggles playback. Left and right arrows step a frame. Hold **Alt**
+  to adjust In or **Shift** to adjust Out. Use **S** to toggle snapping, **F**
+  to fit the sequence and **Ctrl/Cmd + wheel** to zoom around the pointer.
 
 This covers basic assembly, layering, trimming and preview. It does not provide
-Premiere parity: no transition/effect library, keyframe animation, professional
+a transition/effect library, keyframe animation, professional
 audio meters/mixer, nested sequences, multicam, variable-speed edits, final video
 rendering, or NLE interchange export. The old nonfunctional Render button was
 removed. Timeline timecodes and snap increments remain fixed at 25 fps.
@@ -390,6 +418,7 @@ npm run test:editing-browser
 npm run test:review-browser
 npm run test:story-review-browser
 npm run test:assembly-browser
+npm run test:multi-browser
 ```
 
 The browser suite defaults to installed Microsoft Edge. Set `BROWSER_CHANNEL`

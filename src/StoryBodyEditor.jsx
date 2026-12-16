@@ -2,7 +2,7 @@ import React, { useLayoutEffect, useRef } from 'react';
 
 // The browser owns descendants while contentEditable is active. React must not
 // reconcile the cue spans that native selection/delete/paste can remove.
-export default function StoryBodyEditor({ lines, text, onCommit, onPreview, onSelect }) {
+export default function StoryBodyEditor({ lines, text, placeholder, onCommit, onPreview, onSelect }) {
   const element = useRef(null), dirty = useRef(false), focused = useRef(false);
   const removed = useRef(new Set()), baseline = useRef([]);
   const model = JSON.stringify(lines ?? text ?? '');
@@ -38,7 +38,7 @@ export default function StoryBodyEditor({ lines, text, onCommit, onPreview, onSe
     return () => el.removeEventListener('beforeinput', before);
   }, []);
   return <div ref={element} className="dbody" data-collab-field="body" contentEditable suppressContentEditableWarning
-    data-ph="Transcript, VO, graphics or B-roll instruction"
+    data-ph={placeholder || "Script"}
     onClick={event => {
       event.stopPropagation(); onSelect();
       const span = event.target.closest('[data-story-cue]');
