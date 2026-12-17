@@ -28,7 +28,7 @@ try {
   d.activeAsset='film';d.ui={...d.ui,ws:'multi',mtlZoom:88};
   d.rows=['Opening','Interview','Closing'].map((title,i)=>{
     const cueRefs=[['c0','c1'],['c2'],['c3']][i];
-    return {id:'r'+i,label:title,cards:[{id:'card'+i,title,col:'video',kind:'cue',assetKey:'film',label:'Interview',cueRefs,sourceCueRefs:cueRefs,sin:i?2*i+2:0,sout:4+i*2,rangeMode:'manual',body:''}]};
+    return {id:'r'+i,label:title,cards:[{id:'card'+i,title,col:'video',kind:'cue',assetKey:'film',label:'Main Shot',cueRefs,sourceCueRefs:cueRefs,sin:i?2*i+2:0,sout:4+i*2,rangeMode:'manual',body:''}]};
   });
   const seed=async doc=>{await page.evaluate(async doc=>{
     const db=await new Promise(resolve=>{const r=indexedDB.open('transcriber',1);r.onsuccess=()=>resolve(r.result);});
@@ -90,6 +90,8 @@ try {
   d.rows[0].cards[0].label='B-Roll';
   d.rows[0].cards[0].notes='Fade up forest ambience';
   d.rows[1].cards[0].label='Interview';
+  d.rows[1].cards[0].col='audio';
+  const interview=page.locator('[data-track-id=INTERVIEW] .mtlclip');
   await seed(d);
   const notes=page.locator('[data-track-id=NOTES] .mtlclip');
   const broll=page.locator('[data-track-id=V2] .mtlclip');
@@ -112,12 +114,12 @@ try {
   await expect(notes).toHaveText('Fade up forest ambience');
   await page.getByLabel('Filter Story cards').selectOption('Video');
   await page.getByTitle('Add Shot 1 to timeline').click();
-  await expect(video.first()).toHaveAttribute('data-collab-start','1');
+  await expect(interview.first()).toHaveAttribute('data-collab-start','1');
   await button('Undo').click();await button('Undo').click();
   await expect(broll).toHaveCount(0);
   await button('Build from Story').click();
   await expect(broll).toHaveCount(1);
-  await expect(video).toHaveCount(1);
+  await expect(interview).toHaveCount(1);
   await expect(notes).toHaveText('Fade up forest ambience');
   await notes.dblclick();
   await page.getByLabel('Producer note text').fill('Music down');

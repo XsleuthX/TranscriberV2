@@ -38,8 +38,86 @@ try {
       const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
     }, index);
     await page.keyboard.press('Backspace');
-    await body.press('Tab');
+    await expect(body).not.toBeFocused();
   };
+  // An ordinary paragraph break must never change the subtitle track.
+  const editCues=page.getByTitle('Edit cues individually');
+  const push=async()=>{
+    if ((await read()).mtl.clips.length) page.once('dialog',d=>d.accept());
+    await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
+    await expect.poll(async()=>(await read()).mtl.clips.length).toBeGreaterThan(0);
+    return (await read()).mtl.clips;
+  };
+  await seed();
+  await page.locator('[data-story-cue=cue1]').click();
+  await expect(page.locator('.vhead')).toHaveText('one');
+  await expect(page.locator('.vtc')).toHaveText('00:00:04:00');
+  await page.keyboard.press('Enter');
+  await expect(page.locator('[data-story-cue]')).toHaveCount(3);
+  await editCues.click();
+  const edit=page.locator('.mtxt').nth(1);
+  await edit.click();
+  await page.keyboard.press('Enter');
+  await expect(page.locator('.mtxt')).toHaveCount(3);
+  await edit.click();
+  await edit.evaluate(el=>window.getSelection().collapse(el.firstChild,6));
+  await page.locator('.split-story').nth(1).click();
+  await expect(page.locator('.mtxt')).toHaveCount(4);
+  await expect.poll(async()=>(await read()).media.one.cues.length).toBe(4);
+  const splitDoc=await read(), halves=splitDoc.media.one.cues.slice(1,3);
+  expect(splitDoc.media.two.cues).toEqual(cues);
+  expect(splitDoc.media.one.cuesB).toEqual(fixture.media.one.cuesB);
+  expect(halves[0].endOverride).toBe(halves[1].startOverride);
+  expect(halves[0].endOverride).toBeGreaterThan(4);
+  expect(halves[0].endOverride).toBeLessThan(6);
+  expect(splitDoc.rows[0].cards[0].cueRefs).toEqual(splitDoc.media.one.cues.map(c=>c.id));
+  const pushed=await push();
+  expect(pushed.filter(c=>c.kind==='subtitle').map(c=>[c.sourceCueId,c.sin,c.sout]))
+    .toEqual(splitDoc.media.one.cues.map(c=>[c.id,c.startOverride,c.endOverride]));
+  await seed();
+  await removeLine(1);
+  const trimmed=await push();
+  expect(trimmed.filter(c=>c.trackId==='INTERVIEW').map(c=>[c.sin,c.sout,c.pin,c.pout])).toEqual([[0,2,0,2],[8,10,2,4]]);
+  expect(trimmed.filter(c=>c.kind==='subtitle').map(c=>[c.sourceCueId,c.pin,c.pout])).toEqual([['cue0',0,2],['cue2',2,4]]);
+  await seed();
+  await page.getByRole('button',{name:'Instructions column'}).click();
+  await page.locator('[data-column=audio]').getByRole('button',{name:'Add card'}).click();
+  await page.locator('.addrow').filter({hasText:'GFX'}).click();
+  await expect(page.locator('.tcpop')).toBeVisible();
+  await page.keyboard.press('Escape');
+  const graphic=page.locator('[data-column=audio] [data-shot=GFX] .dbody');
+  await graphic.fill('Title');
+  await graphic.press('End');await page.keyboard.press('Enter');await page.keyboard.insertText('Second line');
+  await graphic.press('Tab');
+  await expect.poll(async()=>(await read()).rows[0].cards[1]?.body).toContain('Second line');
+  const gfxTimeline=await push();
+  expect(gfxTimeline.filter(c=>c.kind==='overlay').map(c=>c.trackId)).toEqual(['OVL']);
+  expect(gfxTimeline.filter(c=>c.kind==='subtitle')).toHaveLength(3);
+  await seed();
+  await page.getByRole('button',{name:'Instructions column'}).click();
+  const left=page.locator('[data-column=video]'),right=page.locator('[data-column=audio]');
+  await left.locator('.dgrip').dragTo(right);
+  await expect(right.locator('[data-story-cue]')).toHaveCount(3);
+  const add=async(cell,family,label)=>{
+    await cell.getByRole('button',{name:'Add card'}).click();
+    await expect(page.locator('.family-choice b')).toHaveText(['Main Shots 主要画面','Name Super 名称字卡','VO 旁白','GFX 美术']);
+    await page.locator('.family-choice[data-family='+family+']').click();
+    if(family!=='voice'){
+      await expect(page.locator('.tcpop')).toBeVisible();
+      await page.keyboard.press('Escape');
+    }
+    await cell.locator('.dcard[data-family='+family+'] select.dsel').last().selectOption({label});
+  };
+  await add(left,'voice','Natural Sound 自然声');
+  await add(right,'super','End Credits 鸣谢字卡');
+  await add(left,'gfx','Insert Image 图片');
+  await add(right,'shot','Archive 档案画面');
+  const result=await push();
+  for (const lane of ['INTERVIEW','ARCHIVE','NATURAL','ENDCREDITS','IMAGE'])
+    expect(result.filter(c=>c.trackId===lane)).toHaveLength(1);
+  expect(result.filter(c=>c.kind==='subtitle').map(c=>c.sourceCueId)).toEqual(['cue0','cue1','cue2']);
+  console.log('Cross-column drag, four bilingual menus and named Story tracks passed.');
+  console.log('Story Enter, GFX overlay, explicit cue split, media identity and trimmed timeline ranges passed.');
   for (const [index, refs, range] of [[0, ['cue1', 'cue2'], [4, 10]], [2, ['cue0', 'cue1'], [0, 6]]]) {
     await seed(); await removeLine(index);
     await expect.poll(async () => (await read()).rows[0].cards.map(c => [c.cueRefs, c.sin, c.sout])).toEqual([[refs, ...range]]);
@@ -51,7 +129,7 @@ try {
   await seed(); await removeLine(1);
   await expect.poll(async () => (await read()).rows[0].cards.map(c => [c.cueRefs, c.sin, c.sout])).toEqual([[['cue0'], 0, 2], [['cue2'], 8, 10]]);
   await expect(page.locator('.dcard')).toHaveCount(2); await undo(); await expect(page.locator('.dcard')).toHaveCount(1); await expect(page.locator('[data-story-cue]')).toHaveCount(3);
-  await seed(); await page.locator('.dbody').fill(''); await page.locator('.dbody').press('Tab');
+  await seed(); await page.locator('.dbody').fill(''); await expect(page.locator('.dbody')).toHaveCount(0);
   await expect.poll(async () => (await read()).rows[0].cards.length).toBe(0); await undo(); await expect(page.locator('[data-story-cue]')).toHaveCount(3);
   await seed(); await page.getByTitle('Edit cues individually').click();
   await page.locator('.mtxt').first().fill(''); await page.locator('.mtxt').first().press('Tab');

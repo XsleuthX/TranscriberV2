@@ -21,7 +21,7 @@ try {
   const fixture={...base,media:{studio:source,interview:{...source,name:'Interview_20260317_CAM_02.mov'}},rows,activeAsset:'studio',ui:{...base.ui,ws:'story',track:'A'}};
   await page.evaluate(async doc=>{const db=await new Promise(resolve=>{const r=indexedDB.open('transcriber',1);r.onsuccess=()=>resolve(r.result);});await new Promise(resolve=>{const tx=db.transaction('projects','readwrite');tx.objectStore('projects').put(doc,'current');tx.oncomplete=resolve;});db.close();},fixture);
   await page.reload();await page.keyboard.press('F4');
-  const audio=page.getByRole('button',{name:'Audio column',exact:true});
+  const audio=page.getByRole('button',{name:'Instructions column',exact:true});
   await expect(audio).toHaveAttribute('aria-pressed','false');
   await expect(page.locator('.story-row-number')).toHaveText(['1','2','3']);
   await expect(page.locator('[data-column=audio]')).toHaveCount(0);
@@ -35,7 +35,7 @@ try {
   await page.locator('.storydoc').screenshot({path:process.env.STORY_SCREENSHOT||'.test-temp/story-document.png'});
   await audio.click();await expect(page.locator('[data-column=audio]')).toHaveCount(3);
   const picture=await page.locator('[data-story-row=r0] [data-column=video]').boundingBox(),sound=await page.locator('[data-story-row=r0] [data-column=audio]').boundingBox();expect(picture.width).toBeGreaterThan(sound.width);
-  await page.locator('[data-story-row=r0] [data-column=audio]').getByRole('button',{name:'Audio',exact:true}).click();
+  await page.locator('[data-story-row=r0] [data-column=audio]').getByRole('button',{name:'Add card',exact:true}).click();
   await page.locator('.addrow').filter({hasText:'VO 旁白'}).click();
   await expect.poll(async()=>(await read()).rows[0].cards.filter(c=>c.col==='audio').length).toBe(1);
   await page.locator('[data-column=audio] .dbody').fill('VO: A question worth asking.');await page.keyboard.press('Tab');
@@ -52,7 +52,10 @@ try {
   await audio.click();await page.locator('[data-story-row=r0]').getByRole('button',{name:'Move row down',exact:true}).click();
   await expect.poll(async()=>(await read()).rows.map(r=>r.id)).toEqual(['section','r0','r1','r2']);
   expect((await read()).rows.find(r=>r.id==='r0').cards[0].cueRefs).toEqual(['c0','c1','c2']);
+  await expect(first.getByLabel('Footage source')).toBeHidden();
+  await page.getByRole('button',{name:'Production',exact:true}).click();
   await first.getByLabel('Footage source').selectOption('interview');
+  await page.getByRole('button',{name:'Writing',exact:true}).click();
   await first.locator('[data-story-cue=c1]').click();
   await expect(page.locator('.vhead')).toHaveText('Interview_20260317_CAM_02.mov');
   // A project with audio and no explicit view preference opens its audio lane.

@@ -28,15 +28,14 @@ export const activeAt = (clip, time) => time >= clip.pin && time < clip.pout;
 export const sourceTime = (clip, time) => (clip.sin || 0) + time - clip.pin;
 export { storyDestination } from './story-cards.js';
 
-// B-roll assembled in Story order occupies sequence time. A manually overlaid
-// cutaway stays independent, even though both use the same picture track.
-export const sequenceShot = c => c.trackId === 'V1' || (c.trackId === 'V2' && c.storySequence === true);
+// All Story shots occupy sequence time. Manually layered footage stays independent.
+export const sequenceShot = c => c.trackId === 'V1' || (c.kind === 'video' && c.storySequence === true);
 export const independentText = c => c.kind === 'subtitle' || c.kind === 'note';
 
 export function resolveTimeline(doc, rows) {
   const cards = new Map(rows.flatMap(r => r.cards).map(c => [c.id, c]));
   return { ...doc, clips: doc.clips.map(c => ({ ...c,
-    assetKey: c.kind === 'note' ? null : c.assetKey || cards.get(c.storyCardId)?.assetKey || null,
+    assetKey: c.kind === 'note' || c.muteOriginal ? null : c.assetKey || cards.get(c.storyCardId)?.assetKey || null,
   })) };
 }
 export function expandedSelection(doc, ids) {
@@ -185,11 +184,12 @@ export function deleteClips(doc, selection, ripple = false) {
 export function programClips(doc, time) {
   const solo = doc.tracks.some(t => t.kind === 'audio' && t.solo);
   const on = doc.clips.filter(c => !c.planned && activeAt(c, time));
+  const silence=on.some(c=>c.muteOriginal && doc.tracks.some(t=>t.id===c.trackId && !t.muted));
   const videoTracks = doc.tracks.filter(t => t.kind === 'video' && t.visible !== false)
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
   return {
     video: videoTracks.flatMap(t => on.filter(c => c.trackId === t.id)),
-    audio: on.filter(c => c.kind === 'audio' && doc.tracks.some(t => t.id === c.trackId && !t.muted && (!solo || t.solo))),
+    audio: on.filter(c => c.kind === 'audio' && !c.muteOriginal && !(silence && c.trackId==='A1') && doc.tracks.some(t => t.id === c.trackId && !t.muted && (!solo || t.solo))),
     text: on.filter(c => ['subtitle', 'overlay'].includes(c.kind) &&
       doc.tracks.some(t => t.id === c.trackId && t.visible !== false)),
   };
@@ -236,16 +236,20 @@ export function insertAtCut(doc, added, at, duration) {
       if (!track) return doc;
       tracks.push(track);
     }
-    if (independentText(item) || item.kind === 'overlay') {
+    const family=item.storyCardId && ['audio','overlay'].includes(item.kind) && track.storyBase;
+    if (track.locked && family) return doc;
+    if (independentText(item) || item.kind === 'overlay' || family) {
       const free = lane => !lane.locked && !clips.some(c =>
         c.trackId === lane.id && c.pin < item.pout - 1e-5 && item.pin < c.pout - 1e-5);
       if (!free(track)) {
-        const primary = tracks.find(t => t.kind === item.kind && !t.id.includes('_')) || track;
-        track = tracks.find(t => t.kind === item.kind && free(t));
+        const matches=t=>t.kind===item.kind && (!family || t.storyBase===family);
+        const primary = tracks.find(t => matches(t) && !t.id.includes('_')) || track;
+        track = tracks.find(t => matches(t) && free(t));
         if (!track) {
           let index = 2;
           while (tracks.some(t => t.id === primary.id+'_'+index)) index++;
           track = { ...primary, id:primary.id+'_'+index, name:primary.name+' '+index,
+            storyLabel:primary.storyLabel && primary.storyLabel+' '+index,
             locked:false, visible:true, collapsed:false };
           tracks.push(track);
         }

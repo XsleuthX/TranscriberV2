@@ -1,3 +1,20 @@
+// Match both sides before trusting a transcript word boundary. Translations,
+// edited wording and wordless SRT cues use the proportional timing fallback.
+export function storySplitPoint(cue, text, caret, words) {
+  if (!Number.isInteger(cue.ws) || !Number.isInteger(cue.we) || cue.ws >= cue.we) return null;
+  const compact = value => value.replace(/\s/g,'');
+  const left = compact(text.slice(0,caret)), right = compact(text.slice(caret));
+  if (!left || !right) return null;
+  const tokens = words.slice(cue.ws, cue.we + 1).map(w=>compact(w.t || ''));
+  if (tokens.join('') !== left + right) return null;
+  let length = 0;
+  for (let i=0; i<tokens.length-1; i++) {
+    length += tokens[i].length;
+    if (length === left.length) return words[cue.ws+i+1].s;
+  }
+  return null;
+}
+
 export function splitCueText(cue, text, caret, start, end, playhead, words, id, fps = 25) {
   caret = Math.max(0, Math.min(text.length, caret));
   const left = text.slice(0, caret), right = text.slice(caret);

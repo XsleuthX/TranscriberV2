@@ -1,5 +1,22 @@
 # Transcriber v2.42 - visible collaboration and comments
 
+## Story Assembly
+
+Use F4 to open the script. Writing keeps the dialogue and its timecodes in
+view. Production shows footage names, links and edit instructions. The dots
+beside a label reveal details for one card. Instructions opens the second column. Either column accepts Main Shots, Name Super, VO and GFX.
+The selected bilingual label sets the destination track. GFX cards appear as text overlays,
+and linked dialogue feeds the subtitle tracks.
+
+Click a linked line to seek to its own source and time. Enter finishes a linked
+edit. Free text supports paragraphs. To split a subtitle, choose Edit cues,
+put the caret inside a line, then use Split cue or Ctrl/Cmd+Enter. Splitting
+changes the source subtitle and updates the references on other Story cards.
+Removing a complete cue from the script trims or splits its Story card while
+keeping the source cue. A manually timed shot keeps its picture boundaries.
+Push the Story to Multi-Timeline to build a sequence from the current edits.
+The existing timeline is independent until you choose to rebuild it.
+
 ## YouTube references
 
 In **Media Pool → YouTube**, paste a video link and press **Search**. For

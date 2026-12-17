@@ -9,7 +9,7 @@ import YouTubePlayer from './YouTubePlayer.jsx';
 import YouTubeLibrary from './YouTubeLibrary.jsx';
 import BatchTranscribe, {saveTranscript} from './BatchTranscribe.jsx';
 import ReferenceVideo from './ReferenceVideo.jsx';
-import { audioRoles, canLinkDialogue, cardNames, changeColumn, continuedDialogue, createStoryCard, isSourceCard, labelPatch, storyLabels } from './story-cards.js';
+import { storyFamilies, storyRole, storyLabelText, isPicture, isSound, canLinkDialogue, changeColumn, continuedDialogue, createStoryCard, isSourceCard, labelPatch, storyLabels } from './story-cards.js';
 import { assembleStory, cardSubtitles } from './story-sequence.js';
 import {serialScheduler,transcribeQueue,cacheAudio} from './media-queue.js';
 import { aiRequest } from './ai-request.js';
@@ -26,7 +26,7 @@ import { alignTranscript } from './transcript-timing.js';
 import { alignScriptLines } from './script-alignment.js';
 import { textMatches, replaceText, timedText, replaceTimedWords } from './text-replace.js';
 import { useDocumentHistory } from './document-history.js';
-import { splitCueText, caretText } from './cue-split.js';
+import { splitCueText, caretText, storySplitPoint } from './cue-split.js';
 import { AI_PRESETS, reviewTargets, reviewBatches, parseReview } from './ai-review.js';
 import { findSourceQuotes } from './clip-search.js';
 import { assemblySources, assemblyBatches, readAssemblyJSON, parseQuotePicks, parseStoryPlan } from './ai-assembly.js';
@@ -1319,6 +1319,7 @@ export default function Transcriber() {
   // actually read all day gets as large as you want.
   const [uiZoom, setUiZoom] = useState(1);
   const [docSize, setDocSize] = useState(17);
+  const [productionView, setProductionView] = useState(false);
   const [storyAudio, setStoryAudio] = useState(null);
   const continued=useMemo(()=>continuedDialogue(rows),[rows]);
   const storyAudioCount=rows.reduce((n,row)=>n+row.cards.filter(c=>c.col==='audio').length,0);
@@ -1912,24 +1913,32 @@ export default function Transcriber() {
    * collapses. Text after the caret always becomes the NEW cue, and that new
    * cue ends at the original OUT — never at the next cue's IN.
    */
-  const splitAtCaret = (i, caret, full, tk = editTrack) => {
+  const splitAtCaret = (i, caret, full, tk = editTrack, source = activeAsset, fromStory = false) => {
+    const ownWords = wordsOf(source);
+    const field = tk === 'B' ? 'cuesB' : 'cues';
     let changed = false;
     let splitLink;
-    setCuesOn(tk, cs => {
+    const split = cs => {
       const c = cs[i]; if (!c) return cs;
-      const t = cueTime(c, words);
-      const halves = splitCueText(c, full, caret, t.start, t.end, time, words, 'c_split_' + crypto.randomUUID() + (tk === 'B' ? '_B' : ''), FPS);
+      const t = cueTime(c, ownWords);
+      const splitTime = fromStory ? storySplitPoint(c,full,caret,ownWords) : time;
+      const halves = splitCueText(c, full, caret, t.start, t.end, splitTime, ownWords, 'c_split_' + crypto.randomUUID() + (tk === 'B' ? '_B' : ''), FPS);
       if (!halves) return cs;
       changed = true;
       splitLink = { from: canonRef(c.id), to: canonRef(halves[1].id) };
       return [...cs.slice(0, i), ...halves, ...cs.slice(i + 1)];
-    });
+    };
+    patchAsset(source, asset => ({[field]: split(asset[field] || [])}));
     if (changed) {
       setRows(list => list.map(row => ({ ...row, cards: row.cards.map(card => {
-        if (card.assetKey !== activeAsset) return card;
+        if (card.assetKey !== source) return card;
         const expand = refs => refs?.flatMap(id => canonRef(id) === splitLink.from ? [id, splitLink.to] : [id]);
         return { ...card, cueRefs: expand(card.cueRefs), sourceCueRefs: expand(card.sourceCueRefs) };
       }) })));
+      if (fromStory) {
+        setToast('Subtitle split. Linked Story cards updated.');
+        return true;
+      }
       setSelCue(i + 1); setOverlayTrack(tk);
       requestAnimationFrame(() => {
         const scope = track === 'DUAL' ? document.querySelector('[data-sub-track="' + tk + '"]') : document;
@@ -1937,6 +1946,23 @@ export default function Transcriber() {
         if (editor) { editor.focus(); const range = document.createRange(); range.selectNodeContents(editor); range.collapse(true); const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range); }
       });
     } else setToast('Split needs text on both sides and at least two frames.');
+  };
+  const splitStoryCue = (card, cueId, editor) => {
+    const selection = window.getSelection();
+    if (!editor || !selection?.isCollapsed || !editor.contains(selection.anchorNode)) {
+      setToast('Place the cursor inside a cue before splitting it.');
+      return;
+    }
+    const {text, caret} = caretText(editor);
+    const source = card.assetKey;
+    const list = storyCuesOf(source);
+    const i = list.findIndex(c=>c.id===cueId);
+    if (i<0) return;
+    const track = list===media[source].cuesB ? 'B' : 'A';
+    if (splitAtCaret(i, caret, text, track, source, true)) {
+      editor.dataset.dirty = '';
+      editor.blur();
+    }
   };
   const splitCue = i => {
     const scope = track === 'DUAL' ? document.querySelector('[data-sub-track="' + editTrack + '"]') : document;
@@ -2220,7 +2246,7 @@ export default function Transcriber() {
     const {start,end}=cardRange(card,cues,words);
     const dialogue=isSourceCard(card) && card.cueRefs?.length ? bodyFromCues(card.cueRefs,cues,words) : '';
     return {card,row:i+1,start,end,description:dialogue || card.body || card.notes || '',
-      asset:media[card.assetKey],planned:!card.assetKey && card.kind!=='caption'};
+      asset:media[card.assetKey],planned:!card.assetKey && card.kind!=='caption' && storyDestination(card)!=='MUTE'};
   })), [ws, rows, media, storyCuesOf, wordsOf]);
 
   const pushToMulti = (selection, at = 0, lane = null) => {
@@ -4386,16 +4412,20 @@ export default function Transcriber() {
 
           {ws === "story" && (
             <div className="storywrap">
-              <div className="storydoc">
+              <div className={'storydoc '+(productionView?'production':'writing')}>
                 <div className="story-heading"><h1 className="docttl">Story assembly</h1>
-                  <button className="story-audio-toggle" aria-label="Audio column" aria-pressed={storyAudioVisible}
-                    title={storyAudioVisible?'Hide audio column':'Show audio column'} onClick={()=>setStoryAudio(!storyAudioVisible)}>
-                    <Volume2 size={14}/> Audio {storyAudioCount>0&&<span className="count">{storyAudioCount}</span>}
+                  <div className="story-views" role="group" aria-label="Story view">
+                    <button aria-pressed={!productionView} onClick={()=>setProductionView(false)}>Writing</button>
+                    <button aria-pressed={productionView} onClick={()=>setProductionView(true)}>Production</button>
+                  </div>
+                  <button className="story-audio-toggle" aria-label="Instructions column" aria-pressed={storyAudioVisible}
+                    title={storyAudioVisible?'Hide Instructions column':'Show Instructions column'} onClick={()=>setStoryAudio(!storyAudioVisible)}>
+                    <Volume2 size={14}/> Instructions {storyAudioCount>0&&<span className="count">{storyAudioCount}</span>}
                   </button>
                 </div>
-                <p className="docsub">Click a line to preview its source. Edit text directly in the script.</p>
+                <p className="docsub">Click dialogue to seek. Enter saves a linked edit. Use Edit cues to split a subtitle.</p>
                 <div className={'tbl'+(storyAudioVisible?' with-audio':'')} aria-label="Story assembly document" data-audio-visible={storyAudioVisible}>
-                  <div className="thead"><div>#</div><div>Script</div>{storyAudioVisible&&<div className="audio-heading">Audio</div>}</div>
+                  <div className="thead"><div>No.</div><div>Script / 画面</div>{storyAudioVisible&&<div className="audio-heading">Instructions</div>}</div>
                   {rows.map((row, ri) => (
                     <StoryRow key={row.id} continued={continued} row={row} ri={ri} number={rows.slice(0,ri+1).filter(r=>!r.isSection).length} showAudio={storyAudioVisible} sourceTimecode={useSrcTc} cues={cues} words={words}
                       activeCard={activeCard} over={overRow === row.id}
@@ -4413,10 +4443,11 @@ export default function Transcriber() {
                         });
                         setDragRow(null); setOverRow(null);
                       }}
-                      onSelectCard={(cardId) => {
+                      onSplitCue={splitStoryCue}
+                      onSelectCard={(cardId, cueStart) => {
                         setActiveCard({ rowId: row.id, cardId });
                         const card = row.cards.find(c => c.id === cardId);
-                        if (card?.assetKey) storySeek(cardRange(card, storyCuesOf(card.assetKey), wordsOf(card.assetKey)).start, card.assetKey);
+                        if (card?.assetKey) storySeek(cueStart ?? cardRange(card, storyCuesOf(card.assetKey), wordsOf(card.assetKey)).start, card.assetKey);
                       }}
                       onPatchCard={(cardId, p) => patchCard(row.id, cardId, p)}
                       onCommitBody={(card, v, lines) => commitCardBody(row.id, card, v, lines)}
@@ -4433,10 +4464,6 @@ export default function Transcriber() {
                         const { card, fromRow } = cardDrag;
                         if (fromRow === row.id && (card.col || "video") === col) { setCardDrag(null); return; }
                         const moved=changeColumn(card,col);
-                        if (!moved) {
-                          setCardDrag(null);
-                          return setToast('Only source cues and clips can move between Script and Audio.');
-                        }
                         setRows((rs) => rs.map((r) => {
                           let n = r;
                           if (r.id === fromRow) n = { ...n, cards: n.cards.filter((x) => x.id !== card.id) };
@@ -5054,9 +5081,9 @@ export default function Transcriber() {
                       </div>
                       <div className="fld">
                         <label>Label</label>
-                        <select value={activeCardObj.label}
+                        <select value={storyRole(activeCardObj).label}
                           onChange={(e) => patchCard(activeCard.rowId, activeCardObj.id, labelPatch(activeCardObj,e.target.value))}>
-                          {storyLabels(activeCardObj).map((l) => <option key={l}>{l}</option>)}
+                          {storyLabels(activeCardObj).map((l) => <option key={l} value={l}>{storyLabelText(l)}</option>)}
                         </select>
                       </div>
                       <div className="fld">
@@ -5233,18 +5260,16 @@ export default function Transcriber() {
         <AddMenu onClose={() => setModal(null)} col={modal.col} onPick={(kind) => {
           const { rowId, col } = modal;
           if (kind === "cues") { setModal({ kind: "cues", rowId, col }); return; }
-          if (kind === "caption" || kind === "blank") {
-            const isCap = kind === "caption";
-            // Authored text, not a view of footage — starts unlinked so it
-            // doesn't claim whichever asset happened to be mounted.
-            const nc = makeCard({
-              kind: isCap ? "caption" : "generic", col, assetKey: null,
-              title: isCap ? "Lower Third" : "Untitled",
-              label: isCap ? "Lower Third" : "Main Shot",
-              sin: time, sout: time + (isCap ? 3 : 4), bodyManual: true,
+          const role=storyFamilies.find(f=>f.id===kind)?.options[0];
+          if (role) {
+            const voice=role.family==='voice';
+            const nc=makeCard({
+              kind:role.kind, label:role.label, col, assetKey:null,
+              sin:voice ? 0 : time, sout:voice ? 5 : time+(role.kind==='caption' ? 3 : 4),
             });
-            addCards(rowId, [nc]);
+            addCards(rowId,[nc]);
             setModal(null);
+            if (voice) return;
             // Open the range editor straight away so the user can hunt for the
             // cues they want while adjusting In / Out.
             requestAnimationFrame(() => {
@@ -5261,8 +5286,6 @@ export default function Transcriber() {
             return;
           }
           setModal(null);
-          const role=audioRoles.find(r=>r.kind===kind);
-          if (role) addCards(rowId,[makeCard({kind,title:role.title,sin:0,sout:5})]);
         }} />
       )}
 
@@ -6093,7 +6116,7 @@ function storyToHtml(rows, cuesOf, wordsOf, media, title) {
     const t = cardRange(c, cc, cw);
     const body = scriptBody(c,cc,cw,continued);
     const src = media[c.assetKey]?.name || "unlinked";
-    return `<p style="margin:0 0 4pt"><b>${esc(c.label)}</b> · <span style="color:#666">${tc(t.start)} → ${tc(t.end)}</span>` +
+    return `<p style="margin:0 0 4pt"><b>${esc(storyRole(c).text)}</b> · <span style="color:#666">${tc(t.start)} → ${tc(t.end)}</span>` +
       (c.title && c.kind==='clip' ? `<br><b>${esc(c.title)}</b>` : '') +
       `<br><span style="color:#888;font-size:9pt">${esc(src)}</span>` +
       `<br>${esc(body).replace(/\n/g, "<br>")}</p>` +
@@ -6117,8 +6140,8 @@ function storyToHtml(rows, cuesOf, wordsOf, media, title) {
 <h1 style="font-family:Arial,sans-serif">${esc(title)}</h1>
 <table style="border-collapse:collapse;width:100%">
 <tr><th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0">#</th>
-<th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0;text-align:left">Visuals</th>
-<th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0;text-align:left">Audio</th></tr>
+<th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0;text-align:left">Script / 画面</th>
+<th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0;text-align:left">Instructions</th></tr>
 ${body}
 </table>
 <p style="font-size:7pt;color:#bbb;margin-top:24pt">Do not edit below — this lets Transcriber read the script back.</p>
@@ -6132,7 +6155,7 @@ function storyToMarkdown(rows, cuesOf, wordsOf, media, title) {
   rows.forEach((r, i) => {
     if (r.isSection) { out.push(`## ${r.sectionLabel || "Section"}`, ""); return; }
     out.push(`### ${i + 1}`);
-    [["Visuals", "video"], ["Audio", "audio"]].forEach(([label, col]) => {
+    [["Script / 画面", "video"], ["Instructions", "audio"]].forEach(([label, col]) => {
       const cards = r.cards.filter((c) => (c.col || "video") === col);
       if (!cards.length) return;
       out.push(`**${label}**`);
@@ -6140,7 +6163,7 @@ function storyToMarkdown(rows, cuesOf, wordsOf, media, title) {
         const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
         const t = cardRange(c, cc, cw);
         const body = scriptBody(c,cc,cw,continued);
-        out.push("- `" + tc(t.start) + " → " + tc(t.end) + "` **" + c.label + "** — " +
+        out.push("- `" + tc(t.start) + " → " + tc(t.end) + "` **" + storyRole(c).text + "** — " +
           (media[c.assetKey]?.name || "unlinked"));
         if (c.title && c.kind==='clip') out.push('  '+c.title);
         String(body || "").split("\n").forEach((ln) => ln.trim() && out.push("  > " + ln.trim()));
@@ -7234,7 +7257,7 @@ function ClipPreview({ clip, videoUrl, cues, words, onClose }) {
 
 function StoryRow({
   continued, row, ri, number=ri+1, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
-  onSelectCard, onPatchCard, onCommitBody, onCommitCue, onDropCue, onDeleteCard, onMoveCard,
+  onSelectCard, onSplitCue, onPatchCard, onCommitBody, onCommitCue, onDropCue, onDeleteCard, onMoveCard,
   onCueCtx, onNudge,
   onSeek, onAdd, onPatchRow, onMoveRow, onDeleteRow, assets, activeAsset, onOpenTc,
   cardDrag, onCardDragStart, onDropCard, cuesOf, wordsOf,
@@ -7255,6 +7278,7 @@ function StoryRow({
       </div>
     );
 
+  const column = c => c.col || 'video';
   const cols = showAudio?[["video", "Script"], ["audio", "Audio"]]:[["video", "Script"]];
   return (
     <div className={`trow${over ? " drop" : ""}`} data-story-row={row.id}
@@ -7267,7 +7291,7 @@ function StoryRow({
         </div>
       </div>
       {cols.map(([col]) => (
-        <div className={`tcell${overCell === col ? " dropcell" : ""}${!row.cards.some(c=>(c.col||"video")===col)?" empty":""}`} key={col} data-column={col}
+        <div className={`tcell${overCell === col ? " dropcell" : ""}${!row.cards.some(c=>column(c)===col)?" empty":""}`} key={col} data-column={col}
           onDragOver={(e) => {
             if (!cardDrag) return;
             e.preventDefault(); e.stopPropagation(); setOverCell(col);
@@ -7278,10 +7302,11 @@ function StoryRow({
             e.preventDefault(); e.stopPropagation();
             setOverCell(null); onDropCard(col);
           }}>
-          {row.cards.filter((c) => (c.col || "video") === col).map((c) => (
+          {row.cards.filter((c) => column(c) === col).map((c) => (
             <DocCard key={c.id} continued={continued.get(c.id)} c={c} cues={cues} words={words}
               on={activeCard?.cardId === c.id}
               onSelect={() => onSelectCard(c.id)}
+              onSplitCue={(id,editor)=>onSplitCue(c,id,editor)}
               onPatch={(p) => onPatchCard(c.id, p)}
               onCommitBody={(v, lines) => onCommitBody(c, v, lines)}
               onCommitCue={(cueId, v) => onCommitCue(c, cueId, v)}
@@ -7292,11 +7317,11 @@ function StoryRow({
               onMove={(d) => onMoveCard(c.id, d)}
               assets={assets} activeAsset={activeAsset} onOpenTc={onOpenTc} sourceTimecode={sourceTimecode}
               cuesOf={cuesOf} wordsOf={wordsOf}
-              onDragStart={() => onCardDragStart(c, col)}
-              onSeek={t => onSeek(t, c.assetKey)} />
+              onDragStart={() => onCardDragStart(c, c.col || 'video')}
+              onSeek={t => onSelectCard(c.id,t)} />
           ))}
           <button className="addbtn" onClick={() => onAdd(col)}>
-            <Plus size={11} /> {col === "audio" ? "Audio" : "Script"}
+            <Plus size={11} /> Add card
           </button>
 
         </div>
@@ -7306,12 +7331,26 @@ function StoryRow({
 }
 
 function DocCard({
-  continued, c, cues, words, on, onSelect, onPatch, onCommitBody, onCommitCue, onDropCue, onDelete, onSeek, onMove,
+  continued, c, cues, words, on, onSelect, onSplitCue, onPatch, onCommitBody, onCommitCue, onDropCue, onDelete, onSeek, onMove,
   onCueCtx, onNudge,
   assets, activeAsset, onOpenTc, onDragStart, cuesOf, wordsOf, sourceTimecode=false,
 }) {
   const [notes, setNotes] = useState(!!c.notes);
   const [showLine,setShowLine]=useState(false);
+  const [details,setDetails]=useState(false);
+  const cueListRef = useRef(null);
+  useEffect(() => {
+    const list = cueListRef.current;
+    if (!list) return;
+    const finish = e => {
+      if (!e.isComposing && ['insertParagraph','insertLineBreak'].includes(e.inputType) && e.target.matches('.mtxt')) {
+        e.preventDefault();
+        e.target.blur();
+      }
+    };
+    list.addEventListener('beforeinput',finish);
+    return ()=>list.removeEventListener('beforeinput',finish);
+  },[c.editMode,c.assetKey]);
   const selectAsset = key => {
     if (key === c.assetKey) return;
     const refs=key && canLinkDialogue(c) ?
@@ -7337,9 +7376,11 @@ function DocCard({
   const missing = !!c.assetKey && !asset;
   const body = live ? bodyFromCues(c.cueRefs, ownCues, ownWords) : c.body;
   const range = cardRange(c,ownCues,ownWords);
+  const speaker = ownWords[linked[0]?.ws]?.sp || c.speaker;
+  const speakerLabel = typeof speaker==='string' ? speaker.replace(/^S([0-9]+)$/,'Speaker $1') : '';
 
   return (
-    <div className={`dcard${on ? " on" : ""}`} data-card-id={c.id} data-collab-kind="card" data-collab-id={c.id} data-collab-asset={c.assetKey||''} data-collab-track={ownCues===asset?.cuesB?'B':'A'} data-collab-start={range.start} data-collab-end={range.end} data-shot={c.label} onClick={onSelect}>
+    <div className={`dcard${on ? " on" : ""}${details?" expanded":""}`} data-kind={c.kind} data-family={storyRole(c).family} data-card-id={c.id} data-collab-kind="card" data-collab-id={c.id} data-collab-asset={c.assetKey||''} data-collab-track={ownCues===asset?.cuesB?'B':'A'} data-collab-start={range.start} data-collab-end={range.end} data-shot={c.label} onClick={onSelect}>
       <div className="kb" style={{ background: KIND_COLOR[c.kind] }} />
 
       {/* Only this handle starts a card drag — dragging the body would make
@@ -7350,11 +7391,12 @@ function DocCard({
           onClick={(e) => e.stopPropagation()} title="Drag this card to another cell">⋮⋮</span>
         <span className="dot" title={live ? "Live linked" : "Manual card"}
           style={{ background: live ? "var(--green)" : "#C2C6CB" }} />
-        <span className="story-type">{cardNames[c.kind]}</span>
-        <select className="dsel" aria-label={c.kind==='caption'?'Caption type':c.col==='audio'?'Audio type':'Shot type'}
-          value={c.label} onClick={e=>e.stopPropagation()} onChange={e=>onPatch(labelPatch(c,e.target.value))}>
-          {storyLabels(c).map(l=><option key={l}>{l}</option>)}
+        <select className="dsel" aria-label={c.kind==='caption'?'Caption type':isSound(c)?'Audio type':'Shot type'}
+          value={storyRole(c).label} onClick={e=>e.stopPropagation()} onChange={e=>onPatch(labelPatch(c,e.target.value))}>
+          {storyLabels(c).map(l=><option key={l} value={l}>{storyLabelText(l)}</option>)}
         </select>
+        <button className="story-details" aria-label="Card details" aria-expanded={details}
+          title="Source, notes and card details" onClick={e=>{e.stopPropagation();setDetails(v=>!v);}}>•••</button>
         <div className="dcacts">
           <button title="Move up" onClick={(e) => { e.stopPropagation(); onMove(-1); }}><ChevronUp size={11} /></button>
           <button title="Move down" onClick={(e) => { e.stopPropagation(); onMove(1); }}><ChevronDown size={11} /></button>
@@ -7368,7 +7410,7 @@ function DocCard({
           onChange={(e) => onPatch({ title: e.target.value })} />
       )}
 
-      {c.kind !== 'caption' && <div className="dsrc">
+      {c.kind !== 'caption' && storyDestination(c)!=='MUTE' && <div className="dsrc">
         <select aria-label="Footage source" className={missing?"missing":onSource && !isActive ? "off" : ""} value={c.assetKey || ""}
           title={!c.assetKey ? "Unlinked from any footage"
             : !isActive ? "Linked to footage that is not the active source — still resolves"
@@ -7383,6 +7425,7 @@ function DocCard({
 
       {/* One timecode for the whole block, live-derived when linked. */}
       <div className="dmeta">
+        {live && speakerLabel && <span className="story-speaker">{speakerLabel}</span>}
         <button className="dtc" data-card-tc={c.id} title="Click to edit In / Out and preview the cues in range"
           onClick={(e) => { e.stopPropagation(); onOpenTc(e.currentTarget,c,live,range); }}>
           {formatCardTime(range.start)} → {formatCardTime(range.end)}
@@ -7411,9 +7454,10 @@ function DocCard({
       {live && continued && !showLine && !c.editMode ? (
         linked.filter(cue=>!continued.has(canonRef(cue.id))).map(cue=>
           <button key={cue.id} className="story-fresh" title="Show full dialogue to edit"
-            onClick={e=>{e.stopPropagation();setShowLine(true);}}>{cueText(cue,ownWords)}</button>)
+            onClick={e=>{e.stopPropagation();onSeek(cueTime(cue,ownWords).start);setShowLine(true);}}>{cueText(cue,ownWords)}</button>)
       ) : live && c.editMode ? (
-        <div className="mini">
+        <div className="mini" ref={cueListRef}>
+          <div className="split-help">Enter saves · Ctrl/⌘ + Enter splits the subtitle at the cursor</div>
           {linked.map((cu) => {
             const t = cueTime(cu, ownWords);
             return (
@@ -7429,14 +7473,22 @@ function DocCard({
                   onClick={(e) => { e.stopPropagation(); onSeek(t.start); }}>
                   {formatCardTime(t.start)} → {formatCardTime(t.end)}
                 </button>
+                <button className="split-story" onMouseDown={e=>e.preventDefault()} onClick={e=>{
+                  e.stopPropagation();onSplitCue(cu.id,e.currentTarget.nextElementSibling);
+                }}>Split cue</button>
                 <div className="mtxt" data-collab-field="text" contentEditable suppressContentEditableWarning
-                  onClick={(e) => e.stopPropagation()}
-                  onMouseDown={(e) => { e.stopPropagation(); onSelect(); onSeek(t.start); }}
+                  onClick={(e) => {e.stopPropagation();onSeek(t.start);}}
                   onFocus={e => { e.currentTarget.dataset.beforeEdit = e.currentTarget.innerText; e.currentTarget.dataset.dirty = ""; }}
           onInput={e => { e.currentTarget.dataset.dirty = "1"; }}
                   onBlur={e => { if (e.currentTarget.dataset.dirty && e.currentTarget.innerText !== e.currentTarget.dataset.beforeEdit) onCommitCue(cu.id, e.currentTarget.innerText); }}
                   onKeyDown={(e) => {
-                    if (e.key === "Enter") { e.preventDefault(); e.currentTarget.blur(); }
+                    if (e.nativeEvent.isComposing || e.keyCode===229) return;
+                    if (e.key === "Enter") {
+                      e.preventDefault();e.stopPropagation();
+                      if (e.ctrlKey || e.metaKey) onSplitCue(cu.id,e.currentTarget);
+                      else e.currentTarget.blur();
+                      return;
+                    }
                     if (e.key === "Escape") e.currentTarget.blur();
                     // Same nudges as Subtitle mode.
                     const step = (e.shiftKey ? 5 : 1) / FPS;
@@ -7454,8 +7506,8 @@ function DocCard({
           })}
         </div>
       ) : (
-        <StoryBodyEditor lines={live ? linked.map(cu => ({ id: cu.id, text: cueText(cu, ownWords) })) : null}
-          placeholder={c.kind==='vo'?'Narration script':c.kind==='caption'?'On-screen text':c.col==='audio'?'Audio description':'Script or dialogue draft'}
+        <StoryBodyEditor lines={live ? linked.map(cu => ({ id: cu.id, text: cueText(cu, ownWords), timecode:formatCardTime(cueTime(cu,ownWords).start) })) : null}
+          placeholder={c.kind==='vo'?'Narration script':c.kind==='caption'?'On-screen text':isSound(c)?'Audio description':'Script or dialogue draft'}
           text={body} onSelect={onSelect} onCommit={onCommitBody}
           onPreview={id => { const cue = linked.find(cu => cu.id === id); if (cue) onSeek(cueTime(cue, ownWords).start); }} />
       )}
@@ -7615,10 +7667,10 @@ function MultiTimeline({
 
   const add = (ids, at, lane) => {
     const items = cards.filter(item => ids?.includes(item.card.id));
-    if (lane && lane !== 'V1' && items.some(({card}) => card.col === 'audio' || card.kind === 'caption')) {
+    if (lane && lane !== 'V1' && items.some(({card}) => !isPicture(card))) {
       notify('Choose a picture card for a video overlay.'); return false;
     }
-    const hasShot=items.some(x=>['V1','V2'].includes(storyDestination(x.card)));
+    const hasShot=items.some(x=>isPicture(x.card));
     const start = at ?? (ids ? (hasShot ? mainCut(doc) : time) : 0);
     if (!insert(ids, start, lane)) return false;
     setInspect(false);
@@ -7711,14 +7763,15 @@ function MultiTimeline({
     }
     e.preventDefault();
     const pos = xToTime(e.clientX);
-    const hasPicture = items.some(({card})=>card.col==='video' && card.kind!=='caption');
-    const cut = t.id==='V1' && (hasPicture || (asset && magnetic && pos<mainCut(doc)));
+    const hasPicture = items.some(({card})=>isPicture(card));
+    const cut = (hasPicture && (targeted || t.id==='V1')) || (t.id==='V1' && asset && magnetic && pos<mainCut(doc));
     const at = cut ? mainCut(doc,pos) : maybeSnap(pos,doc,time,zoom,snapOn);
-    const toBroll = ids && t.id==='V1' && items
-      .every(({card})=>storyDestination(card)==='V2');
-    if (!commit) return setDrop({track:toBroll ? 'V2' : t.id, at});
+    const destination = items.length && storyDestination(items[0].card);
+    const preview = t.id==='V1' && items.every(({card})=>storyDestination(card)===destination)
+      && ordered.some(lane=>lane.id===destination) ? destination : t.id;
+    if (!commit) return setDrop({track:preview, at});
     if (asset) insertAsset(asset,at,t.id);
-    else add(ids,at,t.kind==='video' ? t.id : null);
+    else add(ids,at,t.kind==='video' && !targeted ? t.id : null);
     finishDrop();
   };
   const trackMenu = (e,track) => {
@@ -7982,7 +8035,8 @@ function TrackHead({ t, height, soloed, onPatch, onContextMenu }) {
       <button onClick={() => onPatch({ collapsed: !t.collapsed })} title={t.collapsed ? "Expand" : "Collapse"}
         style={{ color: "var(--chrome-dim)", fontSize: 9 }}>{t.collapsed ? "▸" : "▾"}</button>
       <i style={{background:trackColor(t),width:4,height:16,borderRadius:3}}/>
-      <span title={t.name} style={{fontSize:11,fontWeight:600,flex:1,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{trackLabel(t)}</span>
+      <span title={t.storyTitle || t.name} style={{fontSize:11,fontWeight:600,flex:1,overflow:'hidden',textOverflow:'ellipsis',
+        lineHeight:1.1,whiteSpace:t.storyLabel && !t.collapsed ? 'normal':'nowrap'}}>{trackLabel(t)}</span>
       {!t.collapsed && (
         <div style={{ display: "flex", gap: 2 }}>
           {t.kind === "audio" && mini("M", t.muted, { muted: !t.muted }, "Mute")}
@@ -8111,30 +8165,28 @@ function TimecodePopover({ anchor, card, cues, words, live, onSeek, onApply, onC
 /* ═══ modals ════════════════════════════════════════════════════════════ */
 
 function AddMenu({ onClose, onPick, col }) {
-  const video = [
-    ["cues", "Cues", "Search the transcript and pick cue ranges"],
-    ["clips", "Clips", "Bring in selections marked in Timeline"],
-    ["caption", "Caption", "Lower third, title card or credit"],
-    ["blank", "Blank card", "Free text — opens the range finder"],
-  ];
-  const audio = audioRoles.map(({kind,title,label})=>[kind,title,'Add a '+label.toLowerCase()+' card']);
-  const items = col === "audio" ? audio : video;
   return (
     <div className="ovl" onClick={onClose}>
       <div className="modal" style={{ maxWidth: 400 }} onClick={(e) => e.stopPropagation()}>
         <div className="mhead">
           <div style={{ flex: 1 }}>
-            <strong>Add to {col === "audio" ? "Audio" : "Visuals"}</strong>
-            <p>What goes in this cell?</p>
+            <strong>Add to {col === "audio" ? "Instructions" : "Script"}</strong>
+            <p>Choose a card, then use its dropdown to set the track.</p>
           </div>
           <button className="btn sm gh" onClick={onClose}><X size={13} /></button>
         </div>
         <div className="mlist">
-          {items.map(([k, label, desc]) => (
-            <button key={k} className="addrow" onClick={() => onPick(k)}>
-              <b>{label}</b><span>{desc}</span>
+          {storyFamilies.map(({id,options})=>(
+            <button key={id} className="addrow family-choice" data-family={id} onClick={()=>onPick(id)}>
+              <b>{options[0].text}</b>
+              <span>{options.slice(1).map(o=>o.name).join(' · ')}</span>
             </button>
           ))}
+          <div className="story-source-buttons">
+            <span>Link Main Shots</span>
+            <button className="btn sm" onClick={()=>onPick('cues')}>Cues</button>
+            <button className="btn sm" onClick={()=>onPick('clips')}>Clips</button>
+          </div>
         </div>
       </div>
     </div>

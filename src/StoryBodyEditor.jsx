@@ -11,7 +11,7 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
     if (lines) {
       el.replaceChildren(...lines.map(line => {
         const span = document.createElement('span'); span.dataset.storyCue = line.id;
-        span.style.display = 'block'; span.title = 'Click to preview this cue'; span.textContent = line.text;
+        span.style.display = 'block'; span.title = line.timecode+' · Click to seek'; span.textContent = line.text;
         return span;
       }));
     } else el.textContent = text || '';
@@ -20,6 +20,11 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
   useLayoutEffect(() => {
     const el = element.current;
     const before = event => {
+      if (lines && !event.isComposing && ['insertParagraph','insertLineBreak'].includes(event.inputType)) {
+        event.preventDefault();
+        el.blur();
+        return;
+      }
       if (/^history/.test(event.inputType)) { removed.current.clear(); return; }
       if (!/^delete/.test(event.inputType)) return;
       const target = event.getTargetRanges?.()[0];
@@ -36,16 +41,22 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
     };
     el.addEventListener('beforeinput', before);
     return () => el.removeEventListener('beforeinput', before);
-  }, []);
+  }, [!!lines]);
   return <div ref={element} className="dbody" data-collab-field="body" contentEditable suppressContentEditableWarning
     data-ph={placeholder || "Script"}
     onClick={event => {
-      event.stopPropagation(); onSelect();
+      event.stopPropagation();
       const span = event.target.closest('[data-story-cue]');
-      if (span) onPreview(span.dataset.storyCue);
+      if (span) onPreview(span.dataset.storyCue); else onSelect();
     }}
     onFocus={event => { focused.current = true; dirty.current = false; removed.current.clear(); baseline.current = lines || []; event.currentTarget.dataset.beforeEdit = event.currentTarget.innerText; }}
-    onInput={() => { dirty.current = true; }}
+    onInput={event => {
+      dirty.current = true;
+      // Commit whole-line cuts immediately, so the card's range and any
+      // resulting new cards are current before the next seek or timeline push.
+      if (lines && !event.nativeEvent.isComposing && removed.current.size &&
+          event.nativeEvent.inputType?.startsWith('delete')) event.currentTarget.blur();
+    }}
     onBlur={event => {
       focused.current = false;
       const el = event.currentTarget, value = el.innerText;
@@ -58,5 +69,12 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
       // Restore presentation even when a formatting-only edit is a no-op.
       render();
     }}
-    onKeyDown={event => { if (event.key === 'Escape') { dirty.current = false; render(); event.currentTarget.blur(); } }} />;
+    onKeyDown={event => {
+      if (event.nativeEvent.isComposing || event.keyCode===229) return;
+      if (lines && event.key==='Enter') {
+        event.preventDefault(); event.stopPropagation();
+        event.currentTarget.blur();
+      }
+      if (event.key === 'Escape') { dirty.current = false; render(); event.currentTarget.blur(); }
+    }} />;
 }

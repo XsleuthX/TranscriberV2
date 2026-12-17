@@ -3,10 +3,12 @@ import { Check, FileText, GripVertical, Maximize2, Minimize2, Play, Plus, Search
 import MediaLibrary from './MediaLibrary.jsx';
 import { FRAME, mergeSubtitle, storyDestination } from './timeline.js';
 
+import { isPicture, isSound, storyRole } from './story-cards.js';
+
 const labels = { NOTES:'Producer notes', V1:'Main video', V2:'B-roll', A1:'Original', A2:'Effects', A3:'Voice-over', A4:'Music', SUB:'Subtitles', OVL:'Overlay' };
 const colors = { NOTES:'#725487', V1:'#136968', V2:'#305b9f', A1:'#337652', A2:'#45693e', A3:'#a14920', A4:'#9e4264', SUB:'#ffd57d', OVL:'#7950a6' };
-export const trackLabel = t => labels[t.id] || t.name;
-export const trackColor = t => colors[t.id] || (t.kind === 'note' ? colors.NOTES : t.kind === 'subtitle' ? colors.SUB : t.kind === 'video' ? colors.V2 : colors.A1);
+export const trackLabel = t => t.storyLabel || labels[t.id] || t.name;
+export const trackColor = t => colors[t.id] || (t.kind === 'note' ? colors.NOTES : t.kind === 'subtitle' ? colors.SUB : t.kind === 'overlay' ? colors.OVL : t.kind === 'video' ? colors.V2 : colors.A1);
 
 // Only decode visible frames. Limit concurrent decoders even for very long projects.
 const queue = new Set();
@@ -124,9 +126,9 @@ export function CardShelf({doc, cards, add, begin, finish, openPool, pause, libr
   const used = new Set(doc.clips.map(c => c.storyCardId));
 
   const matching = cards.filter(({card,asset,description,planned}) => {
-    const text = [card.title,card.label,description,card.body,card.notes,asset?.name].join(' ').toLowerCase();
+    const text = [card.title,card.label,storyRole(card).text,description,card.body,card.notes,asset?.name].join(' ').toLowerCase();
     return text.includes(query.toLowerCase()) && (
-      filter === 'All' || (filter === 'Video' && card.col === 'video') || (filter === 'Unused' && !used.has(card.id)) || (filter === 'Planned' && planned) ||
+      filter === 'All' || (filter === 'Video' && isPicture(card)) || (filter === 'Unused' && !used.has(card.id)) || (filter === 'Planned' && planned) ||
       (filter === 'Interview' && card.label==='Interview') ||
       (filter === 'B-roll' && storyDestination(card) === 'V2') ||
       (filter === 'With notes' && !!card.notes?.trim()) ||
@@ -171,7 +173,7 @@ export function CardShelf({doc, cards, add, begin, finish, openPool, pause, libr
             onDragEnd={finish}>
             <input type="checkbox" aria-label={'Select '+c.title} checked={checked}
               onChange={()=>setPicked(checked ? picked.filter(id=>id!==c.id) : [...picked,c.id])}/>
-            {c.kind==='caption' || (c.col==='audio' && !asset?.url) ? <span className="note-thumb"><FileText size={18}/></span> :
+            {c.kind==='caption' || (isSound(c) && !asset?.url) ? <span className="note-thumb"><FileText size={18}/></span> :
             <button className="cut-thumb" title={asset?.url ? 'Preview '+c.title : 'Preview unavailable'} disabled={!asset?.url}
               onClick={()=>{pause();setPreview(item);}}>
               <Filmstrip url={asset?.url} start={start} end={end}/><Play size={14} fill="white"/>
@@ -180,7 +182,7 @@ export function CardShelf({doc, cards, add, begin, finish, openPool, pause, libr
             <div title={[c.title,description,asset?.name].filter(Boolean).join('\n')}>
               <b>{row} · {c.title || c.label || c.kind}</b>
               <span>{description || asset?.name || c.label}</span>
-              <small>{used.has(c.id) && <Check size={12}/>} {planned ? (c.col === 'audio' ? c.label+' · Planned' : 'Needs footage') : <>{c.label || c.kind}{asset && !asset.url && ' · Offline'}</>}</small>
+              <small>{used.has(c.id) && <Check size={12}/>} {storyRole(c).text}{planned ? (isSound(c) ? ' · Planned' : ' · Needs footage') : asset && !asset.url && ' · Offline'}</small>
             </div>
             <button className="cut-add" title={'Add '+c.title+' to timeline'}  onClick={()=>add([c.id])}><Plus size={16}/></button>
           </article>;

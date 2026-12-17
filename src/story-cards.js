@@ -1,27 +1,76 @@
-// Manual entry, transcript selections and reference analysis share this vocabulary.
-export const shotLabels = ['Main Shot', 'B-Roll', 'Cutaway', 'Interview', 'Archive', 'Studio'];
-export const captionLabels = ['Lower Third', 'Title Card', 'Subtitle', 'Credit'];
-export const audioRoles = [
-  {kind:'vo', label:'Voice-over', title:'VO 旁白', track:'A3'},
-  {kind:'music', label:'Music', title:'Music 音乐', track:'A4'},
-  {kind:'sfx', label:'SFX', title:'SFX 音效', track:'A2'},
+// Card kind describes its contents and links. Column controls placement only.
+// Keep persisted labels stable across projects and the reference analysis schema.
+function family(id, kind, options) {
+  return {id, options:options.map(([label, text, track, content=kind]) =>
+    ({family:id, label, text, name:text.slice(0,text.lastIndexOf(' ')), track, kind:content}))};
+}
+export const storyFamilies = [
+  family('shot','generic',[
+    ['Main Shot','Main Shots 主要画面','V1'],
+    ['B-Roll','Brolls 插播画面','V2'],
+    ['Studio','Studio 棚内拍摄','STUDIO'],
+    ['Interview','Interview 采访画面','INTERVIEW'],
+    ['Archive','Archive 档案画面','ARCHIVE'],
+  ]),
+  family('super','caption',[
+    ['Name Super','Name Super 名称字卡','SUPER'],
+    ['Lower Third','Lower Thirds 小标字卡','LOWER'],
+    ['Title Card','Title Caption 主标题','TITLE'],
+    ['Credit','Source Credit 引用','CREDIT'],
+    ['End Credits','End Credits 鸣谢字卡','ENDCREDITS'],
+  ]),
+  family('voice','vo',[
+    ['Voice-over','VO 旁白','A3'],
+    ['Dialogue','Dialogue 对话声','DIALOGUE'],
+    ['PTC','PTC 主持台词','PTC'],
+    ['Natural Sound','Natural Sound 自然声','NATURAL','sfx'],
+    ['Mute Video','Mute Video 禁音','MUTE','sfx'],
+    ['Music','Music In 音乐开始','A4','music'],
+    ['Music Out','Music Out 音乐结束','MUSICOUT','music'],
+    ['SFX','Sound Effect 特效声','A2','sfx'],
+  ]),
+  family('gfx','caption',[
+    ['GFX','GFX 美术','OVL'],
+    ['Insert Image','Insert Image 图片','IMAGE'],
+    ['Insert Animation','Insert Animation 动画','ANIMATION'],
+    ['Visual Effects','Visual Effects 特效','VFX'],
+  ]),
 ];
-export const cardNames = {cue:'Cues', clip:'Clip', generic:'Blank card', caption:'Caption', vo:'VO', music:'Music', sfx:'SFX'};
+const roles = new Map(storyFamilies.flatMap(f=>f.options.map(r=>[r.label,r])));
+const subtitle = {family:'subtitle',label:'Subtitle',text:'Subtitle 字幕',name:'Subtitles',track:'SUB',kind:'caption'};
+const defaults = {audio:'Voice-over',nat:'Natural Sound',ambience:'Natural Sound',caption:'Name Super',vo:'Voice-over',music:'Music',sfx:'SFX'};
 export const isSourceCard = card => card.kind === 'cue' || card.kind === 'clip';
+export function storyRole(card) {
+  const label=card.label;
+  if (card.kind==='caption' && label==='Subtitle') return subtitle;
+  if (label==='Original audio') return roles.get('Dialogue');
+  const role=roles.get(label==='Cutaway' ? 'B-Roll' : label);
+  if (role && (role.kind===card.kind || !card.kind ||
+      (role.family==='voice' && ['audio','nat','ambience','vo','music','sfx'].includes(card.kind)) ||
+      (role.kind==='generic' && isSourceCard(card)))) return role;
+  return roles.get(defaults[card.kind] || 'Main Shot');
+}
+export const storyLabels = card => {
+  const role=storyRole(card);
+  return storyFamilies.find(f=>f.id===role.family)?.options.map(r=>r.label) || [role.label];
+};
+export const shotLabels = storyLabels({kind:'generic'});
+export const captionLabels = [...storyLabels({kind:'caption'}),...storyLabels({label:'GFX'})];
+export const storyLabelText = label => label===subtitle.label ? subtitle.text : roles.get(label)?.text || label;
+export const storyDestination = card => storyRole(card).track;
+export const isPicture = card => storyRole(card).family==='shot';
+export const isSound = card => storyRole(card).family==='voice';
 export const canLinkDialogue = card => isSourceCard(card) || card.kind === 'generic' || card.kind === 'vo';
-export const storyLabels = card => card.kind === 'caption' ? captionLabels :
-  card.col !== 'audio' ? shotLabels : isSourceCard(card) ? ['Original audio'] : audioRoles.map(role=>role.label);
 
 export function createStoryCard(input, activeAsset = null) {
-  const kind = input.kind || 'generic';
-  const role = audioRoles.find(r => r.kind === kind);
-  const col = role || (isSourceCard(input) && input.col === 'audio') ? 'audio' : 'video';
-  const allowed = storyLabels({kind,col});
-  const label = role?.label || (allowed.includes(input.label) ? input.label : allowed[0]);
+  const role = storyRole(input);
+  const kind = isSourceCard(input) ? input.kind : role.kind;
+  const col = input.col || (role.family==='voice' ? 'audio' : 'video');
+  const label = role.label;
   const refs = ids => [...new Set((ids || []).map(id=>String(id).replace(/_B$/,'')))];
   const cueRefs = canLinkDialogue({kind}) ? refs(input.cueRefs) : [];
   const card = {
-    id:'card_'+crypto.randomUUID(), title:role?.title || 'Untitled', notes:'', speaker:null,
+    id:'card_'+crypto.randomUUID(), title:role.family==='shot' ? 'Untitled' : role.text, notes:'', speaker:null,
     assetKey:isSourceCard({kind}) ? activeAsset : null, sin:null, sout:null, body:'',
     ...input, kind, col, label, cueRefs, sourceCueRefs:refs(input.sourceCueRefs || cueRefs),
     bodyManual:!cueRefs.length,
@@ -30,28 +79,18 @@ export function createStoryCard(input, activeAsset = null) {
   return card;
 }
 
-export function storyDestination(card) {
-  if (card.kind==='caption') return card.label==='Subtitle' ? 'SUB' : 'OVL';
-  if (card.col==='audio') {
-    if (isSourceCard(card)) return 'DIALOGUE';
-    return audioRoles.find(r=>r.kind===card.kind)?.track || 'A3';
-  }
-  return ['B-Roll','Cutaway','Archive'].includes(card.label) ? 'V2' : 'V1';
-}
-
 export function labelPatch(card, label) {
-  if (!storyLabels(card).includes(label)) return {};
-  if (card.col!=='audio' || isSourceCard(card)) return {label};
-  const role = audioRoles.find(r=>r.label===label);
-  const title = audioRoles.some(r=>r.title===card.title) ? role.title : card.title;
-  return {label,title,kind:role.kind,captions:false,cueRefs:[],sourceCueRefs:[]};
+  const role=roles.get(label);
+  const current=storyRole(card);
+  if (!role || role.family!==current.family) return {};
+  const patch={label};
+  if (card.title===current.text || card.title===current.label) patch.title=role.text;
+  if (role.family==='voice') patch.kind=role.kind;
+  return patch;
 }
 
 export function changeColumn(card, col) {
-  if (col===card.col) return card;
-  if (!isSourceCard(card)) return null;
-  if (col==='audio') return {...card,col,shotLabel:card.label,label:'Original audio'};
-  return {...card,col,label:card.shotLabel || 'Main Shot'};
+  return col===card.col ? card : {...card,col};
 }
 
 export function producerNotes({visual='',sound='',edit=''}) {
@@ -83,7 +122,7 @@ export function continuedDialogue(rows) {
   for (const row of rows) {
     if (row.isSection) previous=null;
     for (const c of row.cards) {
-      if (c.col==='audio' || c.kind==='caption') continue;
+      if (!isPicture(c)) continue;
       if (c.assetKey && previous?.assetKey===c.assetKey && c.rangeMode==='manual' &&
           previous.rangeMode==='manual' && Math.abs(previous.sout-c.sin)<1e-5) {
         const shared=(c.cueRefs || []).filter(id=>previous.cueRefs?.includes(id));

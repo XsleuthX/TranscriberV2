@@ -10,8 +10,8 @@ export const details = {
 };
 export const options = ['Shot descriptions', 'Camera movement', 'Dialogue', 'Voiceover', 'Music and SFX', 'On-screen text', 'Editorial purpose', 'Pacing', 'Missing shots', 'Story structure'];
 export { shotLabels } from './story-cards.js';
-import { shotLabels, producerNotes, createStoryCard } from './story-cards.js';
-export const graphicLabels = ['','Lower Third','Title Card','Credit'];
+import { shotLabels, captionLabels, producerNotes, createStoryCard } from './story-cards.js';
+export const graphicLabels = ['',...captionLabels];
 
 export function mediaEstimate(seconds, detail) {
   // Example single pass at 768 x 432 before compression. Astra chooses actual reads.
@@ -96,7 +96,7 @@ export function buildReferenceRows(plan, config, candidates, reference, makeCard
       cards.push(makeCard({...timing,kind:'vo',assetKey:null,body:b.narration.trim()}));
     }
     if (config.include.includes('On-screen text') && b.graphicType && b.graphic.trim()) {
-      cards.push(makeCard({...timing,kind:'caption',label:b.graphicType,title:b.graphicType,body:b.graphic.trim(),assetKey:null}));
+      cards.push(makeCard({...timing,kind:'caption',col:'audio',label:b.graphicType,body:b.graphic.trim(),assetKey:null}));
     }
     rows.push({id:id(), label:title, cards});
     cursor += end-start;

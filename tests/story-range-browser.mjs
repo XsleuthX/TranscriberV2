@@ -46,7 +46,7 @@ try {
  // Export uses the exact range, including clipped subtitle boundaries.
  await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
  await expect.poll(async()=>(await read()).mtl.clips.find(c=>c.kind==='video')?.sin).toBe(1.12);
- let doc=await read(),video=doc.mtl.clips.find(c=>c.kind==='video'),subs=doc.mtl.clips.filter(c=>c.kind==='subtitle');expect(video.sout).toBe(9.28);expect(video.pout-video.pin).toBeCloseTo(8.16,6);expect(subs[0].sin).toBe(1.12);expect(subs.at(-1).sout).toBe(9.28);
+ let doc=await read(),video=doc.mtl.clips.find(c=>c.kind==='video'),subs=doc.mtl.clips.filter(c=>c.kind==='subtitle');expect(video.trackId).toBe('STUDIO');expect(video.sout).toBe(9.28);expect(video.pout-video.pin).toBeCloseTo(8.16,6);expect(subs[0].sin).toBe(1.12);expect(subs.at(-1).sout).toBe(9.28);
  const audio=doc.mtl.clips.find(c=>c.trackId==='A3');expect([audio.sin,audio.sout]).toEqual([2.12,3.28]);expect(audio.pout-audio.pin).toBeCloseTo(1.16,6);
  await page.keyboard.press('F4');await open();await save('00:00:01:03','00:00:01:05');page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
  await expect.poll(async()=>{const c=(await read()).mtl.clips.find(c=>c.kind==='video');return c.pout-c.pin;}).toBeCloseTo(.08,6);

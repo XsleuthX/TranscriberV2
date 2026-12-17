@@ -121,12 +121,12 @@ test('magnetic edge trims ripple the main sequence without cutting independent l
 import { storyDestination, expandedSelection } from '../src/timeline.js';
 
 test('Story labels route production notes, picture and typed audio without reading the script', () => {
-  for (const label of ['B-Roll','Cutaway','Archive']) assert.equal(storyDestination({label,col:'video'}),'V2');
-  assert.equal(storyDestination({label:'Interview',body:'B-roll',col:'video'}),'V1');
-  for (const [kind,track] of [['cue','DIALOGUE'],['music','A4'],['vo','A3'],['sfx','A2']])
+  for (const label of ['B-Roll','Cutaway']) assert.equal(storyDestination({label,col:'video'}),'V2');
+  assert.equal(storyDestination({label:'Interview',body:'B-roll',col:'video'}),'INTERVIEW');
+  for (const [kind,track] of [['cue','V1'],['music','A4'],['vo','A3'],['sfx','A2']])
     assert.equal(storyDestination({col:'audio',kind}),track);
   assert.equal(storyDestination({kind:'caption',label:'Subtitle'}),'SUB');
-  assert.equal(storyDestination({kind:'caption',label:'Title Card'}),'OVL');
+  assert.equal(storyDestination({kind:'caption',label:'Title Card'}),'TITLE');
 });
 
 test('Story B-roll is a sequence shot, while producer notes can be edited independently and never play', () => {

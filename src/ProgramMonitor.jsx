@@ -81,9 +81,10 @@ export default function ProgramMonitor({ openPool, doc, media, time, playing, ra
     })}
     {active.audio.map(c => media[c.assetKey]?.url && <Layer key={c.id} audio clip={c} url={media[c.assetKey].url}
       {...{ time, playing, rate, volume, muted, register, onMetadata }} onError={fail} />)}
-    {active.text.filter(c => c.kind === 'overlay').map(c => <div key={c.id}
-      style={{ position: 'absolute', inset: '35% 8% auto', textAlign: 'center', color: 'white', fontSize: 24,
-        whiteSpace: 'pre-wrap', textShadow: '0 2px 4px black' }}>{c.text || c.title}</div>)}
+    <div style={{position:'absolute',inset:'35% 8% auto',textAlign:'center',color:'white',fontSize:24,
+      whiteSpace:'pre-wrap',overflowWrap:'anywhere',textShadow:'0 2px 4px black',pointerEvents:'none'}}>
+      {active.text.filter(c=>c.kind==='overlay').map(c=><div key={c.id}>{c.text || c.title}</div>)}
+    </div>
     {!doc.clips.length && <div className="cut-monitor-empty">Add a Story card or media to start your preview</div>}
     {offline && <div className="cut-monitor-empty">
       <p>Source offline</p>
