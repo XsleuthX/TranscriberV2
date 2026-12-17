@@ -701,7 +701,9 @@ const CSS = `
 .hintbar{flex:0 0 auto;background:var(--field);border-top:1px solid var(--rule);padding:5px 10px}
 .selbar{position:sticky;bottom:14px;display:flex;align-items:center;gap:10px;padding:8px 13px;background:var(--ink);color:#fff;border-radius:20px;box-shadow:0 4px 18px rgba(0,0,0,.24);z-index:5}
 .selbar b{font-family:var(--mono);font-size:11px;font-weight:500}
-.selbar.floating{position:absolute;left:50%;transform:translateX(-50%);bottom:22px;z-index:12;max-width:640px}
+.selbar.floating{position:absolute;left:50%;transform:translateX(-50%);bottom:22px;z-index:12;width:max-content;max-width:calc(100% - 16px);box-sizing:border-box;flex-wrap:wrap;justify-content:center;gap:6px}
+.tx .selbar .btn.gh{color:inherit}
+.tx .selbar .btn.gh:hover{background:#ffffff26}
 
 /* ── cue rows ────────────────────────────────────────────────── */
 .cues{max-width:820px;margin:0 auto;padding:0 20px}
@@ -3715,6 +3717,41 @@ export default function Transcriber() {
     else setToast(`Exported ${n} ${fmt.toUpperCase()} file${n === 1 ? "" : "s"}.`);
   };
 
+  /**
+   * A selection holds WORD INDICES, and the word stream is replaced wholesale
+   * by transcription, alignment, SRT import and asset switching. A selection
+   * made before any of those points at indices that no longer exist, so it has
+   * to be validated against the current stream rather than trusted.
+   */
+  const selRange = useMemo(() => {
+    if (!sel || !words.length) return null;
+    const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b);
+    if (a < 0 || b >= words.length || !words[a] || !words[b]) return null;
+    return { a, b };
+  }, [sel, words]);
+
+  const transcriptDrag = useRef(false);
+  useEffect(() => {
+    const stop = () => { transcriptDrag.current = false; };
+    window.addEventListener('mouseup', stop);
+    window.addEventListener('blur', stop);
+    return () => {
+      window.removeEventListener('mouseup', stop);
+      window.removeEventListener('blur', stop);
+    };
+  }, []);
+
+  const timedSelection = useCallback(() => {
+    if (!selRange) return '';
+    const {a,b} = selRange;
+    return `In ${Tapp(words[a].s)}    Out ${Tapp(words[b].e)}\n${transcriptText(words,selRange)}`;
+  }, [words, selRange, Tapp]);
+  const copySelection = useCallback(() => {
+    if (!selRange) return;
+    copyText(timedSelection()).then(() => setToast('Selection copied with timecodes.'))
+      .catch(error => setToast(error.message));
+  }, [selRange, timedSelection]);
+
   /* ── keyboard ─────────────────────────────────────────────────────────── */
   useEffect(() => {
     const h = (e) => {
@@ -3731,7 +3768,7 @@ export default function Transcriber() {
       if(e.key==='Escape'&&findOpen){setFindOpen(false);e.target.blur?.();return;}
       if (typing) return;
       if(ws==='transcript'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='a'){e.preventDefault();if(words.length)setSel({a:0,b:words.length-1});setToast('Entire transcript selected. Press Ctrl/Cmd+C to copy.');return;}
-      if(ws==='transcript'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'&&sel){e.preventDefault();copyText(transcriptText(words,sel)).then(()=>setToast('Transcript selection copied.')).catch(err=>setToast(err.message));return;}
+      if(ws==='transcript'&&(e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='c'&&selRange){e.preventDefault();copySelection();return;}
       if (ws === "subtitle" && (e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "a"
           && !/^(INPUT|TEXTAREA)$/.test(e.target.tagName) && !e.target.isContentEditable) {
         e.preventDefault();
@@ -3795,20 +3832,7 @@ export default function Transcriber() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [ws, selCue, cues, words, modal, keyModal, menu, ctx, mtlCtx, toggle, time, snapCue, media, rows, mtl, rowSel, selectedCuesText, sel, findOpen]);
-
-  /**
-   * A selection holds WORD INDICES, and the word stream is replaced wholesale
-   * by transcription, alignment, SRT import and asset switching. A selection
-   * made before any of those points at indices that no longer exist, so it has
-   * to be validated against the current stream rather than trusted.
-   */
-  const selRange = useMemo(() => {
-    if (!sel || !words.length) return null;
-    const a = Math.min(sel.a, sel.b), b = Math.max(sel.a, sel.b);
-    if (a < 0 || b >= words.length || !words[a] || !words[b]) return null;
-    return { a, b };
-  }, [sel, words]);
+  }, [ws, selCue, cues, words, modal, keyModal, menu, ctx, mtlCtx, toggle, time, snapCue, media, rows, mtl, rowSel, selectedCuesText, selRange, copySelection, findOpen]);
 
   /**
    * Copying carries timecodes.
@@ -3853,8 +3877,8 @@ export default function Transcriber() {
   const onCopyWords = useCallback((e) => {
     if(e.target.isContentEditable||/INPUT|TEXTAREA/.test(e.target.tagName)||!selRange)return;
     e.preventDefault();
-    e.clipboardData.setData('text/plain',transcriptText(words,selRange));
-  }, [selRange, words, tcOffsetVal]);
+    e.clipboardData.setData('text/plain', timedSelection());
+  }, [selRange, timedSelection]);
 
   /**
    * The line drawn over picture. In Dual it follows whichever column you last
@@ -4212,7 +4236,7 @@ export default function Transcriber() {
                         </div>
                         <TranscriptLine
                           anchorStart={words.indexOf(t.words[0])} anchorEnd={words.indexOf(t.words.at(-1))}
-                          turn={t} time={time} sel={selRange}
+                          turn={t} time={time} sel={selRange} dragging={transcriptDrag}
                           onSeek={(x) => { hold(); seek(x); }} onSelect={setSel}
                           onFocus={() => setEditTurn(ti)} onBlurLine={() => setEditTurn(null)}
                           onCommit={(text) => commitLine(ti, text)}
@@ -4230,6 +4254,7 @@ export default function Transcriber() {
                     {cueRefsForRange(words[selRange.a].s, words[selRange.b].e, cues, words).length} cues
                   </span>
                   <div className="spacer" />
+                  <button className="btn sm" onClick={copySelection}>Copy with timecodes</button>
                   <button className="btn sm gh" onClick={() => setSel(null)}>Clear</button>
                   <button className="btn sm pri" onClick={() => cardFromSelection(rows[0].id)}>Make story card</button>
                 </div>
@@ -6673,18 +6698,11 @@ function Viewer({
 
 /* ═══ transcript line ═══════════════════════════════════════════════════ */
 
-function TranscriptLine({ turn, time, sel, onSeek, onSelect, onCommit, onFocus, onBlurLine, anchorStart, anchorEnd }) {
+function TranscriptLine({ turn, time, sel, dragging, onSeek, onSelect, onCommit, onFocus, onBlurLine, anchorStart, anchorEnd }) {
   const T = useTcd();
   const [editing, setEditing] = useState(false);
-  const [dragging, setDragging] = useState(false);
   const ref = useRef(null);
   const text = joinWords(turn.words);
-
-  useEffect(() => {
-    const up = () => setDragging(false);
-    window.addEventListener("mouseup", up);
-    return () => window.removeEventListener("mouseup", up);
-  }, []);
 
   useEffect(() => { if(editing&&ref.current){ref.current.textContent=text;ref.current.focus();} }, [editing]);
   if (editing)
@@ -6708,8 +6726,8 @@ function TranscriptLine({ turn, time, sel, onSeek, onSelect, onCommit, onFocus, 
         return (
           <span key={index} data-word-index={index}
             className={`w${now ? " now" : ""}${w.edited ? " ed" : ""}${inSel ? " sel" : ""}`}
-            onMouseDown={(e) => { if (e.detail > 1) return; setDragging(true); onSelect({ a: index, b: index }); onSeek(w.s); }}
-            onMouseEnter={() => { if (dragging) onSelect((p) => (p ? { ...p, b: index } : { a: index, b: index })); }}
+            onMouseDown={(e) => { if (e.button !== 0 || e.detail > 1) return; dragging.current = true; onSelect({ a: index, b: index }); onSeek(w.s); }}
+            onMouseEnter={(e) => { if (dragging.current && (e.buttons & 1)) onSelect((p) => (p ? { ...p, b: index } : { a: index, b: index })); }}
             title={T(w.s)}>
             {w.t}{offset<turn.words.length-1?" ":""}
           </span>

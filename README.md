@@ -476,7 +476,7 @@ https://app.iconik.io/docs/apidocs.html?url=/docs/files/spec/ .
 
 Transcript and Subtitle modes have compact **Find** and **Vet** toolbar buttons. Find (Ctrl/Cmd+F) expands a search strip; **Replace…** reveals replacement controls. Vet opens the right panel for local suggestions and team rules. **Vet settings → Team rules** also saves contextual AI guidelines. **Configure AI vet…** uses the existing DeepSeek, OpenAI or Claude settings; review and approve suggestions individually. AI reviews include nearby and paired subtitle context, support cancellation, and reject stale suggestions after text or policy changes. Freeform AI chat remains available.
 
-**Copy transcript** copies the complete active transcript from project data, including offscreen paragraphs. Ctrl/Cmd+A then Ctrl/Cmd+C does the same when outside text editors. There is no application character cap. **Download transcript TXT** saves the complete text when clipboard access is unavailable. Native selection within editable fields remains unchanged.
+**Copy transcript** copies the complete active transcript from project data, including offscreen paragraphs. Select words and use Ctrl/Cmd+C or **Copy with timecodes** to paste the In and Out timecodes above the excerpt. This respects **Use source TC**. Ctrl/Cmd+A selects the full transcript for a timed copy. There is no application character cap. **Download transcript TXT** saves the complete text when clipboard access is unavailable. Native selection within editable fields remains unchanged.
 
 
 ## Audit checklist and batch workflows in v2.37
