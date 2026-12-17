@@ -11,10 +11,10 @@ export function providerMiddleware(env = {}, deps = {}) {
   };
   return async (req, res, next) => {
     const route = new URL(req.url, 'http://localhost').pathname;
-    if (!['/api/keys', '/api/ai', '/api/transcribe', '/api/deepseek-models'].includes(route)) return next();
+    if (!['/api/keys', '/api/youtube-search', '/api/ai', '/api/transcribe', '/api/deepseek-models'].includes(route)) return next();
     if (!sameOrigin(req, env)) return json(res, 403, { error: { message: 'Open the app from its configured address.' } });
     if (route === '/api/keys') return json(res, 200, { openai: !!env.OPENAI_API_KEY, groq: !!env.GROQ_API_KEY,
-      anthropic: !!env.ANTHROPIC_API_KEY, deepseek: !!env.DEEPSEEK_API_KEY, local: true, workspaceProtected: !!env.APP_PASSWORD });
+      youtube: !!env.YOUTUBE_API_KEY, anthropic: !!env.ANTHROPIC_API_KEY, deepseek: !!env.DEEPSEEK_API_KEY, local: true, workspaceProtected: !!env.APP_PASSWORD });
     if (req.method !== 'POST') return json(res, 405, { error: { message: 'POST only.' } });
     const controller = new AbortController();
     const disconnected = () => controller.abort();
@@ -22,6 +22,24 @@ export function providerMiddleware(env = {}, deps = {}) {
     req.once('aborted', disconnected); res.once('close', closed);
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(300000)]);
     try {
+      if (route==='/api/youtube-search') {
+        const key=req.headers['x-user-key'] || env.YOUTUBE_API_KEY;
+        if (!key) return json(res,400,{error:{message:'Enter a YouTube Data API key to search.'}});
+        const input=JSON.parse((await readBody(req,4096)).toString());
+        const query=String(input.query || '').trim();
+        if (!query || query.length>200) return json(res,400,{error:{message:'Use 1 to 200 characters.'}});
+        const params=new URLSearchParams({part:'snippet',type:'video',videoEmbeddable:'true',
+          q:query,maxResults:'12',fields:'nextPageToken,items(id/videoId,snippet(title,channelTitle,thumbnails/medium/url))'});
+        if (input.page) params.set('pageToken',String(input.page));
+        if (input.creativeCommons) params.set('videoLicense','creativeCommon');
+        const response=await apiFetch('https://www.googleapis.com/youtube/v3/search?'+params,{
+          headers:{'X-Goog-Api-Key':key},signal:AbortSignal.any([signal,AbortSignal.timeout(20000)])});
+        if (!response.ok) return json(res,response.status,{error:{message:
+          response.status===403 ? 'Check your YouTube API quota, restrictions and API activation.' :
+          'YouTube search failed. Check the API key and try again.'}});
+        const data=await response.json();
+        return json(res,200,{items:data.items || [],next:data.nextPageToken || ''});
+      }
       if(route==='/api/deepseek-models'){
         const key=req.headers['x-user-key']||env.DEEPSEEK_API_KEY;
         if(!key)return json(res,501,{error:{message:'Add your DeepSeek API key first.'}});

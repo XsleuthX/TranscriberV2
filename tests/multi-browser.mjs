@@ -68,6 +68,7 @@ try {
   await page.locator('[data-shelf-id=card1]').dragTo(page.locator('[data-track-id=V2]'),{targetPosition:{x:150,y:25}});
   await expect(page.locator('[data-track-id=V2] .mtlclip')).toHaveCount(1);
   await expect(subs).toHaveCount(4);
+  await expect(page.locator('[data-track-id=SUB_2] .mtlclip')).toHaveText('The interview');
   await subs.first().click();
   await page.screenshot({path:'.test-temp/multi-edit.png'});
   await button('File').click();
@@ -79,7 +80,9 @@ try {
   await reload;
   await expect(subs.first()).toContainText('Revised opening');
   await expect(video).toHaveCount(3);
-  expect((await read()).mtl.clips.filter(c=>c.kind==='subtitle').every(c=>c.captionStyle.position==='Top')).toBe(true);
+  const imported=(await read()).mtl.clips.filter(c=>c.kind==='subtitle');
+  expect(imported.filter(c=>c.trackId==='SUB' && c.captionStyle?.position==='Top')).toHaveLength(4);
+  expect(imported.find(c=>c.trackId==='SUB_2')?.text).toBe('The interview');
   // Reference dialogue begins on one shot and remains audible across a cut.
   const aiAssembly={mode:'reconstruct',reference:'film'};
   d.rows=[0,1].map(i=>({id:'row'+i,cards:[{id:'shot'+i,kind:'clip',col:'video',assetKey:'film',title:'Shot '+i,
@@ -90,6 +93,18 @@ try {
   await seed(d);
   const notes=page.locator('[data-track-id=NOTES] .mtlclip');
   const broll=page.locator('[data-track-id=V2] .mtlclip');
+  await expect(page.getByLabel('Include producer notes')).not.toBeChecked();
+  const firstCard = page.locator('[data-shelf-id=shot0]');
+  await firstCard.dragTo(page.locator('[data-track-id=V2]'),{targetPosition:{x:2,y:10}});
+  await expect(broll).toHaveCount(1);
+  await expect(notes).toHaveCount(0);
+  await expect(subs).toHaveText('An early start');
+  await button('Undo').click();
+  await button('Build from Story').click();
+  await expect(notes).toHaveCount(0);
+  await expect(subs).toHaveCount(2);
+  await button('Undo').click();
+  await page.getByLabel('Include producer notes').check();
   await page.getByLabel('Filter Story cards').selectOption('B-roll');
   await expect(page.locator('[data-shelf-id]')).toHaveCount(1);
   await page.getByTitle('Add Shot 0 to timeline').click();
@@ -132,10 +147,63 @@ try {
   d.rows[0].cards[0].cueRefs=[];
   d.rows[0].cards[0].body='Draft, not a subtitle';
   await seed(d);
+  await page.getByLabel('Include producer notes').check();
   await page.getByTitle('Add Shot 0 to timeline').click();
   await expect(notes).toHaveText('Fade up forest ambience');
   await expect(subs).toHaveCount(0);
   await expect(page.getByLabel('Program monitor').locator('audio')).toHaveCount(1);
+  // Exercise the library using a saved clip, a recording and a transparent overlay.
+  d.media.film.clips=[{id:'saved',in:2,out:4,label:'Sunrise'}];
+  const audio=spawnSync(ffmpeg,['-v','error','-f','lavfi','-i','sine=frequency=440:duration=3',
+    '-f','wav','pipe:1'],{windowsHide:true});
+  await page.route('**/music.wav',r=>r.fulfill({contentType:'audio/wav',body:audio.stdout}));
+  d.media.music={name:'Music.wav',type:'local',mediaKind:'audio',url:'/music.wav',duration:3,
+    words:[],cues:[],cuesB:[],clips:[]};
+  await seed(d);
+  await button('Media library').click();
+  await expect(page.locator('[data-asset-id]')).toHaveCount(3);
+  await page.getByLabel('Filter media').selectOption('Clips');
+  const saved=page.locator('[data-asset-id="film/saved"]');
+  await saved.locator('.library-details').click();
+  await expect(page.getByLabel('Source in seconds')).toHaveValue('2');
+  await saved.locator('.library-details').click();
+  await saved.locator('article').dragTo(main,{targetPosition:{x:3,y:15}});
+  await expect(video).toHaveCount(1);
+  await expect(subs).toHaveText('Before sunrise');
+  await page.getByLabel('Filter media').selectOption('All');
+  const music=page.locator('[data-asset-id=music] article');
+  for (const id of ['A3','A4']) {
+    const lane=page.locator('[data-track-id='+id+']');
+    await music.dragTo(lane,{targetPosition:{x:3,y:15}});
+    await expect(lane.locator('.mtlclip')).toHaveCount(1);
+  }
+  await button('Video track').click();
+  await button('Audio track').click();
+  await expect(page.locator('[data-track-id=V3]')).toBeVisible();
+  await expect(page.locator('[data-track-id=A5]')).toBeVisible();
+  await page.locator('[data-track-head=A5]').click({button:'right'});
+  await page.getByRole('button',{name:/Delete track/}).click();
+  await expect(page.locator('[data-track-id=A5]')).toHaveCount(0);
+  await button('Undo').click();
+  await expect(page.locator('[data-track-id=A5]')).toBeVisible();
+  await page.locator('[data-track-head=A4]').click({button:'right'});
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:/Delete track/}).click();
+  await expect(page.locator('[data-track-id=A4]')).toHaveCount(0);
+  await expect(page.locator('[data-track-id=A3] .mtlclip')).toHaveCount(1);
+  await button('Undo').click();
+  await expect(page.locator('[data-track-id=A4] .mtlclip')).toHaveCount(1);
+  const png=await page.evaluate(()=>document.createElement('canvas').toDataURL().split(',')[1]);
+  await page.locator('.library-import input').setInputFiles({
+    name:'Logo.png',mimeType:'image/png',buffer:Buffer.from(png,'base64')});
+  const logo=page.locator('.library-entry article').filter({hasText:'Logo.png'});
+  await logo.dragTo(page.locator('[data-track-id=V3]'),{targetPosition:{x:2,y:15}});
+  await expect(page.getByLabel('Program monitor').getByRole('img',{name:'Logo.png'})).toBeVisible();
+  await expect(page.locator('[data-track-id=A1] .mtlclip')).toHaveCount(1);
+  await page.getByLabel('Filter media').selectOption('All');
+  await expect(page.getByText('All changes saved')).toBeVisible();
+  await expect(page.getByText('Overlay added to the media library.')).toHaveCount(0);
+  await page.screenshot({path:'.test-temp/library-edit.png'});
   expect(errors).toEqual([]);
   console.log('Story add, drag, subtitle preview, style, reorder, undo, ripple trim, B-roll and JSON passed.');
 } catch(e){await page.screenshot({path:'.test-temp/multi-fail.png'});throw e;}

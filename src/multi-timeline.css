@@ -102,3 +102,36 @@
 .cut-workspace .mtlclip>div:not(.tlh){padding-inline:13px!important}
 .cut-workspace .mtlclip .tlh:after{height:42%}
 .cut-workspace .tlhead{position:relative;z-index:12}
+
+.tx .import-notes{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;font-size:12px;cursor:pointer;color:#41536c}
+.tx .import-notes input,.library-options input{accent-color:#1467d2}
+.cut-shelf .import-notes{margin:1px 11px 8px}
+.cut-shelf .library-list{border-top:1px solid #e5eaf0}
+.library-entry article{grid-template-columns:66px minmax(0,1fr) auto;padding:9px 11px;gap:10px}
+.library-entry:has([aria-expanded=true]){background:#f4f8ff}
+.library-entry .library-details{min-width:0;text-align:left;cursor:pointer;line-height:1.6}
+.library-details b,.library-details span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
+.library-details svg{vertical-align:middle}
+.library-entry .cut-thumb.audio{background:#e4f4ed;color:#236954;display:flex;align-items:center;justify-content:space-evenly}
+.library-entry .cut-thumb.audio svg{filter:none}
+.library-entry .cut-thumb img,.cut-preview img{width:100%;height:100%;object-fit:contain}
+.library-entry .library-link,.library-import label{font-weight:600;color:#125bb7;cursor:pointer}
+.library-options{display:flex;flex-wrap:wrap;gap:8px 14px;align-items:center;padding:1px 12px 12px}
+.library-options label,.library-import label{display:flex;align-items:center;gap:6px}
+.library-options select{flex:1}
+.library-options label:has(select),.library-range{flex-basis:100%}
+.library-options small{overflow-wrap:anywhere}
+.library-range{display:flex;gap:12px;white-space:nowrap}
+.library-range label{flex:1;min-width:0}
+.library-range input{width:100%}
+.library-import{display:flex;align-items:center;justify-content:space-between;font-size:11px;color:#586a80;padding:8px 11px;border-top:1px solid #e5eaf0}
+.cut-top .cut-shelf footer label.btn{display:inline-flex;align-items:center;justify-content:center;gap:5px;flex:auto;cursor:pointer}
+.cut-workspace [data-track-head]{cursor:context-menu}
+@container (max-width:1020px){
+  .cut-workspace .tlhead button.btn{padding:5px 6px}
+  .cut-workspace .tlhead{gap:3px}
+}
+@container (max-width:660px){
+  .library-entry article{grid-template-columns:minmax(0,1fr) auto}
+  .library-import span{display:none}
+}

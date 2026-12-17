@@ -1,5 +1,23 @@
 # Transcriber v2.42 - visible collaboration and comments
 
+## YouTube references
+
+In **Media Pool → YouTube**, paste a video link and press **Search**. For
+keyword searches, enter a YouTube Data API v3 key in the tab or configure
+`YOUTUBE_API_KEY` on the server. Link previews work without a key.
+
+Choose **Save reference → Open in player**. To reopen the source, click its
+name in the media list or double-click its card in the Project pool. Use the
+source transport to play, pause, scrub, mute or change playback speed. The
+embedded player also has its own controls and captions. YouTube playback needs
+internet access and permission to embed the video. If embedding is disabled,
+**Open on YouTube** opens the watch page.
+
+Saved references contain a video ID and label. The player streams from YouTube.
+For transcription, analysis and Multi-Timeline editing, use **Attach video file**
+to import an authorized local copy as a separate editable asset. This preserves
+the online reference. The project JSON does not include original video files.
+
 ## Analyze Reference Video
 
 Open **AI Assistant → Analyze Reference Video**. Select a connected video from
@@ -366,11 +384,14 @@ The Story label determines the destination for all three actions.
 
 - **B-Roll**, **Cutaway** and **Archive** go to B-roll. Other shots go to
   Main video. Drag a card between shots to insert it with its original audio
-  and dialogue, or drop it onto B-roll for an independent silent cutaway.
+  and dialogue, or drop it on a higher video track for a silent cutaway.
+  Linked subtitles follow either edit. Overlapping lines get separate tracks.
 - **Voice-over**, **Music** and **SFX** use their own audio tracks. Unlinked
   audio cards reserve time silently until you add a recording.
 - **Subtitle** goes to Subtitles. Other captions go to Overlay.
-- **View → Producer notes** toggles timeline annotations. Notes follow their
+- **Include producer notes** starts off. Turn it on before dragging or adding
+  cards, using **Push to Multi-Timeline** or choosing **Build from Story**.
+  **View → Producer notes** controls visibility. Imported notes follow their
   shots. Double-click a note to edit its timeline copy, or drag its edges to
   adjust its timing. Notes never play or appear on the monitor.
 
@@ -378,9 +399,13 @@ Float the panel with the expand icon and drag its handle to reposition it.
 Use **B-roll** or **With notes** to narrow the list. Use **Relink in Media Pool**
 to restore local footage after importing a JSON project.
 
-- **Media** adds source ranges in seconds at the playhead. Choose the destination
-  track and optionally include Sub A captions. Add video and audio tracks here.
-- Drag the middle of a sequence shot to reorder it. Drag an edge to trim. **Magnetic**
+- **Media library** lists source files and saved clips. Drag items to a track
+  or use **+** at the playhead. Click the name to set In, Out and destination.
+  Drag recordings onto Music, Voice-over or Effects. **Add overlay** imports
+  PNG, JPEG or WebP images. Place them above Main video and trim to length.
+- Add video and audio tracks in the timeline toolbar. Right-click a track
+  header to delete it. Undo restores the track and its contents.
+- Drag the middle of a sequence shot to reorder it. Drag an edge to trim. **Auto ripple**
   closes sequence gaps and carries linked sound, captions and notes with it.
   Music and independent cutaways stay in place. Turn Magnetic off to place
   clips freely. Same-track overlaps and locked tracks block incompatible edits.

@@ -22,7 +22,7 @@ export function cardSubtitles(card, source, clip) {
 
 // Each row is a sequence of pictures with parallel graphics and sound.
 // Source In/Out, project placement and transcript timing are separate.
-export function assembleStory(rows, tracks, sourceFor, {selection,at=0,silentOverlay=false}={}) {
+export function assembleStory(rows, tracks, sourceFor, {selection, at=0, overlayTrack=null, includeNotes=false}={}) {
   const chosen=selection && new Set(selection);
   const stamp=crypto.randomUUID();
   const clips=[], lanes=[...tracks];
@@ -64,12 +64,12 @@ export function assembleStory(rows, tracks, sourceFor, {selection,at=0,silentOve
         if (trackId==='DIALOGUE') ensure({id:trackId,kind:'audio',name:'Dialogue',height:38});
         clip=append({...base,trackId,kind:'audio',planned:!card.assetKey});
       } else {
-        clip=append({...base,trackId:silentOverlay?'V2':trackId,kind:'video',storySequence:!silentOverlay,planned:!card.assetKey});
-        if (!silentOverlay && card.assetKey) append({...base,kind:'audio',trackId:'A1'});
+        clip=append({...base,trackId:overlayTrack || trackId,kind:'video',storySequence:!overlayTrack,planned:!card.assetKey});
+        if (!overlayTrack && card.assetKey) append({...base,kind:'audio',trackId:'A1'});
       }
-      if (!silentOverlay) cardSubtitles(card,source,clip).forEach(addText);
+      cardSubtitles(card,source,clip).forEach(addText);
     }
-    if (card.notes?.trim()) {
+    if (includeNotes && card.notes?.trim()) {
       addText({...base,trackId:ensure(producerTrack()),kind:'note',assetKey:null,
         text:card.notes,title:card.notes.slice(0,60),sin:0,sout:duration});
     }

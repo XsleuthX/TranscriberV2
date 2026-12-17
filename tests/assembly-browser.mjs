@@ -137,9 +137,9 @@ try {
   await page.getByLabel('Follow playhead').uncheck();
   await expect(page.getByLabel('Follow playhead')).not.toBeChecked();
   await page.locator('.cut-options summary').click();
-  await expect(page.getByLabel('Timeline source')).toHaveCount(0);
-  await page.locator('.cut-shelf header').getByText('Media',{exact:true}).click();
-  await expect(page.getByLabel('Timeline source')).toHaveValue('one');
+  await expect(page.locator('[data-asset-id=one]')).toHaveCount(0);
+  await page.locator('.cut-shelf header').getByText('Media library',{exact:true}).click();
+  await expect(page.locator('[data-asset-id=one]')).toBeVisible();
   await page.getByRole('button', { name: 'Lock V1', exact: true }).click(); await expect(page.getByRole('button', { name: 'Lock V1', exact: true })).toHaveAttribute('aria-pressed', 'true');
   await expect.poll(async () => (await read()).mtl.tracks.find(t => t.id === 'V1').locked).toBe(true);
   const before = await read();
@@ -153,8 +153,8 @@ try {
   const reloaded = page.waitForEvent('load');
   await page.getByLabel('Import Project JSON file').setInputFiles({ name: 'project.json', mimeType: 'application/json', buffer: Buffer.from(json) });
   await reloaded;
-  await page.locator('.cut-shelf header').getByText('Media',{exact:true}).click();
-  await expect(page.getByLabel('Timeline source')).toBeVisible();
+  await page.locator('.cut-shelf header').getByText('Media library',{exact:true}).click();
+  await expect(page.locator('[data-asset-id=one]')).toBeVisible();
   await expect.poll(async () => (await read())?.ui?.projectName).toBe('Assembly test');
   await expect.poll(async () => (await read()).media.one.offline).toBe(true);
   doc = await read(); expect(doc.rows).toEqual(before.rows); expect(doc.mtl).toEqual(before.mtl);

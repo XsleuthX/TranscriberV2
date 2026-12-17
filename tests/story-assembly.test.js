@@ -26,7 +26,9 @@ test('a manual clip and a generated clip produce identical edits and use live di
   const speech=clips.filter(c=>c.kind==='subtitle');
   assert.deepEqual(speech.map(c=>[c.pin,c.pout]),[[1.84,2],[2,3.2]]);
   assert.deepEqual(speech.map(c=>c.text),['Spoken line','Spoken line']);
-  assert.equal(clips.filter(c=>c.kind==='note').length,2);
+  assert.equal(clips.filter(c=>c.kind==='note').length,0);
+  const annotated=assembleStory(generated,[],sourceFor,{includeNotes:true});
+  assert.equal(annotated.clips.filter(c=>c.kind==='note').length,2);
   assert.equal(clips.filter(c=>c.kind==='audio').length,2);
   const edited=assembleStory(generated,[],()=>({...sourceFor(),cueText:()=> 'Corrected'}));
   assert.ok(edited.clips.filter(c=>c.kind==='subtitle').every(c=>c.text==='Corrected'));

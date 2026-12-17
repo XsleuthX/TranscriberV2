@@ -11,7 +11,7 @@ const time = seconds => {
   return Math.floor(ticks/6000)+':'+String(Math.floor(ticks/100)%60).padStart(2,'0')+
     (ticks%100 ? '.'+String(ticks%100).padStart(2,'0') : '');
 };
-const eligible = asset => asset.url && !asset.offline && asset.mediaKind!=='audio';
+const eligible = asset => asset.url && !asset.offline && !['audio','image'].includes(asset.mediaKind);
 
 export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImport,fileFor,onClose,onApply,
     cueText,cueTime,makeCard,history,readOnly}) {

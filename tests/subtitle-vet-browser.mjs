@@ -102,7 +102,8 @@ try {
  await page.getByRole('button',{name:'Run',exact:true}).click();
  await expect(page.getByLabel('AI review flags').getByRole('button',{name:'Apply suggestion',exact:true})).toBeVisible();
  expect(request).toContain('Retain Dr. Lotus');expect(request).toContain('brand shade');expect(request).toContain('context');expect(request).toContain(brief);expect(request).toContain('checklist');
- await page.getByRole('button',{name:'Open Vet panel',exact:true}).click();
+ await expect(page.getByRole('button',{name:'Open Vet panel',exact:true})).toHaveCount(0);
+ await page.getByRole('button',{name:'Vet',exact:true}).click();
  const aiFlags=page.getByLabel('Vet AI suggestions');
  await aiFlags.getByRole('button',{name:'Apply suggestion',exact:true}).click();
  await expect.poll(async()=>(await asset()).cues[0].textOverride).toBe('My preferred colour.');
@@ -120,7 +121,7 @@ try {
  await page.screenshot({path:process.env.AUDIT_SCREENSHOT||'.test-temp/vet-checklist.png'});
  await settings.getByRole('button',{name:'Close vet dialog',exact:true}).click();await bar.getByLabel('Vet category').selectOption('format');
  const formatCards=page.getByLabel('Vet suggestions',{exact:true}).locator('.vet-card');
- await expect(formatCards).toHaveCount(3);await expect(formatCards.first().getByRole('button',{name:'Apply',exact:true})).toBeDisabled();
+ await expect(formatCards).toHaveCount(3);await expect(formatCards.first().getByRole('button',{name:'Edit cue',exact:true})).toBeVisible();
  expect((await asset()).cues).toEqual(beforeFormat);
  expect(errors).toEqual([]);
  console.log('Vet browser checks passed: compact hints, apply/dismiss, bulk preview/Undo, A/B Dual isolation, Transcript synchronisation, protected punctuation, team notes/coverage, reload, report download, source isolation, local checks without requests, and mocked contextual AI vet/policy staleness.');

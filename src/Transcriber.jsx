@@ -5,10 +5,12 @@ import useCollaboration, { sharedTarget } from './use-collaboration.js';
 import { sharedDocument } from './collaboration-core.js';
 import CollaborationWorkspace from './CollaborationWorkspace.jsx';
 import { editTranscript } from './transcript-edit.js';
-import BatchTranscribe from './BatchTranscribe.jsx';
+import YouTubePlayer from './YouTubePlayer.jsx';
+import YouTubeLibrary from './YouTubeLibrary.jsx';
+import BatchTranscribe, {saveTranscript} from './BatchTranscribe.jsx';
 import ReferenceVideo from './ReferenceVideo.jsx';
 import { audioRoles, canLinkDialogue, cardNames, changeColumn, continuedDialogue, createStoryCard, isSourceCard, labelPatch, storyLabels } from './story-cards.js';
-import { assembleStory, cardSubtitles, producerTrack } from './story-sequence.js';
+import { assembleStory, cardSubtitles } from './story-sequence.js';
 import {serialScheduler,transcribeQueue,cacheAudio} from './media-queue.js';
 import { aiRequest } from './ai-request.js';
 import { DEEPSEEK_MODELS } from './deepseek-models.js';
@@ -32,8 +34,9 @@ import { exportProjectJSON, importProjectJSON } from './project-json.js';
 import { AIReviewContext, ReviewHint } from './AIReviewHints.jsx';
 import StoryBodyEditor from './StoryBodyEditor.jsx';
 import './multi-timeline.css';
+import './editor-layout.css';
 import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
-import { mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
+import { defaultTracks, newMediaTrack, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
@@ -545,19 +548,6 @@ const CLIP_COLORS = ["#2A6E78", "#7A5CB8", "#8A6A20", "#3D5540", "#8A3350", "#3A
 /* ── Multi-Timeline document ───────────────────────────────────────────── */
 
 const TRACK_ORDER = { subtitle: 0, overlay: 1, video: 2, audio: 3, note: 4 };
-function defaultTracks() {
-  return [
-    { id: "V2", kind: "video", name: "V2", height: 46, collapsed: false, locked: false, visible: true },
-    { id: "V1", kind: "video", name: "V1", height: 46, collapsed: false, locked: false, visible: true },
-    { id: "A1", kind: "audio", name: "A1 Sync", height: 38, muted: false, solo: false, locked: false },
-    { id: "A2", kind: "audio", name: "A2 SFX", height: 32, muted: false, solo: false, locked: false },
-    { id: "A3", kind: "audio", name: "A3 VO", height: 32, muted: false, solo: false, locked: false },
-    { id: "A4", kind: "audio", name: "A4 Music", height: 32, muted: false, solo: false, locked: false },
-    { id: "SUB", kind: "subtitle", name: "Subtitle", language: "EN", height: 26, locked: false, visible: true },
-    producerTrack(),
-    { id: "OVL", kind: "overlay", name: "Overlay", height: 26, locked: false, visible: true },
-  ];
-}
 /** Captions stay above titles, picture and audio. */
 const orderTracks = (ts) => [...ts].sort((a, b) =>
   TRACK_ORDER[a.kind] - TRACK_ORDER[b.kind] ||
@@ -590,10 +580,6 @@ const groupOf = (doc, id) => {
   if (!c) return [];
   return c.groupId ? doc.clips.filter((x) => x.groupId === c.groupId) : [c];
 };
-
-/** Would this clip overlap anything already on its track? */
-const overlapsTrack = (clips, c) =>
-  clips.some((x) => x.trackId === c.trackId && x.pin < c.pout && x.pout > c.pin);
 
 /* ═══════════════════════════════════════════════════════════════════════ */
 
@@ -1096,7 +1082,7 @@ const TRANSCRIBE_URL = "/api/transcribe";
 const BARS = ["#B8B8B8", "#B8B800", "#00B8B8", "#00B800", "#B800B8", "#B80000", "#0000B8"];
 const MENUS = [
   { id: "file", label: "File" }, { id: "edit", label: "Edit" }, { id: "view", label: "View" },
-  { id: "insert", label: "Insert" }, { id: "media", label: "Media" }, { id: "tools", label: "Tools" },
+  { id: "plugin", label: "Plug-in" }, { id: "media", label: "Media" }, { id: "tools", label: "Tools" },
 ];
 
 const WORKSPACES = [
@@ -1146,6 +1132,8 @@ export default function Transcriber() {
   const cur = media[activeAsset] || { words: [], cues: [], cuesB: [], clips: [] };
   const words = cur.words, clips = cur.clips;
   const videoUrl = cur.url;
+  const youtubeId = ws !== 'multi' && cur.type==='youtube' && typeof cur.youtubeId==='string' && /^[a-zA-Z0-9_-]{11}$/.test(cur.youtubeId) ? cur.youtubeId : null;
+  const playbackSource = youtubeId || videoUrl;
 
   // SUBS track: 'A' | 'B' | 'DUAL'. Sub B is a full second cue list with its
   // own text and timing, not a translation field hanging off Sub A.
@@ -1211,6 +1199,11 @@ export default function Transcriber() {
   const [mtlMarks, setMtlMarks] = useState({ in: null, out: null });
   const [mtlZoom, setMtlZoom] = useState(64);
   const [mtlSnap, setMtlSnap] = useState(true);
+  const [includeNotes, setIncludeNotes] = useState(false);
+  const notesOption = <label className="import-notes" title="Copy producer notes to the timeline when adding Story cards">
+    <input type="checkbox" checked={includeNotes} onChange={e=>setIncludeNotes(e.target.checked)}/>
+    Include producer notes
+  </label>;
   const [mtlCtx, setMtlCtx] = useState(null);
   const [sel, setSel] = useState(null);
   const [selCue, setSelCue] = useState(null);
@@ -1507,7 +1500,13 @@ export default function Transcriber() {
    * been transcribed — the scrubber and every percentage were wrong.
    */
   const [mediaDur, setMediaDur] = useState(0);
-  useEffect(() => { setMediaDur(0); }, [activeAsset]);
+  useEffect(() => {
+    setMediaDur(0);
+    if (ws!=='multi') {
+      setPlaying(false); setPlayQ(null);
+      if (pendingStorySeek.current?.key !== activeAsset) setTime(0);
+    }
+  }, [activeAsset]);
   const duration = useMemo(() => {
     const fromCues = cues.length ? Math.max(...cues.map((c) => cueTime(c, words).end)) : 0;
     const fromWords = words.length ? words[words.length - 1].e : 0;
@@ -1549,7 +1548,7 @@ export default function Transcriber() {
         if (typeof doc.ui.priming === 'boolean') setPrime(doc.ui.priming);
       }
       setRestored(true);
-      const off = Object.values(doc.media || {}).filter((m) => m.offline).length;
+      const off = Object.values(doc.media || {}).filter((m) => m.offline && m.type!=='youtube').length;
       setToast(off ? `Project restored — ${off} asset${off === 1 ? "" : "s"} need relinking.` : "Project restored.");
     }).catch(() => setRestored(true));
     return () => { live = false; };
@@ -1598,25 +1597,25 @@ export default function Transcriber() {
       // Walk the play queue: when the current range ends, jump to the next.
       if (playQ) {
         const cur2 = playQ.list[playQ.i];
-        const t = v && videoUrl ? v.currentTime : time;
+        const t = v && playbackSource ? v.currentTime : time;
         if (cur2 && t >= cur2.out - 0.02) {
           const nx = playQ.i + 1;
           if (nx < playQ.list.length) {
             setPlayQ({ ...playQ, i: nx });
             const target = playQ.list[nx].in;
             setTime(target);
-            if (v && videoUrl) v.currentTime = target;
+            if (v && playbackSource) v.currentTime = target;
           } else {
             setPlayQ(null);
             setPlaying(false);
-            if (v && videoUrl) v.pause();
+            if (v && playbackSource) v.pause();
           }
         }
       }
 
       // In Multi-Timeline the clock is PROJECT time, which no single source
       // file measures — so it always advances synthetically there.
-      if (v && videoUrl && ws !== "multi") setTime(v.currentTime);
+      if (v && playbackSource && ws !== "multi") setTime(v.currentTime);
       else {
         const d = (now - lastRef.current) / 1000;
         lastRef.current = now;
@@ -1627,7 +1626,7 @@ export default function Transcriber() {
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [playing, videoUrl, duration, playQ, time, ws, mtlDur, rate]);
+  }, [playing, playbackSource, duration, playQ, time, ws, mtlDur, rate]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -1635,25 +1634,42 @@ export default function Transcriber() {
     v.volume = vol;
     v.muted = muted;
     v.playbackRate = rate;
-  }, [vol, muted, rate, videoUrl]);
+  }, [vol, muted, rate, playbackSource]);
 
   // Changing workspace stops playback and clears source-range preview queues.
-  useEffect(() => { setPlaying(false); setPlayQ(null); setTime(0); videoRef.current?.pause(); }, [ws]);
+  useEffect(() => {
+    setPlaying(false); setPlayQ(null); setTime(0);
+    videoRef.current?.pause();
+    if (youtubeId && videoRef.current) videoRef.current.currentTime = 0;
+  }, [ws]);
+  useEffect(() => {
+    if (modal?.kind === 'pool' && ws !== 'multi') {
+      videoRef.current?.pause(); setPlaying(false); setPlayQ(null);
+    }
+  }, [modal?.kind, ws]);
   const seek = useCallback((t) => {
     seekTick.current += 1;
     const c = Math.max(0, Math.min(t, ws === 'multi' ? mtlDur : duration));
     setTime(c);
-    if (ws !== 'multi' && videoRef.current && videoUrl) videoRef.current.currentTime = c;
-  }, [duration, videoUrl, ws, mtlDur]);
+    if (ws !== 'multi' && videoRef.current && playbackSource) videoRef.current.currentTime = c;
+  }, [duration, playbackSource, ws, mtlDur]);
   const toggle = useCallback(() => {
+    if (youtubeId && !videoRef.current) {
+      setToast('Wait for the YouTube player to connect, or use its Retry button.');
+      return;
+    }
     const end = ws === 'multi' ? mtlDur : duration;
     if (!playing && time >= end) seek(0);
     const v = videoRef.current;
-    if (ws !== 'multi' && v && videoUrl) {
+    if (youtubeId) {
+      if (playing) v.pause(); else v.play();
+      return; // Only the embedded player can confirm that playback started.
+    }
+    if (ws !== 'multi' && v && playbackSource) {
       if (playing) v.pause(); else v.play().catch(() => { setPlaying(false); setToast('Playback could not start. Relink or reconnect this source.'); });
     }
     setPlaying(p => !p);
-  }, [playing, videoUrl, ws, mtlDur, duration, time, seek]);
+  }, [playing, playbackSource, youtubeId, ws, mtlDur, duration, time, seek]);
   useEffect(() => { toggleRef.current = toggle; }, [toggle]);
 
   const activeIn = useCallback(
@@ -2183,9 +2199,20 @@ export default function Transcriber() {
       : `Linked to ${ids.length} cue${ids.length === 1 ? "" : "s"}.`);
   };
 
-  const storySource = card => ({
-    cues:storyCuesOf(card.assetKey),words:wordsOf(card.assetKey),cueTime,cueText
-  });
+  const storySource = card => {
+    const asset = media[card.assetKey];
+    const cues = storyCuesOf(card.assetKey);
+    const words = wordsOf(card.assetKey);
+    if (!asset?.cues || cues !== asset.cuesB) return {cues,words,cueTime,cueText};
+    // A partially translated track can lack individual lines from Sub A.
+    const byId = new Map(cues.map(c=>[canonRef(c.id),c]));
+    const merged = asset.cues.map(c=>{
+      const translated = byId.get(canonRef(c.id));
+      byId.delete(canonRef(c.id));
+      return translated && cueText(translated,words).trim() ? translated : c;
+    });
+    return {cues:[...merged,...byId.values()],words,cueTime,cueText};
+  };
   const timelineCards = useMemo(() => ws !== 'multi' ? [] : rows.flatMap((row, i) => row.cards.map(card => {
     const cues=storyCuesOf(card.assetKey), words=wordsOf(card.assetKey);
     const {start,end}=cardRange(card,cues,words);
@@ -2198,7 +2225,8 @@ export default function Transcriber() {
     const inserting = Array.isArray(selection);
     if (!inserting && mtl.clips.length && !window.confirm('Replace the current timeline with the full Story? You can undo this edit.')) return false;
     const {clips,tracks,duration}=assembleStory(rows,mtl.tracks,storySource,{
-      selection:inserting ? selection : null,at,silentOverlay:lane==='V2'
+      selection:inserting ? selection : null, at, includeNotes,
+      overlayTrack:lane && lane !== 'V1' ? lane : null
     });
     if (!clips.length) return false;
     const base={...mtl,tracks,clips:inserting ? mtl.clips : []};
@@ -2275,6 +2303,17 @@ export default function Transcriber() {
     if (hasCollisions([...kept,...added],new Set(added.map(c=>c.id)))) return setToast('Subtitle range occupied.');
     mtlCommit({...mtl,clips:[...kept,...added]});
     setToast('Restored '+added.length+' linked subtitles.');
+  };
+
+  const deleteTrack = track => {
+    setMtlCtx(null);
+    if (track.locked) return setToast('Unlock this track first.');
+    const count = mtl.clips.filter(c=>c.trackId===track.id).length;
+    if (count && !window.confirm('Delete '+trackLabel(track)+' and its '+count+' item'+(count===1?'':'s')+'? Items on other tracks will stay in place.')) return;
+    setPlaying(false);
+    setMtlSel(new Set());
+    mtlCommit(d=>({...d, tracks:d.tracks.filter(t=>t.id!==track.id),
+      clips:d.clips.filter(c=>c.trackId!==track.id)}));
   };
 
   const patchTrack = (id, p) =>
@@ -2478,7 +2517,7 @@ export default function Transcriber() {
           timingEstimated: clean.cues.some(c => c.timingEstimated) || w.some(w=>w.timingEstimated),
           transcriptionSource: { segments, words: w0, languages: [], repairCandidates: holes, repaired, repairLimit: 12, unresolved: Math.max(0,holes.length-repaired) } });
         setToast(`${mins} min → ${clean.cues.length} cues, transcribed on this machine · ${repaired} gaps filled · ${clean.cues.filter(c=>c.suspect).length} cues flagged for review.`);
-        return {state:'completed'};
+        return {state:'completed',text:options.batch ? transcriptText(w) : undefined};
     } catch (err) {
         if (task.signal.aborted) return {state:'cancelled'};
         // The worker tags the failure class; each one has a different remedy.
@@ -2614,7 +2653,7 @@ export default function Transcriber() {
         `${holes.length>repaired ? ' · '+(holes.length-repaired)+' possible audio gaps remain for review' : ''}` +
         `${cs.filter((c) => c.suspect).length ? ` · ${cs.filter((c) => c.suspect).length} cue(s) flagged for review` : ""}` +
         `${degraded.length ? ` · ${degraded.length} region(s) with degraded timing` : ""}.`);
-      return {state:'completed'};
+      return {state:'completed',text:options.batch ? transcriptText(w) : undefined};
     } catch (err) {
       if (task.signal.aborted) return {state:'cancelled'};
       setToast(`Transcribe failed: ${err?.message || err}`);
@@ -3335,6 +3374,12 @@ export default function Transcriber() {
   /** Reattach a File to a restored (offline) asset without touching its data. */
   const relinkAsset = async (key, file) => {
     if (!file) return;
+    if (media[key]?.mediaKind === 'image') {
+      if (!['image/png','image/jpeg','image/webp'].includes(file.type)) return setToast('Choose a PNG, JPEG or WebP image.');
+      fileStore.current.set(key,file);
+      patchAsset(key,{url:URL.createObjectURL(file),offline:false,size:file.size,mimeType:file.type});
+      return;
+    }
     if (audioTasks.current.current?.assetKey === key) cancelAudioTask();
     pcmStore.current.delete(key);
     fileStore.current.set(key, file);
@@ -3494,41 +3539,85 @@ export default function Transcriber() {
     }).catch(error => { if (error.name !== 'AbortError') { patchAsset(key, { audioError: error.message }); if (!audioTasks.current.current) setToast(error.message); } });
   };
 
-  const runTranscribeBatch=async keysToRun=>{
+  const runTranscribeBatch=async (keysToRun,folder)=>{
     if(batchController.current||audioTasks.current.current)return;
-    if(engine!=='local'&&!envKeys[engine]&&!keys[engine]){setKeyModal({provider:engine});return;}
+    if(engine!=='local'&&!envKeys[engine]&&!keys[engine]){setModal(null);setKeyModal({provider:engine});return;}
     const controller=new AbortController();batchController.current=controller;setBatchBusy(true);
     document.activeElement?.blur?.();
     const signature=a=>JSON.stringify(a&&{words:a.words,cues:a.cues,cuesB:a.cuesB});
     const originals=new Map(keysToRun.map(key=>[key,signature(history.current.media[key])]));
-    try{await transcribeQueue(keysToRun,key=>{
+    try{await transcribeQueue(keysToRun,async key=>{
       if(signature(history.current.media[key])!==originals.get(key))return {state:'failed',error:'Transcript changed while queued; your edits were kept.'};
-      return runTranscribe(key,{batch:true});
+      const name = history.current.media[key]?.name || 'Transcript';
+      const result = await runTranscribe(key,{batch:true});
+      if (!folder || result.state!=='completed') return {...result,name};
+      try {
+        const path = await saveTranscript(folder,name,result.text);
+        return {state:'completed',name,path:folder.name+'/'+path};
+      } catch (error) {
+        return {...result,name,error:'Could not save the TXT file. '+error.message};
+      }
     },controller.signal,setBatchItems);}
     finally{if(batchController.current===controller){batchController.current=null;setBatchBusy(false);}}
   };
   const cancelTranscribeBatch=()=>{batchController.current?.abort();audioTasks.current.cancel();};
-  const importFiles = (files) => {
+  const showReference = () => setModal({kind:'pool',youtubeId});
+  const openSource = key => {
+    if (ws==='multi' && media[key]?.type==='youtube') setWs('transcript');
+    if (key !== activeAsset && ws!=='multi') {
+      videoRef.current?.pause();
+      setPlaying(false); setPlayQ(null); setTime(0);
+      pendingStorySeek.current = null;
+    }
+    setActiveAsset(key); setSel(null); setSelCue(null); setSelClip(null); setTlSel(null);
+  };
+  const saveYouTubeReference = (id,label) => {
+    const key = 'youtube_'+crypto.randomUUID();
+    setMedia(current=>({...current,[key]:{name:label.trim() || 'YouTube · '+id,type:'youtube',youtubeId:id,
+      words:[],cues:[],cuesB:[],clips:[],url:null}}));
+  };
+
+  const importFiles = (files, youtubeId) => {
     const list = [...(files || [])];
     if (!list.length) return;
     const added = {};
-    list.forEach((f, i) => {
+    const recordings = [];
+    list.forEach(f => {
       const key = `a_${crypto.randomUUID()}`;
       fileStore.current.set(key, f);
+      if (['image/png','image/jpeg','image/webp'].includes(f.type)) {
+        added[key] = {name:f.name,type:'local',url:URL.createObjectURL(f),size:f.size,mimeType:f.type,
+          mediaKind:'image',duration:5,words:[],cues:[],cuesB:[],clips:[]};
+        return;
+      }
+      recordings.push([key,f]);
       added[key] = {
-        name: f.name, type: "local", url: URL.createObjectURL(f), size: f.size, mimeType: f.type,
+        name: f.name, type: "local", ...(typeof youtubeId==='string'?{youtubeId}:{}), url: URL.createObjectURL(f), size: f.size, mimeType: f.type,
         mediaKind: f.type.startsWith('audio/')||/\.(wav|mp3|m4a|aac|flac|ogg|opus|aiff?)$/i.test(f.name) ? 'audio' : 'video',
         words: [], cues: [], cuesB: [], clips: [],
       };
     });
     setMedia((m) => ({ ...m, ...added }));
-    setActiveAsset(Object.keys(added)[0]);
-    setBatchSelected(prev=>new Set([...prev,...Object.keys(added)]));
+    if (!recordings.length) return setToast('Overlay added to the media library.');
+    setActiveAsset(recordings[0][0]);
+    setBatchSelected(prev=>new Set([...prev,...recordings.map(([key])=>key)]));
     setToast(`Added ${list.length} asset${list.length === 1 ? "" : "s"} — decoding audio…`);
 
-    // Start every import immediately and register its promise before any
-    // transcription can race it. Audio is cached once, independent of File access.
-    const jobs = Object.keys(added).map((key, i) => prepareLocalAudio(key, list[i])
+    // Silent video overlays still need a usable duration when audio decoding fails.
+    for (const [key,file] of recordings) {
+      if (added[key].mediaKind !== 'video') continue;
+      const probe = document.createElement('video');
+      probe.preload = 'metadata';
+      probe.onloadedmetadata = () => {
+        if (Number.isFinite(probe.duration) && probe.duration>0 && fileStore.current.get(key)===file)
+          patchAsset(key,{duration:probe.duration});
+        probe.removeAttribute('src');
+        probe.load();
+      };
+      probe.src = added[key].url;
+    }
+    // Register every import before a transcription can race it.
+    const jobs = recordings.map(([key,file]) => prepareLocalAudio(key, file)
       .catch(error => { if (error.name !== 'AbortError') patchAsset(key, { audioError: error.message }); throw error; }));
     Promise.allSettled(jobs).then(results => {
       if (audioTasks.current.current) return;
@@ -3537,7 +3626,7 @@ export default function Transcriber() {
       setToast(failures.length ? "Audio preparation failed for " + failures.length + " file(s): " + failures[0].reason.message
         : "Audio ready. Run Transcribe from the drawer.");
     });
-    return Object.keys(added)[0];
+    return recordings[0][0];
   };
   const onSrt = async (e, tk = "A") => {
     const f = e.target.files?.[0];
@@ -3630,6 +3719,7 @@ export default function Transcriber() {
   useEffect(() => {
     const h = (e) => {
       const typing = e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
+      if (menu && e.key === 'Escape') { setMenu(null); return; }
       if (keyModal) { if (e.key === "Escape") setKeyModal(null); return; }
       if (modal?.kind === "reference") return;
       if (modal) { if (e.key === "Escape") setModal(null); return; }
@@ -3705,7 +3795,7 @@ export default function Transcriber() {
     };
     window.addEventListener("keydown", h);
     return () => window.removeEventListener("keydown", h);
-  }, [ws, selCue, cues, words, modal, keyModal, ctx, mtlCtx, toggle, time, snapCue, media, rows, mtl, rowSel, selectedCuesText, sel, findOpen]);
+  }, [ws, selCue, cues, words, modal, keyModal, menu, ctx, mtlCtx, toggle, time, snapCue, media, rows, mtl, rowSel, selectedCuesText, sel, findOpen]);
 
   /**
    * A selection holds WORD INDICES, and the word stream is replaced wholesale
@@ -3823,7 +3913,7 @@ export default function Transcriber() {
   if(ws==='multi'){const clip=mtl.clips.find(c=>mtlSel.has(c.id));const start=mtlMarks.in??clip?.pin??time;Object.assign(teamContext,{kind:mtlSel.size?'multi':'range',id:[...mtlSel][0]||'sequence-range',selectionIds:[...mtlSel].slice(0,100),timeStart:start,timeEnd:mtlMarks.out!=null&&mtlMarks.out>start?mtlMarks.out:clip?.pout});}
 
   const player = (<Viewer key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
-                mediaInfo={cur}
+                mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
                 videoRef={videoRef} videoUrl={videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
                 stage={ws === 'multi' ? <ProgramMonitor openPool={() => setModal({kind:'pool'})} doc={programDoc} media={media} time={time} playing={playing}
@@ -3958,7 +4048,14 @@ export default function Transcriber() {
               <button className="tb" onClick={() => setModal({ kind: "storydoc" })}>
                 <FileText size={15} /> Google Docs
               </button>
-              <button className="tb pri" onClick={pushToMulti} disabled={!rows.some((r) => r.cards.length)}>
+              <button className="tb" disabled={sharedReadOnly || !rows.some(r=>r.cards.length || r.isSection || r.label) && rows.length<=1}
+                onClick={()=>{
+                  if (!window.confirm('Clear all Story cards and sections? You can undo this change.')) return;
+                  setRows([{id:crypto.randomUUID(),label:'',cards:[]}]);
+                  setActiveCard(null);
+                  setToast('Story cleared. Use Undo to restore it.');
+                }}><Trash2 size={14}/> Clear Story</button>
+              <button className="tb pri" onClick={()=>pushToMulti()} disabled={!rows.some((r) => r.cards.length)}>
                 <Layers size={15} /> Push to Multi-Timeline
               </button>
             </>
@@ -3986,23 +4083,40 @@ export default function Transcriber() {
           <button className={`tb${drawer ? " on" : ""}`} onClick={() => setDrawer(drawer ? null : "info")}
             title="Details panel"><Info size={15} /></button>
         </div>}
-        {findOpen && (ws === 'transcript' || ws === 'subtitle') && <div className="bar" role="toolbar" aria-label="Find and replace" style={{ flexWrap: 'wrap', borderRadius: 8, marginTop: 0 }}>
-          <Search size={14} />
-          <input aria-label="Find text" placeholder="Find text" value={findState.query}
-            style={{ width: 165 }} onChange={e => setFindState(s => ({ ...s, query: e.target.value, index: -1 }))}
-            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); revealFindHit(findState.index < 0 ? (e.shiftKey ? -1 : 0) : findState.index + (e.shiftKey ? -1 : 1)); } }} />
-          <button className="tb" aria-expanded={replaceOpen} onClick={()=>setReplaceOpen(v=>!v)}>Replace…</button>
-          {replaceOpen&&<input aria-label="Replace with" placeholder="Replace with (blank deletes)" value={findState.replacement}
-            style={{ width: 190 }} onChange={e => setFindState(s => ({ ...s, replacement: e.target.value }))} />}
-          <label style={{ display: 'flex', gap: 4, fontSize: 11 }}><input type="checkbox" checked={findState.matchCase}
-            onChange={e => setFindState(s => ({ ...s, matchCase: e.target.checked, index: -1 }))} />Match case</label>
-          {ws === 'subtitle' && track === 'DUAL' && <select aria-label="Find subtitle track" value={findState.dualTrack}
-            onChange={e => setFindState(s => ({ ...s, dualTrack: e.target.value, index: -1 }))}><option value="A">Sub A</option><option value="B">Sub B</option></select>}
-          <span role="status" aria-label="Find matches" style={{ fontSize: 11 }}>{findHits.length && findState.index >= 0 ? Math.min(findState.index + 1, findHits.length) + ' / ' : ''}{findHits.length} matches · {ws === 'transcript' ? 'Transcript' : 'Sub ' + findTrack} · active media</span>
-          <button className="tb" disabled={!findHits.length} onClick={() => revealFindHit(findState.index < 0 ? -1 : findState.index - 1)}>Previous match</button>
-          <button className="tb" disabled={!findHits.length} onClick={() => revealFindHit(findState.index + 1)}>Next match</button>
-          {replaceOpen&&<button className="tb" disabled={!findHits.length || !!job} onClick={() => replaceFound(false)}>Replace</button>}
-          {replaceOpen&&<button className="tb" disabled={!findHits.length || !!job} onClick={() => replaceFound(true)}>Replace all</button>}<button className="tb" aria-label="Close find" onClick={()=>setFindOpen(false)}>Close</button>
+        {findOpen && (ws === 'transcript' || ws === 'subtitle') && <div className="find-panel" role="toolbar" aria-label="Find and replace">
+          <div className="find-row">
+            <label className="find-field"><Search size={15}/>
+              <input autoFocus aria-label="Find text" placeholder="Find text" value={findState.query}
+                onChange={e=>setFindState(s=>({...s,query:e.target.value,index:-1}))}
+                onKeyDown={e=>{
+                  if (e.key!=='Enter' || !findHits.length) return;
+                  e.preventDefault();
+                  revealFindHit(findState.index<0 ? (e.shiftKey?-1:0) : findState.index+(e.shiftKey?-1:1));
+                }}/>
+              <span role="status" aria-label="Find matches">{findHits.length && findState.index>=0 ?
+                Math.min(findState.index+1,findHits.length)+' / ' : ''}{findHits.length} {findHits.length===1?'match':'matches'}</span>
+            </label>
+            <div className="find-nav">
+              <button className="tb" aria-label="Previous match" title="Previous match (Shift + Enter)" disabled={!findHits.length}
+                onClick={()=>revealFindHit(findState.index<0?-1:findState.index-1)}><ChevronUp size={16}/></button>
+              <button className="tb" aria-label="Next match" title="Next match (Enter)" disabled={!findHits.length}
+                onClick={()=>revealFindHit(findState.index+1)}><ChevronDown size={16}/></button>
+            </div>
+            {ws==='subtitle' && track==='DUAL' ? <select aria-label="Find subtitle track" value={findState.dualTrack}
+              onChange={e=>setFindState(s=>({...s,dualTrack:e.target.value,index:-1}))}><option value="A">Sub A</option><option value="B">Sub B</option></select> :
+              <span className="find-scope">{ws==='transcript'?'Transcript':'Sub '+findTrack}</span>}
+            <label className="find-case"><input type="checkbox" checked={findState.matchCase}
+              onChange={e=>setFindState(s=>({...s,matchCase:e.target.checked,index:-1}))}/>Match case</label>
+            <button className="tb" aria-expanded={replaceOpen} aria-label="Replace…" onClick={()=>setReplaceOpen(v=>!v)}>
+              Replace {replaceOpen?<ChevronUp size={13}/>:<ChevronDown size={13}/>}</button>
+            <button className="tb" aria-label="Close find" title="Close find (Esc)" onClick={()=>setFindOpen(false)}><X size={16}/></button>
+          </div>
+          {replaceOpen && <div className="find-row">
+            <label className="find-field"><input aria-label="Replace with" placeholder="Replace with (blank deletes)" value={findState.replacement}
+              onChange={e=>setFindState(s=>({...s,replacement:e.target.value}))}/></label>
+            <button className="btn sm pri" disabled={!findHits.length || !!job} onClick={()=>replaceFound(false)}>Replace</button>
+            <button className="btn sm" disabled={!findHits.length || !!job} onClick={()=>replaceFound(true)}>Replace all</button>
+          </div>}
         </div>}
 
       </div>
@@ -4030,11 +4144,11 @@ export default function Transcriber() {
                       const inUse = rows.reduce((n, r) => n + r.cards.filter((c) => c.assetKey === a.key).length, 0);
                       return (
                         <div key={a.key} className={`asset${activeAsset === a.key ? " on" : ""}`}
-                          onClick={() => { setActiveAsset(a.key); setSel(null); setSelCue(null); setSelClip(null); setTlSel(null); }}>
+                          onClick={() => openSource(a.key)}>
                           <div className="thumb"><FileVideo size={12} color={activeAsset === a.key ? "#1A73E8" : "#9AA0A6"} /></div>
                           <div style={{ minWidth: 0, flex: 1 }}>
                             <b>{a.name}</b>
-                            <em>{m.offline ? (m.pcm ? "audio only · " : "offline · ") : ""}{SOURCE_LABEL[a.type]} · {m.words.length ? `${m.cues.length} cues` : "no transcript"}</em>
+                            <em>{m.type==='youtube' ? 'YouTube · online reference' : <>{m.offline ? (m.pcm ? "audio only · " : "offline · ") : ""}{SOURCE_LABEL[a.type]} · {m.words.length ? `${m.cues.length} cues` : "no transcript"}</>}</em>
                           </div>
                           <button className="adel" title={inUse ? `Used by ${inUse} story card(s)` : "Remove"}
                             onClick={(e) => { e.stopPropagation(); removeAsset(a.key, inUse); }}>
@@ -4078,7 +4192,11 @@ export default function Transcriber() {
           {vetOnlyView && <><VetIssues flags={visibleVet} onReveal={revealVet} onApply={applyVetFlags} onDismiss={dismissVetFlags}/><Transport {...{ playing, toggle, time, duration, seek }} /></>}
           {!vetOnlyView && ws === "transcript" && (
             <>
-              <VirtualList className="paper" onCopy={onCopyWords} count={turns.length} estimate={140}
+              {youtubeId && !turns.length ? <div className="paper yt-empty">
+                <strong>Online YouTube reference</strong>
+                <span>Play the video in the source player. To transcribe or edit, attach a local video you have permission to use.</span>
+                <button className="btn" onClick={showReference}>View reference and attach footage</button>
+              </div> : <VirtualList className="paper" onCopy={onCopyWords} count={turns.length} estimate={140}
                 always={[editTurn].filter((x) => x != null)}
                 scrollTo={followTurn} onUserScroll={() => hold(6000)} style={{ flex: 1 }}>
                 {(ti) => {
@@ -4103,7 +4221,7 @@ export default function Transcriber() {
                     </div>
                   );
                 }}
-              </VirtualList>
+              </VirtualList>}
               {selRange && (
                 <div className="selbar floating">
                   <b>{Tapp(words[selRange.a].s)} → {Tapp(words[selRange.b].e)}</b>
@@ -4332,7 +4450,8 @@ export default function Transcriber() {
                     <Plus size={12} /> Add section
                   </button>
                   <div className="spacer" />
-                  <button className="btn sm pri" onClick={pushToMulti}
+                  {notesOption}
+                  <button className="btn sm pri" onClick={()=>pushToMulti()}
                     disabled={!rows.some((r) => r.cards.length)}>
                     <Layers size={12} /> Push to Multi-Timeline
                   </button>
@@ -4343,7 +4462,7 @@ export default function Transcriber() {
 
           {ws === "multi" && (
             <MultiTimeline
-              doc={programDoc} media={media} activeAsset={activeAsset} onCommit={mtlCommit} time={time} seek={seek} dur={mtlDur}
+              doc={programDoc} media={media} onCommit={mtlCommit} time={time} seek={seek} dur={mtlDur}
               zoom={mtlZoom} setZoom={setMtlZoom}
               snapOn={mtlSnap} setSnapOn={setMtlSnap}
               sel={mtlSel} setSel={setMtlSel}
@@ -4354,7 +4473,7 @@ export default function Transcriber() {
               canUndo={history.canUndo} canRedo={history.canRedo}
               onCtx={(v) => setMtlCtx({ ...v, x: v.x / uiZoom, y: v.y / uiZoom })}
               playing={playing} toggle={toggle}
-              player={player} cards={timelineCards} insert={pushToMulti} openPool={() => setModal({kind:'pool'})}
+              player={player} cards={timelineCards} notesOption={notesOption} onImport={importFiles} insert={pushToMulti} openPool={() => setModal({kind:'pool'})}
               notify={setToast} previewTime={setTime} pause={() => setPlaying(false)}
             />
           )}
@@ -4387,7 +4506,7 @@ export default function Transcriber() {
           dual={ws==='subtitle'&&track==='DUAL'} track={vetTrack} onTrack={tk=>{overlayTrackRef.current=tk;setOverlayTrack(tk);}}
           cues={(vetTrack==='B'?cuesB:cuesA).map(c=>({id:c.id,text:cueText(c,words)}))}
           report={{format:'subtitle-vet-report',version:1,exportedAt:new Date().toISOString(),rules:vet?.rules||[],notes:vet?.notes||[],history:vet?.log||[],dismissed:vet?.dismissed||[],pending:vetFlags.map(({assetKey,track,cueId,before,suggestion,reason,startTime,endTime})=>({assetKey,track,cueId,before,suggestion,reason,startTime,endTime}))}} />}
-{drawer==='vet'&&<><div className="ttl">AI vet</div><div className="fld"><p>Review context, meaning, translation and team rules with your current AI provider. Suggestions require individual approval.</p><button className="btn" onClick={()=>{setAi(a=>({...a,task:'subtitle_check',ctx:vetTrack,status:''}));setDrawer('ai');}}>Configure AI vet…</button></div><div className="ai-review-list" aria-label="Vet AI suggestions">{liveReviews.filter(f=>f.assetKey===activeAsset&&f.track===vetTrack&&f.kind==='cue').map(f=><div className="ai-review-item" key={f.reviewId}><b>{f.presetLabel}</b><p>{f.reason}</p><p>{f.suggestion}</p>{f.stale&&<p>Content changed. Run review again.</p>}<button className="btn sm" onClick={()=>{revealReview(f);setDrawer('vet');}}>Show cue</button>{f.suggestion!=null&&<button className="btn sm" disabled={f.stale} onClick={()=>applyReview(f)}>Apply suggestion</button>}<button className="btn sm" onClick={()=>dismissReview(f)}>Dismiss flag</button></div>)}</div></>}
+{drawer==='vet'&&<><div className="fld vet-ai-link"><button className="btn" onClick={()=>{setAi(a=>({...a,task:'subtitle_check',ctx:vetTrack,status:''}));setDrawer('ai');}}>Configure AI vet…</button></div><div className="ai-review-list" aria-label="Vet AI suggestions">{liveReviews.filter(f=>f.assetKey===activeAsset&&f.track===vetTrack&&f.kind==='cue').map(f=><div className="ai-review-item" key={f.reviewId}><b>{f.presetLabel}</b><p>{f.reason}</p><p>{f.suggestion}</p>{f.stale&&<p>Content changed. Run review again.</p>}<button className="btn sm" onClick={()=>{revealReview(f);setDrawer('vet');}}>Show cue</button>{f.suggestion!=null&&<button className="btn sm pri" aria-label="Apply suggestion" disabled={f.stale} onClick={()=>applyReview(f)}>Apply</button>}<button className="btn sm" onClick={()=>dismissReview(f)}>Dismiss</button></div>)}</div></>}
               {drawer === "transcribe" && (
                 <>
                   <fieldset disabled={batchBusy||!!job} style={{border:0,padding:0,margin:0,minWidth:0}}><div className="ttl">Engine</div>
@@ -4403,7 +4522,7 @@ export default function Transcriber() {
                       <div className="fld"><label>Model</label>
                         <select value={localModel} onChange={(e) => setLocalModel(e.target.value)}>
                           {LOCAL_MODELS.map((m) => (
-                            <option key={m.id} value={m.id}>{m.label} · {m.size} · {m.note}</option>
+                            <option key={m.id} value={m.id} title={m.note}>{m.label} · {m.size}</option>
                           ))}
                         </select>
                       </div>
@@ -4436,7 +4555,7 @@ export default function Transcriber() {
                       <div className="fld"><label>Model</label>
                         <select aria-label="Transcription model" value={engine === "openai" ? speechModel : "whisper-large-v3"}
                           onChange={e => setSpeechModel(e.target.value)}>
-                          {engine === "openai" ? TRANSCRIPTION_MODELS.map(m => <option key={m.id} value={m.id}>{m.label}</option>)
+                          {engine === "openai" ? TRANSCRIPTION_MODELS.map(m => <option key={m.id} value={m.id} title={m.label}>{m.label.split(/ — | \+ /)[0]}</option>)
                             : <option value="whisper-large-v3">whisper-large-v3</option>}
                         </select></div>
                       <div className="note">
@@ -4473,11 +4592,12 @@ export default function Transcriber() {
                     </select></div>
                   </fieldset><div className="fld">
                     <button className="btn pri" style={{ width: "100%", justifyContent: "center" }}
-                      disabled={!!job||batchBusy} onClick={()=>runTranscribe()}>
+                      disabled={!!job||batchBusy||!!youtubeId} title={youtubeId ? "Attach local footage to transcribe this video" : undefined} onClick={()=>runTranscribe()}>
                       {job?.kind === "transcribe" ? `${job.phase} ${Math.round(job.pct)}%` : `Transcribe → Sub A`}
                     </button>
                   </div>
-                  <BatchTranscribe media={media} selected={batchSelected} onSelected={setBatchSelected} replace={batchReplace} onReplace={setBatchReplace} onStart={runTranscribeBatch} onCancel={cancelTranscribeBatch} busy={batchBusy} items={batchItems} disabled={!!job} available={key=>!!(fileStore.current.has(key)||pcmStore.current.has(key)||media[key]?.pcm||media[key]?.iconik)}/>
+                  <div className="fld"><button className="btn batch-open" disabled={!!job && !batchBusy}
+                    onClick={()=>setModal({kind:'batch'})}>{batchBusy?'View batch progress':'Batch transcribe media'}</button></div>
                   {audioPreparation[activeAsset]?.state === 'preparing' && (
                     <div className="note operation-status" role="status" aria-label="Media audio preparation">
                       Preparing media audio: {audioPreparation[activeAsset].phase}. Transcription starts only when you press Transcribe.
@@ -4485,7 +4605,7 @@ export default function Transcriber() {
                   )}
                   {audioPreparation[activeAsset]?.state === 'failed' && <div className="note operation-status" role="status">Audio preparation failed: {audioPreparation[activeAsset].error}</div>}
                   {job?.kind === 'align' && <div className="note operation-status">Alignment running for {job.name}. Open Align to see progress.</div>}
-                  {job?.kind === 'transcribe' && (
+                  {!batchBusy && job?.kind === 'transcribe' && (
                     <>
                       <div className="note operation-status" role="status">Transcribing {job.name}</div>
                       <div className="fld"><div className="prog" role="progressbar" aria-label="Transcription progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(job.pct)}><i style={{ width: `${job.pct}%` }} /></div></div>
@@ -4495,9 +4615,10 @@ export default function Transcriber() {
                       </div>
                     </>
                   )}
+                  <details className="drawer-help"><summary>Transcript details</summary>
                   <div className="kv"><span>Words</span><b>{words.length}</b></div>
                   <div className="kv"><span>Sub A cues</span><b>{cuesA.length}</b></div>
-                  <div className="kv"><span>Sub B cues</span><b>{cuesB.length}</b></div>
+                  <div className="kv"><span>Sub B cues</span><b>{cuesB.length}</b></div></details>
                   {!!cur.alignmentEstimatedLines && <div className="note operation-status">{cur.alignmentEstimatedLines} aligned line(s) include estimated timing. Review flagged cues before export.</div>}
                   {cur.timingEstimated && <div className="note">Some transcript words or subtitle splits use estimated timing.
                     Preview flagged cues against audio before export.</div>}
@@ -4580,7 +4701,7 @@ export default function Transcriber() {
                     <div className="fld"><label>Model</label>
                       <select aria-label="AI model" disabled={ai.busy||tr.busy} value={aiModel} onChange={(e) => setAiModel(e.target.value)}>
                         {aiModels.map((m) => (
-                          <option key={m.id} value={m.id}>{m.label} — {m.note}</option>
+                          <option key={m.id} value={m.id} title={m.note}>{m.label}</option>
                         ))}
                       </select>
                     </div>
@@ -4653,7 +4774,7 @@ export default function Transcriber() {
                     <div className="fld"><label>Model</label>
                       <select aria-label="AI model" disabled={ai.busy||tr.busy} value={aiModel} onChange={(e) => setAiModel(e.target.value)}>
                         {aiModels.map((m) => (
-                          <option key={m.id} value={m.id}>{m.label} — {m.note}</option>
+                          <option key={m.id} value={m.id} title={m.note}>{m.label}</option>
                         ))}
                       </select>
                     </div>
@@ -4663,15 +4784,18 @@ export default function Transcriber() {
                       {AI_PRESETS.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                     </select>
                   </div>
+                  <details className="drawer-help"><summary>About this preset</summary>
                   <div className="note operation-status">{AI_PRESETS.find(p => p.id === ai.task)?.hint}</div>
-                  {ai.task !== 'freeform' && <div className="note operation-status">{ai.task === 'story_suggestion' ? 'Scope: Sub A transcripts across all media.' : 'Scope: active media.'} {['timeline_get_clips', 'story_suggestion'].includes(ai.task) ? 'Run adds clips or new Story sections automatically. Existing work is kept; Undo removes the addition. Long transcripts use multiple API requests.' : 'Reviews use small batches (separate API requests). Choose Apply suggestion to make an edit.'}</div>}
+                  {ai.task !== 'freeform' && <div className="note operation-status">{ai.task === 'story_suggestion' ? 'Scope: Sub A transcripts across all media.' : 'Scope: active media.'} {['timeline_get_clips', 'story_suggestion'].includes(ai.task) ? 'Run adds clips or new Story sections automatically. Existing work is kept; Undo removes the addition. Long transcripts use multiple API requests.' : 'Reviews use small batches (separate API requests). Choose Apply suggestion to make an edit.'}</div>}</details>
                   <div className="fld"><label>Context</label>
                     <select disabled={ai.busy || !['freeform', 'subtitle_check', 'subtitle_polish'].includes(ai.task)} value={ai.ctx} onChange={(e) => setAi({ ...ai, ctx: e.target.value })}>
                       <option value="A">Sub A only</option>
                       <option value="B">Sub B only</option>
                       <option value="BOTH">Sub A + Sub B</option>
                     </select></div>
-                  {['subtitle_check','subtitle_polish'].includes(ai.task)&&<div className="note operation-status">Uses your Vet checklist: UK spelling {vetState(documentState).options.uk?'on':'off'} · format audit {vetState(documentState).options.format?'on':'off'}. Describe requested changes below. Results become cue-linked suggestions for Apply/Dismiss; timing changes require manual review.</div>}
+                  {['subtitle_check','subtitle_polish'].includes(ai.task)&&<details className="drawer-help">
+                    <summary>Vet checklist</summary><p>UK spelling {vetState(documentState).options.uk?'on':'off'} · Format audit {vetState(documentState).options.format?'on':'off'}</p>
+                  </details>}
                   <div className="fld"><label>Instructions</label>
                     <textarea value={ai.input} onChange={(e) => setAi({ ...ai, input: e.target.value })}
                       placeholder={ai.task==='subtitle_check'?'Example: Use UK spelling, keep Dr. Lotus unchanged, and flag awkward translations. Suggest each edit on its cue.':'Focus, output format, or a question to answer.'} /></div>
@@ -4684,8 +4808,8 @@ export default function Transcriber() {
                     <button className="btn" disabled={ai.busy} onClick={() => setAi({ ...ai, input: "", out: "", status: "", incomplete: false })}>Clear</button>
                   </div>
                   {ai.task === 'freeform' && ai.incomplete && <div className="fld"><button className="btn" disabled={ai.busy} onClick={() => runAI(true)}>Continue output</button></div>}
-                  {aiProvider === "deepseek" && <div className="note operation-status">Requests show waiting/thinking/generating status and stop after 3 minutes per request. Freeform replies may retry truncation once (an additional billed request); structured tasks split batches instead. Incomplete JSON is never applied.</div>}
-                  {ai.status && <div className="kv"><span>{ai.status}</span></div>}{['subtitle_check','subtitle_polish'].includes(ai.task)&&<div className="fld"><button className="btn" onClick={()=>{setVetOpen(true);setDrawer('vet');}}>Open Vet panel</button></div>}
+                  {aiProvider === "deepseek" && <details className="drawer-help"><summary>Request behaviour</summary><p>Requests show waiting/thinking/generating status and stop after 3 minutes per request. Freeform replies may retry truncation once (an additional billed request); structured tasks split batches instead. Incomplete JSON is never applied.</p></details>}
+                  {ai.status && <div className="kv"><span>{ai.status}</span></div>}
                   {liveReviews.length > 0 && <div className="ai-review-list" aria-label="AI review flags">
                     <div className="ttl">Review flags ({liveReviews.length})</div>
                     {liveReviews.map(flag => <div className="ai-review-item" key={flag.reviewId}>
@@ -5015,14 +5139,7 @@ export default function Transcriber() {
               <button onClick={() => { setShowHelp((v) => !v); setMenu(null); }}>
                 <Info size={14} /> {showHelp ? "Hide help text" : "Show help text"}</button>
             </>)}
-            {menu === "insert" && (<>
-              <button disabled={selCue == null} onClick={() => { addCaption(selCue); setMenu(null); }}>
-                <Plus size={14} /> Caption after selected <small>⌃⏎</small></button>
-              <button onClick={() => { setRows((r) => [...r, { id: `r${Date.now()}`, label: `Section ${r.length + 1}`, cards: [] }]); setWs("story"); setMenu(null); }}>
-                <Plus size={14} /> Story row</button>
-              <button onClick={() => { setRows((r) => [...r, { id: `s${Date.now()}`, isSection: true, sectionLabel: "", cards: [] }]); setWs("story"); setMenu(null); }}>
-                <Plus size={14} /> Story section</button>
-            </>)}
+            {menu === "plugin" && <button disabled>No plug-ins installed</button>}
             {menu === "media" && (<>
               <button onClick={() => { setDrawer("transcribe"); setMenu(null); }}>
                 <Mic size={14} /> Transcribe…</button>
@@ -5143,6 +5260,14 @@ export default function Transcriber() {
       {mtlCtx && (
         <div className="ctx" style={{ left: Math.min(mtlCtx.x, window.innerWidth / uiZoom - 220), top: Math.max(0,Math.min(mtlCtx.y,window.innerHeight / uiZoom - 176)) }}
           onClick={(e) => e.stopPropagation()}>
+          {mtlCtx.track ? <>
+            <button onClick={()=>{patchTrack(mtlCtx.track.id,{locked:!mtlCtx.track.locked});setMtlCtx(null);}}>
+              {mtlCtx.track.locked?'Unlock':'Lock'} {trackLabel(mtlCtx.track)}
+            </button>
+            <button disabled={!!mtlCtx.track.locked} onClick={()=>deleteTrack(mtlCtx.track)}>
+              Delete track <small>{trackLabel(mtlCtx.track)}</small>
+            </button>
+          </> : <>
           {mtlCtx.clip.storyCardId && (mtlCtx.clip.kind === "video" || mtlCtx.clip.kind === "audio") && (
             <button onClick={() => { mtlLaySubs(mtlCtx.clip); setMtlCtx(null); }}>Lay Subs</button>
           )}
@@ -5160,6 +5285,7 @@ export default function Transcriber() {
           <button onClick={() => { mtlDelete(false, new Set([mtlCtx.clip.id])); setMtlCtx(null); }}>
             Delete and leave gap <small>⇧Del</small>
           </button>
+          </>}
         </div>
       )}
 
@@ -5362,11 +5488,18 @@ export default function Transcriber() {
           onToast={setToast} />
       )}
 
+      {modal?.kind==='batch' && <BatchTranscribe media={media} selected={batchSelected}
+        onSelected={setBatchSelected} replace={batchReplace} onReplace={setBatchReplace}
+        onStart={runTranscribeBatch} onCancel={cancelTranscribeBatch} busy={batchBusy} items={batchItems}
+        disabled={!!job} job={job} onClose={()=>setModal(null)}
+        settings={[engine==='local'?localModel:engine==='openai'?speechModel:'Groq',lang,'Sub A'].join(' · ')}
+        available={key=>!!(fileStore.current.has(key)||pcmStore.current.has(key)||media[key]?.pcm||media[key]?.iconik)}/>}
       {modal?.kind === "pool" && (
         <MediaPoolModal media={media} activeAsset={activeAsset} rows={rows}
           onClose={() => setModal(null)}
-          onActivate={(k) => { setActiveAsset(k); setSel(null); setSelCue(null); setSelClip(null); setTlSel(null); }}
+          onActivate={openSource}
           onRemove={(k, used) => removeAsset(k, used)}
+          youtubeConfigured={envKeys.youtube} initialReference={modal.youtubeId} onSaveReference={saveYouTubeReference}
           preparations={audioPreparation} onImport={importFiles} onIconik={importIconik}
           onRename={(k, name) => patchAsset(k, { name })}
           onRelink={relinkAsset} />
@@ -6132,8 +6265,10 @@ function StoryDocModal({ rows, media, cuesOf, wordsOf, title, onClose, onImport,
  * only Local is wired here, the rest describe what the backend will provide so
  * the shape is right when those routes land.
  */
-function MediaPoolModal({ media, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
-  const [source, setSource] = useState("project");
+function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveReference, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
+  const [source, setSource] = useState(initialReference?'youtube':'project');
+  const [reference,setReference] = useState(initialReference);
+  const watch = id => {setReference(id);setSource('youtube');};
   const [q, setQ] = useState("");
   const [renaming, setRenaming] = useState(null);
   const [draft, setDraft] = useState("");
@@ -6147,7 +6282,7 @@ function MediaPoolModal({ media, preparations={}, activeAsset, rows, onClose, on
     ["project", "Project pool", null],
     ["local", "Local", "Import files from this machine. Large files or unsupported audio may be uploaded to the app server to prepare audio."],
     ["iconik", "Iconik", "Import a signed-in asset link. Stream its proxy and extract audio for transcription."],
-    ["youtube", "YouTube", "Paste a URL; the backend fetches audio with yt-dlp."],
+    ["youtube", "YouTube", null],
     ["drive", "Google Drive", "Pick a file from Drive under your own OAuth grant."],
   ];
 
@@ -6170,7 +6305,12 @@ function MediaPoolModal({ media, preparations={}, activeAsset, rows, onClose, on
           ))}
         </div>
 
-        {source === "project" ? (
+        {source==='youtube' ? <YouTubeLibrary media={media} initialId={reference}
+          configured={youtubeConfigured} onSave={onSaveReference} onOpen={key=>{onActivate(key);onClose();}} onAttach={(id,file)=>{
+            onImport([file],id);
+            setQ('');
+            setSource('project');
+          }}/> : source === "project" ? (
           <>
             <div className="mtools">
               <div className="srch">
@@ -6190,11 +6330,14 @@ function MediaPoolModal({ media, preparations={}, activeAsset, rows, onClose, on
                   const on = key === activeAsset;
                   return (
                     <div key={key} className={`mpcard${on ? " on" : ""}`}
-                      onDoubleClick={() => { onActivate(key); onClose(); }}>
+                      onDoubleClick={() => {
+                        if (m.mediaKind!=='image') {onActivate(key);onClose();}
+                      }}>
                       <div className="mpthumb">
-                        <FileVideo size={22} color={on ? "#35A7B8" : "#4A5560"} />
+                        {m.mediaKind==='image' && m.url ? <img alt={m.name} src={m.url} style={{maxHeight:'100%',maxWidth:'100%'}}/> :
+                          <FileVideo size={22} color={on ? "#35A7B8" : "#4A5560"} />}
                         {on && <span className="mpbadge">Active</span>}
-                        {m.offline && <span className="mpbadge off">Offline</span>}
+                        {m.offline && m.type!=='youtube' && <span className="mpbadge off">Offline</span>}
                         <span className="mptype">{SOURCE_LABEL[m.type] || m.type}</span>
                       </div>
                       {renaming === key ? (
@@ -6212,20 +6355,21 @@ function MediaPoolModal({ media, preparations={}, activeAsset, rows, onClose, on
                       <div className="mpmeta">
                         {preparations[key]&&<div role="status">{preparations[key].state==='preparing'?preparations[key].phase:preparations[key].state==='ready'?'Audio ready':'Audio preparation failed'}</div>}
                         {m.audioError && <div style={{ color: "#c66" }}>{m.audioError}</div>}
-                        {m.cues.length ? `${m.cues.length} cues` : "no transcript"}
+                        {m.type==='youtube' ? 'Reference link' : m.cues.length ? `${m.cues.length} cues` : "no transcript"}
                         {(m.cuesB || []).length ? " · Sub B" : ""}
                         {m.clips.length ? ` · ${m.clips.length} clips` : ""}
                         {used ? ` · ${used} card${used === 1 ? "" : "s"}` : ""}
                       </div>
                       <div className="mpacts">
-                        {m.type === "iconik" && m.iconik ? <button className="btn sm" onClick={() => setSource("iconik")}>Reconnect</button> : m.offline ? (
+                        {m.youtubeId && <button onClick={()=>watch(m.youtubeId)}>YouTube</button>}
+                        {m.type==='youtube' ? <button onClick={()=>{onActivate(key);onClose();}}>Open</button> : m.type === "iconik"  && m.iconik ? <button className="btn sm" onClick={() => setSource("iconik")}>Reconnect</button> : m.offline ? (
                           <label className="relink">
                             Relink
-                            <input type="file" accept="video/*,audio/*" hidden
+                            <input type="file" accept={m.mediaKind==='image' ? 'image/png,image/jpeg,image/webp' : 'video/*,audio/*'} hidden
                               onChange={(e) => { onRelink(key, e.target.files?.[0]); e.target.value = ""; }} />
                           </label>
                         ) : (
-                          <button onClick={() => { onActivate(key); onClose(); }}>Open</button>
+                          m.mediaKind==='image' ? <span>Overlay</span> : <button onClick={() => { onActivate(key); onClose(); }}>Open</button>
                         )}
                         <button className="danger" onClick={() => onRemove(key, used)}>Remove</button>
                       </div>
@@ -6257,9 +6401,9 @@ function MediaPoolModal({ media, preparations={}, activeAsset, rows, onClose, on
         )}
 
         <div className="mfoot">
-          <span style={{ fontSize: 11, color: "var(--chrome-dim)" }}>
+          {source==='project' && <span style={{fontSize:11,color:"var(--chrome-dim)"}}>
             Double-click a card to open it. Double-click its name to rename.
-          </span>
+          </span>}
           <div className="spacer" />
           <button className="btn" onClick={onClose}>Done</button>
         </div>
@@ -6418,7 +6562,7 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
 function Viewer({
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
-  tcMain, tcDur, stage, mediaInfo = {},
+  tcMain, tcDur, stage, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
@@ -6432,8 +6576,8 @@ function Viewer({
     const observer = new ResizeObserver(resize); observer.observe(parent); window.addEventListener('resize', resize); resize();
     return () => { observer.disconnect(); window.removeEventListener('resize', resize); };
   }, [stage]);
-  const ratio = format.audio ? 16 / 9 : format.width / format.height;
-  const stageWidth = Math.min(space.width, space.height * ratio);
+  const ratio = (youtubeId || format.audio) ? 16 / 9 : format.width / format.height;
+  const stageWidth = Math.min(space.width, (youtubeId ? Math.max(200,space.height) : space.height) * ratio);
   const MediaTag = format.audio ? 'audio' : 'video';
   const metadata = el => {
     const width = el.videoWidth || 0, height = el.videoHeight || 0;
@@ -6448,10 +6592,12 @@ function Viewer({
   return (
     <>
       <div className="vhead">
+        {youtubeId && <a className="yt-external" href={'https://www.youtube.com/watch?v='+youtubeId} target="_blank" rel="noreferrer">YouTube ↗</a>}
         <span>{name}</span>
       </div>
-      {stage || <div ref={stageRef} className="vstage" aria-label="Source player" style={{ width: stageWidth, height: stageWidth / ratio, aspectRatio: String(ratio), alignSelf: 'center' }}>
-        {videoUrl ? (
+      {stage || <div ref={stageRef} className="vstage" aria-label="Source player" style={{ width: stageWidth, height: youtubeId ? Math.max(200, stageWidth / ratio) : stageWidth / ratio, aspectRatio: String(ratio), alignSelf: 'center' }}>
+        {youtubeId ? <YouTubePlayer key={youtubeId} id={youtubeId} videoRef={videoRef}
+          {...{vol,muted,rate,setRate,time,setTime,setPlaying,onMeta,notify}}/> : videoUrl ? (
           <MediaTag ref={videoRef} src={videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
             onDurationChange={(e) => onMeta(e.target.duration)}
@@ -6462,8 +6608,8 @@ function Viewer({
             <span>NO SIGNAL — SYNTHETIC CLOCK</span>
           </div>
         )}
-        {format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>Audio</span></div>}
-        {cc && caption && <div className="vcc"><span>{caption}</span></div>}
+        {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>Audio</span></div>}
+        {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
       </div>}
 
       <div className="vbar">
@@ -6513,9 +6659,9 @@ function Viewer({
             {[0.25, 0.5, 0.75, 1, 1.25, 1.5, 2].map((r) => <option key={r} value={r}>{r}×</option>)}
           </select>
         </label>
-        <button className={`vtog${cc ? " on" : ""}`} onClick={() => setCc(!cc)} title="Burn-in preview of captions">
+        {!youtubeId && <button className={`vtog${cc ? " on" : ""}`} onClick={() => setCc(!cc)} title="Burn-in preview of captions">
           CC {cc ? "On" : "Off"}
-        </button>
+        </button>}
         {!stage && <button className={`vtog${follow ? " on" : ""}`} onClick={() => setFollow(!follow)}
           title="Scroll the transcript to the active cue during playback">
           Follow
@@ -7333,76 +7479,6 @@ function DocCard({
 
 /* ═══ multi-timeline ════════════════════════════════════════════════════ */
 
-function TimelineInsert({ doc, media, activeAsset, time, onCommit }) {
-  const [key, setKey] = useState(activeAsset);
-  const [target, setTarget] = useState('V1');
-  const [sin, setIn] = useState(0);
-  const [sout, setOut] = useState('');
-  const [subs, setSubs] = useState(true);
-  const [message, setMessage] = useState('');
-  useEffect(() => { setKey(activeAsset); setIn(0); setOut(''); }, [activeAsset]);
-  useEffect(() => {
-    if (!doc.tracks.some(t => t.id === target && !t.locked))
-      setTarget(doc.tracks.find(t => ['video', 'audio'].includes(t.kind) && !t.locked)?.id || '');
-  }, [doc.tracks, target]);
-  const asset = media[key];
-  const end = sout === '' ? asset?.duration || 0 : Number(sout);
-  const addTrack = kind => {
-    const prefix = { video: 'V', audio: 'A', subtitle: 'SUB' }[kind];
-    let n = 1; while (doc.tracks.some(t => t.id === prefix + n)) n++;
-    const id = prefix + n;
-    onCommit(d => ({ ...d, tracks: [...d.tracks, { id, name: id, kind, height: kind === 'video' ? 46 : 32, visible: true, locked: false, muted: false, solo: false }] }));
-    if (kind !== 'subtitle') setTarget(id);
-  };
-  return <div style={{ padding: 8, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--rule)', fontSize: 11 }}>
-    <strong style={{width:'100%',overflowWrap:'anywhere'}}>{asset?.name}</strong>
-    <label>Source <select aria-label="Timeline source" style={{ maxWidth: 200 }} value={key} onChange={e => { setKey(e.target.value); setIn(0); setOut(''); }}>
-      {Object.entries(media).map(([id, a]) => <option key={id} value={id}>{a.name}</option>)}
-    </select></label>
-    <label>Track <select aria-label="Destination track" value={target} onChange={e => setTarget(e.target.value)}>
-      {orderTracks(doc.tracks).filter(t => ['video', 'audio'].includes(t.kind)).map(t => <option key={t.id} disabled={t.locked} value={t.id}>{trackLabel(t)}</option>)}
-    </select></label>
-    <label>Source in (s) <input aria-label="Source in seconds" type="number" min="0" step="0.04" style={{ width: 70 }} value={sin} onChange={e => setIn(e.target.value)} /></label>
-    <label>Out (s) <input aria-label="Source out seconds" type="number" min="0" step="0.04" style={{ width: 70 }} value={sout} placeholder={String(asset?.duration?.toFixed(2) || '')} onChange={e => setOut(e.target.value)} /></label>
-    <label><input type="checkbox" checked={subs} onChange={e => setSubs(e.target.checked)} /> Subtitles</label>
-    <button className="btn sm pri" onClick={() => {
-      const track = doc.tracks.find(t => t.id === target);
-      const start = Math.round(Number(sin) * FPS) / FPS, out = Math.round(end * FPS) / FPS;
-      const at = Math.round(time * FPS) / FPS;
-      if (!asset?.url) return setMessage('Relink or reconnect the source in Media Pool first.');
-      if (!Number.isFinite(start) || !Number.isFinite(out) || start < 0 || out <= start || out > (asset.duration || 0) + frame / 2)
-        return setMessage('Enter a range within the source duration. Wait for media metadata if the duration is blank.');
-      if (!track || track.locked) return setMessage('Choose an unlocked destination track.');
-      const groupId = 'g_' + crypto.randomUUID();
-      const base = { assetKey: key, groupId, title: asset.name, sin: start, sout: out, pin: at, pout: at + out - start };
-      const added = [{ ...base, id: groupId + '_main', trackId: track.id, kind: track.kind, color: '#2A6E78' }];
-      let tracks = [...doc.tracks];
-      if (track.kind === 'video') {
-        let audio = tracks.find(t => t.kind === 'audio' && !t.locked && !overlapsTrack(doc.clips, { ...base, trackId: t.id }));
-        if (!audio) { const id = 'A_' + crypto.randomUUID().slice(0, 6); audio = { id, name: 'A' + (tracks.filter(t => t.kind === 'audio').length + 1), kind: 'audio', height: 32 }; tracks.push(audio); }
-        added.push({ ...base, id: groupId + '_audio', trackId: audio.id, kind: 'audio', color: '#3D5540' });
-      }
-      if (subs) {
-        const cues = (asset.cues || []).map(c => ({ c, range: cueTime(c, asset.words) })).filter(({ range: r }) => r.start < out && r.end > start);
-        let st = tracks.find(t => t.kind === 'subtitle' && !t.locked && !overlapsTrack(doc.clips, { ...base, trackId: t.id }));
-        if (cues.length && !st) { const id = 'SUB_' + crypto.randomUUID().slice(0, 6); st = { id, name: 'Subtitle ' + (tracks.filter(t => t.kind === 'subtitle').length + 1), kind: 'subtitle', height: 26, visible: true }; tracks.push(st); }
-        for (const { c, range: r } of cues) {
-          const left = Math.max(start, r.start), right = Math.min(out, r.end), text = cueText(c, asset.words);
-          if (text.trim()) added.push({ id: groupId + c.id, groupId, assetKey: key, trackId: st.id, kind: 'subtitle', title: text, text,
-            pin: at + left - start, pout: at + right - start, sin: left, sout: right, color: '#4A5560' });
-        }
-      }
-      if (hasCollisions([...doc.clips, ...added], new Set(added.map(c => c.id))))
-        return setMessage('This track is occupied at the playhead. Choose a different track or an empty time range.');
-      onCommit(d => ({ ...d, tracks, clips: [...d.clips, ...added] }));
-      setMessage('Added at playhead. Drag to move between compatible tracks; drag edges to trim.');
-    }}>Add at playhead</button>
-    <button className="btn sm" onClick={() => addTrack('video')}>+ Video track</button>
-    <button className="btn sm" onClick={() => addTrack('audio')}>+ Audio track</button>
-    {message && <span role="status" style={{ flexBasis: '100%' }}>{message}</span>}
-  </div>;
-}
-
 function TimelineInspector({ doc, sel, onCommit, active }) {
   const [inspected, setInspected] = useState(active);
   const selected = doc.clips.filter(c => sel.has(c.id) && ['video', 'audio'].includes(c.kind));
@@ -7445,9 +7521,9 @@ const TimelineWaveform = React.memo(function TimelineWaveform({ asset, clip }) {
 });
 
 function MultiTimeline({
-  doc, media, activeAsset, onCommit, time, seek, dur, zoom, setZoom, snapOn, setSnapOn, sel, setSel, marks, setMarks,
+  doc, media, onCommit, time, seek, dur, zoom, setZoom, snapOn, setSnapOn, sel, setSel, marks, setMarks,
   onDropEdit, onLive, onPatchTrack, onRazor, onDelete, onUndo, onRedo, canUndo, canRedo,
-  onCtx, playing, player, cards, insert, openPool, notify, previewTime, pause,
+  onCtx, playing, player, cards, insert, openPool, notify, previewTime, pause, notesOption, onImport,
 }) {
   const lanesRef = useRef(null);
   const timelineScroll = useRef(null);
@@ -7457,6 +7533,7 @@ function MultiTimeline({
   const [compact, setCompact] = useState(false);
   const [showAll, setShowAll] = useState(false);
   const [showNotes,setShowNotes] = useState(true);
+  const [libraryOpen,setLibraryOpen] = useState(!cards.length);
   const [magnetic, setMagnetic] = useState(true);
   const [inspect, setInspect] = useState(false);
   const [size, setSize] = useState(51);
@@ -7465,10 +7542,16 @@ function MultiTimeline({
   const [drop, setDrop] = useState(null);
   const [active, setActive] = useState(null);
   const selected = doc.clips.find(c => sel.has(c.id) && c.id === active) || doc.clips.find(c => sel.has(c.id));
-  const laneHeight = t => t.collapsed ? trackH(t) : compact ? 30 : t.kind === 'video' ? 55 : t.kind === 'audio' ? 45 : 36;
+  const laneHeight = t => {
+    if (t.collapsed) return trackH(t);
+    if (compact) return 30;
+    if (libraryOpen && t.kind==='audio' && !doc.clips.some(c=>c.trackId===t.id)) return 31;
+    return t.kind==='video' ? 55 : t.kind==='audio' ? 45 : 36;
+  };
   const ordered = useMemo(() => orderTracks(doc.tracks.filter(t =>
-    (showNotes || t.kind!=='note') && (showAll || ['V1','V2','A1','SUB'].includes(t.id) ||
-    doc.clips.some(c=>c.trackId===t.id)))),[doc,showAll,showNotes]);
+    (showNotes || t.kind!=='note') && (showAll || t.custom || ['V1','V2','A1','SUB'].includes(t.id) ||
+    (libraryOpen ? ['audio','video'].includes(t.kind) : cards.some(({card})=>storyDestination(card)===t.id)) ||
+    doc.clips.some(c=>c.trackId===t.id)))),[doc,showAll,showNotes,libraryOpen,cards]);
   const changeZoom = (value, focus) => {
     const el = timelineScroll.current;
     const x = focus ?? Math.max(0, (el.clientWidth - headW) / 2);
@@ -7514,8 +7597,8 @@ function MultiTimeline({
 
   const add = (ids, at, lane) => {
     const items = cards.filter(item => ids?.includes(item.card.id));
-    if (lane === 'V2' && items.some(({card}) => card.col === 'audio' || card.kind === 'caption')) {
-      notify('Choose a video card for B-roll.'); return false;
+    if (lane && lane !== 'V1' && items.some(({card}) => card.col === 'audio' || card.kind === 'caption')) {
+      notify('Choose a picture card for a video overlay.'); return false;
     }
     const hasShot=items.some(x=>['V1','V2'].includes(storyDestination(x.card)));
     const start = at ?? (ids ? (hasShot ? mainCut(doc) : time) : 0);
@@ -7527,18 +7610,102 @@ function MultiTimeline({
     });
     return true;
   };
+  const revealTrack = id => requestAnimationFrame(() => {
+    const panel = timelineScroll.current;
+    const lane = panel?.querySelector('[data-track-id="'+window.CSS.escape(id)+'"]');
+    if (!lane) return;
+    const bounds = panel.getBoundingClientRect();
+    const row = lane.getBoundingClientRect();
+    const scale = elScale(panel);
+    const hiddenAbove = row.top - bounds.top - 24*scale;
+    if (hiddenAbove < 0) panel.scrollTop += hiddenAbove/scale;
+    else if (row.bottom > bounds.bottom) panel.scrollTop += (row.bottom-bounds.bottom)/scale;
+  });
+  const addTrack = kind => {
+    const track = newMediaTrack(doc.tracks,kind);
+    onCommit(d=>({...d,tracks:[...d.tracks,track]}));
+    revealTrack(track.id);
+  };
+  const insertAsset = (item, at=Math.round(time*FPS)/FPS, destination=item.trackId) => {
+    const {key, title, start, end, type, sound, captions} = item;
+    const asset = media[key];
+    const target = doc.tracks.find(t=>t.id===destination);
+    const image = type==='Overlay';
+    if (!asset?.url) return notify('Relink the source in Media Pool first.');
+    if (!target || target.locked) return notify('Choose an unlocked track.');
+    if (!Number.isFinite(start) || !Number.isFinite(end) || start<0 || end<=start ||
+        (!image && end>asset.duration+frame/2)) return notify('Check the source In and Out.');
+    const groupId = crypto.randomUUID();
+    const base = {assetKey:key,groupId,title,sin:start,sout:end,pin:at,pout:at+end-start};
+    const clip = {...base,id:groupId+'_media',trackId:target.id,kind:target.kind};
+    const added = [clip];
+    const tracks = [...doc.tracks];
+    const sequence = target.id==='V1';
+    const ripple = sequence && magnetic && doc.clips.some(c=>sequenceShot(c) && c.pin>=at-1e-5);
+    if (target.kind==='video' && !image && (sound ?? sequence)) {
+      let audio = tracks.find(t=>t.id==='A1');
+      const occupied = lane => doc.clips.some(c=>c.trackId===lane.id && c.pin<base.pout && c.pout>at);
+      if (audio?.locked || (audio && !ripple && occupied(audio))) {
+        audio = tracks.find(t=>t.custom && t.kind==='audio' && !t.locked && !occupied(t));
+        if (!audio) {
+          audio = newMediaTrack(tracks,'audio');
+          tracks.push(audio);
+        }
+      }
+      added.push({...base,id:groupId+'_audio',trackId:audio?.id || 'A1',kind:'audio'});
+    }
+    if (captions && asset.cues?.length) {
+      const source = {cues:asset.cues, words:asset.words, cueTime, cueText};
+      const card = {kind:'clip',cueRefs:asset.cues.map(c=>c.id)};
+      added.push(...cardSubtitles(card,source,clip));
+    }
+    const baseDoc = {...doc,tracks};
+    const next = insertAtCut(baseDoc,added,at,ripple ? end-start : 0);
+    if (next===baseDoc) return notify('The range is occupied or locked. Try a free track or another edit point.');
+    pause();
+    onCommit(next);
+    setSel(new Set([clip.id]));
+    setActive(clip.id);
+    previewTime(at);
+    revealTrack(target.id);
+  };
   const finishDrop = () => { dragging.current = null; setDrop(null); };
+  const scrollDuringDrop = e => {
+    if (!dragging.current) return;
+    const panel = timelineScroll.current;
+    const bounds = panel.getBoundingClientRect();
+    if (e.clientY > bounds.bottom-24) panel.scrollTop += 24;
+    else if (e.clientY < bounds.top+36) panel.scrollTop -= 24;
+    if (e.clientX > bounds.right-36) panel.scrollLeft += 32;
+    else if (e.clientX < bounds.left+(headW+24)*elScale(panel)) panel.scrollLeft -= 32;
+  };
   const cardDrop = (e, t, commit) => {
-    if (!dragging.current || t.locked) return;
-    const items = cards.filter(item=>dragging.current.includes(item.card.id));
-    if (!['V1','V2'].includes(t.id)) return;
+    const payload = dragging.current;
+    if (!payload) return;
+    const {asset, ids} = payload;
+    const items = ids ? cards.filter(item=>ids.includes(item.card.id)) : [];
+    const targeted = items.length && items.every(({card})=>storyDestination(card)===t.id);
+    const compatible = asset ? (t.kind==='video' && asset.type!=='Audio') ||
+      (t.kind==='audio' && asset.type!=='Overlay') : t.kind==='video' || targeted;
+    if (!compatible || t.locked) {
+      if (drop) setDrop(null);
+      return;
+    }
     e.preventDefault();
     const pos = xToTime(e.clientX);
-    const at = t.id === 'V1' ? mainCut(doc,pos) : maybeSnap(pos,doc,time,zoom,snapOn);
-    const targetTrack = t.id==='V1' && items.every(({card})=>storyDestination(card)==='V2') ? 'V2' : t.id;
-    if (!commit) return setDrop({track:targetTrack, at});
-    add(dragging.current, at, t.id);
+    const hasPicture = items.some(({card})=>card.col==='video' && card.kind!=='caption');
+    const cut = t.id==='V1' && (hasPicture || (asset && magnetic && pos<mainCut(doc)));
+    const at = cut ? mainCut(doc,pos) : maybeSnap(pos,doc,time,zoom,snapOn);
+    const toBroll = ids && t.id==='V1' && items
+      .every(({card})=>storyDestination(card)==='V2');
+    if (!commit) return setDrop({track:toBroll ? 'V2' : t.id, at});
+    if (asset) insertAsset(asset,at,t.id);
+    else add(ids,at,t.kind==='video' ? t.id : null);
     finishDrop();
+  };
+  const trackMenu = (e,track) => {
+    e.preventDefault();
+    onCtx({x:e.clientX,y:e.clientY,track});
   };
   const snap = (clip, edge, pos, ids) => {
     const result = maybeSnap(pos,doc,time,zoom,snapOn,ids);
@@ -7665,8 +7832,9 @@ function MultiTimeline({
   return (
     <div className="tlwrap cut-workspace">
       <div className="cut-top" style={{height:size+'%'}}>
-        <CardShelf {...{doc,cards,add,openPool,pause}} begin={ids=>dragging.current=ids} finish={finishDrop}
-          mediaForm={<TimelineInsert {...{ doc, media, activeAsset, time, onCommit }} />} />
+        <CardShelf {...{doc,cards,add,openPool,pause,libraryOpen,setLibraryOpen,notesOption,media,onImport,insertAsset}}
+          tracks={orderTracks(doc.tracks).map(t=>({...t,label:trackLabel(t)}))}
+          begin={ids=>dragging.current={ids}} beginAsset={asset=>dragging.current={asset}} finish={finishDrop}/>
         <div className="viewer">{player}</div>
         {inspect && selected && <aside className="cut-properties">
           <header><b>{selected.kind === 'note' ? 'Producer notes' : selected.kind === 'subtitle' ? 'Subtitle' : 'Clip properties'}</b>
@@ -7687,8 +7855,10 @@ function MultiTimeline({
         <button className="btn sm" title="Redo" aria-label="Redo" disabled={!canRedo} onClick={onRedo}><Redo2 size={15}/></button>
         <button className="btn sm" title="Split at playhead (B)" onClick={onRazor}><Scissors size={14}/> Split</button>
         <button className="btn sm" disabled={!sel.size} onClick={()=>onDelete(magnetic?'main':false)}><Trash2 size={14}/> Delete</button>
-        <button className="btn sm" aria-pressed={magnetic} title="Automatically close gaps on Main video" onClick={()=>setMagnetic(!magnetic)}>Magnetic</button>
-        <button className="btn sm" aria-pressed={snapOn} title="Snap to edits, speech and playhead (S)" onClick={()=>setSnapOn(!snapOn)}><Crosshair size={13}/> Snap</button>
+        <button className="btn sm" aria-pressed={magnetic} title="Move later shots when trimming, deleting or rearranging the main sequence" onClick={()=>setMagnetic(!magnetic)}>Auto ripple</button>
+        <button className="btn sm" aria-pressed={snapOn} title="Align to nearby cuts, speech and the playhead (S)" onClick={()=>setSnapOn(!snapOn)}><Crosshair size={13}/> Snap</button>
+        <button className="btn sm" onClick={()=>addTrack('video')}><Plus size={13}/> Video track</button>
+        <button className="btn sm" onClick={()=>addTrack('audio')}><Plus size={13}/> Audio track</button>
         <details className="cut-options"><summary>View ▾</summary><div>
           <label><input type="checkbox" checked={autoScroll} onChange={()=>setAutoScroll(!autoScroll)}/>Follow playhead</label>
           <label><input type="checkbox" checked={compact} onChange={()=>setCompact(!compact)}/>Compact tracks</label>
@@ -7708,11 +7878,11 @@ function MultiTimeline({
         <button className="btn sm" onClick={fitTimeline}>Fit</button>
       </div>
       {hint && <span className="cut-hint" style={{left:hint.x/elScale(lanesRef.current)+8,top:hint.y/elScale(lanesRef.current)-38}}>{hint.text}</span>}
-      <div ref={timelineScroll} aria-label="Multi-Timeline tracks" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "auto", alignItems: "flex-start" }}>
+      <div ref={timelineScroll} onDragOver={scrollDuringDrop} aria-label="Multi-Timeline tracks" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "auto", alignItems: "flex-start" }}>
         <div style={{ width: headW, flex: "0 0 auto", position: "sticky", left: 0, zIndex: 10, background: "var(--bay2)", borderRight: "1px solid var(--rule)", overflow: "hidden" }}>
           <div className="cut-time">{tc(time)}</div>
           {ordered.map((t) => (
-            <TrackHead key={t.id} t={t} height={laneHeight(t)} soloed={soloed} onPatch={(p) => onPatchTrack(t.id, p)} />
+            <TrackHead key={t.id} onContextMenu={e=>trackMenu(e,t)} t={t} height={laneHeight(t)} soloed={soloed} onPatch={(p) => onPatchTrack(t.id, p)} />
           ))}
         </div>
 
@@ -7725,18 +7895,18 @@ function MultiTimeline({
                 const dim = t.locked || (t.kind === "audio" && (t.muted || (soloed && !t.solo))) ||
                   (t.kind !== "audio" && t.visible === false);
                 return (
-                  <div key={t.id} data-track-id={t.id} onMouseDown={(e) => laneDown(e, t)}
+                  <div key={t.id} data-track-id={t.id} onContextMenu={e=>trackMenu(e,t)} onMouseDown={(e) => laneDown(e, t)}
                     onDragOver={e=>cardDrop(e,t,false)} onDrop={e=>cardDrop(e,t,true)}
                     style={{ position: "relative", height: h, borderBottom: "1px solid var(--rule)",
                       background: t.id === "V1" ? "#e3e9ef" : "#f1f4f6", opacity: dim ? 0.4 : 1 }}>
-                    {t.id==='V1' && !doc.clips.some(c=>c.trackId==='V1') && <div className="cut-empty">Drop a Story card here or use + to add it</div>}
+                    {t.id==='V1' && !doc.clips.some(c=>c.trackId==='V1') && <div className="cut-empty">Drop a clip here or use + to add it</div>}
                     {drop?.track === t.id && <div className="cut-drop" style={{left:drop.at*zoom}}/>}
                     {doc.clips.filter((c) => c.trackId === t.id).map((c) => (
                       <div key={c.id} className="mtlclip" data-mini={clipDur(c)*zoom<38} data-multi-id={c.id} data-collab-kind="multi" data-collab-id={c.id} data-collab-asset={c.assetKey||''} data-collab-start={c.pin} data-collab-end={c.pout}
                         title={c.kind==='note' ? (c.text || c.title) : `${c.title || t.kind} · ${media[c.assetKey]?.name || 'No source'}\nTimeline ${tc(c.pin)} → ${tc(c.pout)}\nSource ${tc(c.sin)} → ${tc(c.sout)}${t.locked ? '\nTrack locked' : '\nDrag to move; drag either edge to trim'}`}
                         onMouseDown={(e) => clipDown(e, c, "move")}
                         onDoubleClick={e=>{if(independentText(c)){setInspect(true);requestAnimationFrame(()=>document.querySelector('.cut-caption textarea')?.focus());}}}
-                        onContextMenu={(e) => { e.preventDefault(); onCtx({ x: e.clientX, y: e.clientY, clip: c }); }}
+                        onContextMenu={(e) => { e.preventDefault(); e.stopPropagation(); onCtx({ x: e.clientX, y: e.clientY, clip: c }); }}
                         style={{
                           position: "absolute", left: c.pin * zoom, width: Math.max(clipDur(c) * zoom, 6),
                           top: 2, bottom: 2, background: trackColor(t), borderRadius: 5, color: t.kind==="subtitle"?"#402a08":"white",
@@ -7745,7 +7915,8 @@ function MultiTimeline({
                           overflow: "hidden", cursor: "grab", fontSize: 11,
                         }}>
                         {!compact && !t.collapsed && c.kind==='video' && clipDur(c)*zoom>44 &&
-                          <Filmstrip url={media[c.assetKey]?.url} start={c.sin} end={c.sout} count={Math.min(12,Math.max(1,Math.round(clipDur(c)*zoom/95)))}/>}
+                          (media[c.assetKey]?.mediaKind==='image' ? <img src={media[c.assetKey]?.url} alt="" style={{height:'100%',position:'absolute',right:0,opacity:.65,pointerEvents:'none'}}/> :
+                          <Filmstrip url={media[c.assetKey]?.url} start={c.sin} end={c.sout} count={Math.min(12,Math.max(1,Math.round(clipDur(c)*zoom/95)))}/>)}
                         <ReviewHint kind="multi" id={c.id} assetKey={c.assetKey} />
                         <div className="tlh l" onMouseDown={(e) => clipDown(e, c, "l")} />
                         <div style={{ padding: t.collapsed ? "1px 8px" : "3px 9px", whiteSpace: "nowrap", pointerEvents: "none",
@@ -7774,12 +7945,13 @@ function MultiTimeline({
 
       <div className="tlstat">{selected ? (selected.kind==='note' ? 'Producer notes stay off screen · Drag to move or trim · Double-click to edit' : selected.kind==='subtitle' ? 'Drag either edge to time the subtitle · Double-click to edit text' :
         'Drag to move · Drag edges to trim · Alt + arrows adjusts In · Shift + arrows adjusts Out') :
-        'Drag Story cards between clips · Drop on B-roll for a silent cutaway · B to split · F to fit'} · {clock(dur)}</div>
+        (libraryOpen ? 'Drag video above Main for an overlay · Drop audio on Music, Voice-over or Effects' :
+        'Drag Story cards between shots · B-roll keeps linked subtitles · B to split · F to fit')} · {clock(dur)}</div>
     </div>
   );
 }
 
-function TrackHead({ t, height, soloed, onPatch }) {
+function TrackHead({ t, height, soloed, onPatch, onContextMenu }) {
   const mini = (label, on, act, title) => (
     <button title={`${title} · ${t.name}`} aria-label={`${title} ${t.name}`} aria-pressed={!!on} onClick={() => onPatch(act)}
       style={{ width: 17, height: 16, borderRadius: 3, fontSize: 9, fontFamily: "var(--mono)",
@@ -7787,7 +7959,7 @@ function TrackHead({ t, height, soloed, onPatch }) {
         color: on ? "#06181C" : "var(--chrome-dim)", fontWeight: on ? 700 : 400 }}>{label}</button>
   );
   return (
-    <div style={{ height: height || trackH(t), borderBottom: "1px solid var(--rule)", display: "flex",
+    <div data-track-head={t.id} onContextMenu={onContextMenu} style={{ height: height || trackH(t), borderBottom: "1px solid var(--rule)", display: "flex",
       alignItems: "center", gap: 4, padding: "0 6px", opacity: t.locked ? 0.6 : 1 }}>
       <button onClick={() => onPatch({ collapsed: !t.collapsed })} title={t.collapsed ? "Expand" : "Collapse"}
         style={{ color: "var(--chrome-dim)", fontSize: 9 }}>{t.collapsed ? "▸" : "▾"}</button>

@@ -1,4 +1,28 @@
 // Timeline positions are seconds; media plays at its original speed.
+export function defaultTracks() {
+  return [
+    { id: "V2", kind: "video", name: "V2", height: 46, collapsed: false, locked: false, visible: true },
+    { id: "V1", kind: "video", name: "V1", height: 46, collapsed: false, locked: false, visible: true },
+    { id: "A1", kind: "audio", name: "A1 Sync", height: 38, muted: false, solo: false, locked: false },
+    { id: "A2", kind: "audio", name: "A2 SFX", height: 32, muted: false, solo: false, locked: false },
+    { id: "A3", kind: "audio", name: "A3 VO", height: 32, muted: false, solo: false, locked: false },
+    { id: "A4", kind: "audio", name: "A4 Music", height: 32, muted: false, solo: false, locked: false },
+    { id: "SUB", kind: "subtitle", name: "Subtitle", language: "EN", height: 26, locked: false, visible: true },
+    { id: "OVL", kind: "overlay", name: "Overlay", height: 26, locked: false, visible: true },
+  ];
+}
+
+// Keep user-created tracks distinct from the reserved Story destinations.
+export function newMediaTrack(tracks, kind) {
+  const missing = defaultTracks().find(t=>t.kind===kind && !tracks.some(existing=>existing.id===t.id));
+  if (missing) return {...missing,custom:true};
+  const prefix = kind === 'video' ? 'V' : 'A';
+  let number = kind === 'video' ? 3 : 5;
+  while (tracks.some(t => t.id === prefix + number)) number++;
+  const id = prefix + number;
+  return { id, name:id, kind, height:kind === 'video' ? 46 : 32, visible:true, custom:true };
+}
+
 export const FRAME = 1 / 25;
 export const activeAt = (clip, time) => time >= clip.pin && time < clip.pout;
 export const sourceTime = (clip, time) => (clip.sin || 0) + time - clip.pin;
@@ -78,7 +102,8 @@ export function trimClips(doc, id, edge, delta, media = {}, magnetic = false) {
     } else {
       low = Math.max(low, FRAME - (c.pout - c.pin));
       // Until metadata is available, never extend past the known source out.
-      high = Math.min(high, (media[c.assetKey]?.duration ?? c.sout) - c.sout);
+      if (media[c.assetKey]?.mediaKind !== 'image')
+        high = Math.min(high, (media[c.assetKey]?.duration ?? c.sout) - c.sout);
     }
   }
   delta = Math.max(low, Math.min(high, delta));
@@ -196,7 +221,41 @@ export function mainCut(doc, time = Infinity) {
 
 export function insertAtCut(doc, added, at, duration) {
   const shifts = new Map(mainClips(doc).filter(c => c.pin >= at - 1e-5).map(c => [c.id, duration]));
-  return shiftMain(doc, [...doc.clips, ...added], shifts, new Set(added.map(c => c.id)));
+  const ripple = duration > 0 && shifts.size > 0;
+  const shifted = ripple ? shiftMain(doc, doc.clips, shifts) : doc;
+  if (ripple && shifted === doc) return doc;
+
+  // Allocate captions after the ripple so only true overlaps need another lane.
+  const tracks = [...shifted.tracks];
+  const clips = [...shifted.clips];
+  const defaults = defaultTracks();
+  for (const item of added) {
+    let track = tracks.find(t => t.id === item.trackId);
+    if (!track) {
+      track = defaults.find(t => t.id === item.trackId);
+      if (!track) return doc;
+      tracks.push(track);
+    }
+    if (independentText(item) || item.kind === 'overlay') {
+      const free = lane => !lane.locked && !clips.some(c =>
+        c.trackId === lane.id && c.pin < item.pout - 1e-5 && item.pin < c.pout - 1e-5);
+      if (!free(track)) {
+        const primary = tracks.find(t => t.kind === item.kind && !t.id.includes('_')) || track;
+        track = tracks.find(t => t.kind === item.kind && free(t));
+        if (!track) {
+          let index = 2;
+          while (tracks.some(t => t.id === primary.id+'_'+index)) index++;
+          track = { ...primary, id:primary.id+'_'+index, name:primary.name+' '+index,
+            locked:false, visible:true, collapsed:false };
+          tracks.push(track);
+        }
+      }
+    }
+    if (track.locked || track.kind !== item.kind) return doc;
+    clips.push(track.id === item.trackId ? item : { ...item, trackId:track.id });
+  }
+  if (hasCollisions(clips, new Set(added.map(c => c.id)))) return doc;
+  return { ...shifted, tracks, clips };
 }
 
 export function reorderMain(doc, id, at) {

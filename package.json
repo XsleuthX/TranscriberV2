@@ -13,6 +13,7 @@
     "start": "node server/index.js",
     "test:hosting-browser": "node tests/hosting-browser.mjs",
     "test:transcription-browser": "node tests/transcription-browser.mjs",
+    "test:editor-browser": "node tests/editor-browser.mjs",
     "test:editing-browser": "node tests/editing-browser.mjs",
     "test:review-browser": "node tests/review-browser.mjs",
     "test:story-review-browser": "node tests/story-review-browser.mjs",

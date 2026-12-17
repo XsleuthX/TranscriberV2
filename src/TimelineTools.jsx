@@ -1,5 +1,6 @@
 import React, { memo, useEffect, useRef, useState } from 'react';
 import { Check, FileText, GripVertical, Maximize2, Minimize2, Play, Plus, Search, X } from 'lucide-react';
+import MediaLibrary from './MediaLibrary.jsx';
 import { FRAME, mergeSubtitle, storyDestination } from './timeline.js';
 
 const labels = { NOTES:'Producer notes', V1:'Main video', V2:'B-roll', A1:'Original', A2:'Effects', A3:'Voice-over', A4:'Music', SUB:'Subtitles', OVL:'Overlay' };
@@ -65,17 +66,57 @@ function Preview({ item, close }) {
   const {asset, start, end, card} = item;
   return <div className="cut-preview">
     <button onClick={close} aria-label="Close preview"><X size={16}/></button>
-    <video autoPlay controls playsInline src={asset.url} aria-label={card.title}
+     {item.type==='Overlay' ? <img alt={item.title} src={asset.url}/> :
+    <video autoPlay controls playsInline src={asset.url} aria-label={card?.title || item.title}
       onLoadedMetadata={e => e.target.currentTime = start}
       onPlay={e => { if (e.target.currentTime >= end) e.target.currentTime = start; }}
-      onTimeUpdate={e => { if (e.target.currentTime >= end) e.target.pause(); }}/>
+      onTimeUpdate={e => { if (e.target.currentTime >= end) e.target.pause(); }}/>}
   </div>;
 }
 
-export function CardShelf({ doc, cards, add, begin, finish, mediaForm, openPool, pause }) {
-  const [tab, setTab] = useState(cards.length ? 'Story cards' : 'Media');
+export function CardShelf({doc, cards, add, begin, finish, openPool, pause, libraryOpen, setLibraryOpen,
+  notesOption, media, tracks, onImport, insertAsset, beginAsset}) {
+  const tab = libraryOpen ? 'Media library' : 'Story cards';
   const [floating, setFloating] = useState(false);
   const [position, setPosition] = useState({left:12, top:8});
+  const [panelSize, setPanelSize] = useState({});
+  const shelf = useRef(null);
+  useEffect(() => {
+    if (!floating) return;
+    const el = shelf.current;
+    const parent = el.offsetParent;
+    const observer = new ResizeObserver(() => {
+      setPosition(p=>({
+        left:Math.max(0,Math.min(p.left,parent.clientWidth-el.offsetWidth)),
+        top:Math.max(0,Math.min(p.top,parent.clientHeight-el.offsetHeight))
+      }));
+    });
+    observer.observe(parent);
+    observer.observe(el);
+    return ()=>observer.disconnect();
+  },[floating]);
+  const resize = e => {
+    if (e.button !== 0) return;
+    e.preventDefault();
+    const el = shelf.current;
+    const parent = el.offsetParent;
+    const scale = el.getBoundingClientRect().width / el.offsetWidth;
+    const startWidth = el.offsetWidth, startHeight = el.offsetHeight;
+    const move = m => setPanelSize({
+      width:Math.min(parent.clientWidth-position.left, Math.max(285,startWidth+(m.clientX-e.clientX)/scale)),
+      height:Math.min(parent.clientHeight-position.top, Math.max(212,startHeight+(m.clientY-e.clientY)/scale))
+    });
+    const end = () => {
+      window.removeEventListener('pointermove',move);
+      window.removeEventListener('pointerup',end);
+      window.removeEventListener('pointercancel',end);
+      window.removeEventListener('blur',end);
+    };
+    window.addEventListener('pointermove',move);
+    window.addEventListener('pointerup',end);
+    window.addEventListener('pointercancel',end);
+    window.addEventListener('blur',end);
+  };
   const [filter, setFilter] = useState('All');
   const [query, setQuery] = useState('');
   const [picked, setPicked] = useState([]);
@@ -102,22 +143,24 @@ export function CardShelf({ doc, cards, add, begin, finish, mediaForm, openPool,
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', () => window.removeEventListener('mousemove', move), {once:true});
   };
-  return <aside className={'cut-shelf' + (floating ? ' floating' : '')} style={floating ? position : undefined}>
+  return <aside ref={shelf} className={'cut-shelf' + (floating ? ' floating' : '')} style={floating ? {...position,...panelSize} : undefined}>
     <header>
-      {['Story cards','Media'].map(name => <button key={name} aria-pressed={tab===name} onClick={() => {setTab(name);setPreview(null);}}>{name}</button>)}
+      {['Story cards','Media library'].map(name => <button key={name} aria-pressed={tab===name} onClick={() => {setLibraryOpen(name==='Media library');setPreview(null);}}>{name}</button>)}
       <span onMouseDown={drag}>{floating && <GripVertical size={14}/>}</span>
       <button title={floating ? 'Dock panel' : 'Float panel'} onClick={() => {setPosition({left:12, top:8});setFloating(!floating);}}>
         {floating ? <Minimize2 size={15}/> : <Maximize2 size={15}/>}
       </button>
     </header>
-    {tab === 'Media' ? <div className="cut-media">{mediaForm}</div> : <>
+    {preview && <Preview key={preview.id || preview.card.id} item={preview} close={()=>setPreview(null)}/>}
+    {libraryOpen ? <MediaLibrary {...{media,tracks,onImport,finish,Filmstrip}} insert={insertAsset}
+      begin={beginAsset} relink={openPool} preview={item=>{pause();setPreview(item);}}/> : <>
       <div className="cut-search">
         <Search size={15}/><input aria-label="Search Story cards" placeholder="Search Story cards" value={query} onChange={e=>setQuery(e.target.value)}/>
         <select value={filter} aria-label="Filter Story cards" onChange={e=>setFilter(e.target.value)}>
           {['All','Video','Unused','Interview','B-roll','With notes','Narration','Planned'].map(x=><option key={x}>{x}</option>)}
         </select>
       </div>
-      {preview && <Preview key={preview.card.id} item={preview} close={()=>setPreview(null)}/>}
+      {notesOption}
       <div className="cut-list">
         {!matching.length && <p>{cards.length ? 'No matching cards.' : 'Create cards in Story or add footage from Media.'}</p>}
         {matching.map(item => {
@@ -149,8 +192,13 @@ export function CardShelf({ doc, cards, add, begin, finish, mediaForm, openPool,
         <button className="btn sm pri" onClick={()=>{if(add(picked))setPicked([]);}}>Add selected ({picked.length})</button>
         <button className="btn sm" onClick={()=>setPicked([])}>Clear</button></> :
         <button className="btn sm pri" disabled={!cards.length} onClick={()=>add()}>Build from Story</button>)}
-      <button className="btn sm" onClick={openPool}>Add media</button>
+      {libraryOpen && <label className="btn sm pri"><Plus size={14}/> Add media
+        <input type="file" multiple accept="video/*,audio/*" hidden
+          onChange={e=>{onImport(e.target.files);e.target.value='';}}/>
+      </label>}
+      <button className="btn sm" onClick={openPool}>{libraryOpen ? 'Media Pool' : 'Add media'}</button>
     </footer>
+    {floating && <span className="shelf-resize" title="Drag to resize panel" onPointerDown={resize}/>}
   </aside>;
 }
 

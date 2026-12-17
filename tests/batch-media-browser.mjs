@@ -32,12 +32,29 @@ try {
  await page.getByRole('button',{name:'Done',exact:true}).click();
  await page.locator('.drawer-tab button[title="Transcribe"]').click();
  await page.getByRole('button',{name:'OpenAI',exact:true}).click();
- const panel=page.getByLabel('Batch transcription',{exact:true});await panel.locator('summary').click();
+ await page.evaluate(()=>{
+   window.savedTranscripts={'batch-00 - Transcript.txt':'Earlier export'};
+   window.showDirectoryPicker=async()=>({
+     name:'Transcripts',
+     async getFileHandle(name,options) {
+       if (!(name in window.savedTranscripts) && !options?.create) throw new DOMException('Missing','NotFoundError');
+       return {createWritable:async()=>({
+         write:async text=>{window.savedTranscripts[name]=text;},close:async()=>{}
+       })};
+     }
+   });
+ });
+ await page.getByRole('button',{name:'Batch transcribe media'}).click();
+ const panel=page.getByRole('dialog',{name:'Batch transcription',exact:true});
  await panel.getByRole('button',{name:'Start batch transcription',exact:true}).click();
  const results=page.getByLabel('Batch transcription results',{exact:true});
  await expect.poll(async()=>await results.locator('p').filter({hasText:': completed'}).count(),{timeout:30000}).toBe(13);
  await expect(results).toContainText('batch-03.mp4: failed');expect(calls.length).toBe(14);
  await expect.poll(async()=>Object.values((await read()).media).filter(m=>m.name.startsWith('batch-')&&!m.name.includes('03')&&m.cues.length>0).length).toBe(13);
+ const files=await page.evaluate(()=>window.savedTranscripts);
+ expect(Object.keys(files)).toHaveLength(14);
+ expect(files['batch-00 - Transcript.txt']).toBe('Earlier export');
+ expect(files['batch-00 - Transcript (2).txt']).toContain('Complete source transcript');
  let doc=await read();
  // Existing transcripts are excluded unless replacement is explicitly enabled.
  await expect(panel.getByLabel('Batch source batch-00.mp4',{exact:true})).toBeDisabled();

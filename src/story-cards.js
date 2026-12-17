@@ -62,7 +62,7 @@ export function producerNotes({visual='',sound='',edit=''}) {
 // Clip boundaries restrict the *visible* portion of a source cue. The cue itself
 // keeps its original ID and timing, including when it spans several shots.
 export function dialogueSlices(card, cues, words, bounds, cueTime, cueText) {
-  if (!isSourceCard(card) && !(card.kind==='vo' && card.captions)) return [];
+  if (!canLinkDialogue(card) || (card.kind==='vo' && !card.captions)) return [];
   const ids = new Set((card.cueRefs || []).map(id=>id.replace(/_B$/,'')));
   const result = [];
   for (const cue of cues) {

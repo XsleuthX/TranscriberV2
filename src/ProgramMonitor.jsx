@@ -24,7 +24,7 @@ function Layer({ clip, url, time, playing, rate, volume, muted, audio, register,
     onLoadedMetadata={e => { onMetadata(clip.assetKey, e.currentTarget.duration); sync(); }} onCanPlay={sync}
     onError={() => onError('Source unavailable or unsupported. Reconnect Iconik or relink the local file in Media Pool.')}
     style={audio ? { display: 'none' } : { position: 'absolute', inset: 0, width: '100%', height: '100%',
-      objectFit: 'contain', background: '#000', opacity: clip.opacity ?? 1,
+      objectFit: 'contain', background: 'transparent', opacity: clip.opacity ?? 1,
       transform: `translate(${clip.x || 0}%, ${clip.y || 0}%) scale(${clip.scale ?? 1})` }} />;
 }
 
@@ -44,7 +44,7 @@ export default function ProgramMonitor({ openPool, doc, media, time, playing, ra
     const tick = now => {
       const s = latest.current;
       const visible = programClips(s.doc, s.time);
-      const layers = [...visible.video, ...visible.audio];
+      const layers = [...visible.video, ...visible.audio].filter(c=>s.media[c.assetKey]?.mediaKind!=='image');
       const missing = layers.some(c => !s.media[c.assetKey]?.url);
       if (missing) { fail('Timeline source is offline. Relink it or reconnect Iconik in Media Pool.'); return; }
       const waiting = layers.some(c => {
@@ -69,8 +69,16 @@ export default function ProgramMonitor({ openPool, doc, media, time, playing, ra
   const captions = active.text.filter(c => c.kind === 'subtitle');
   const offline = [...active.video,...active.audio].some(c => !media[c.assetKey]?.url);
   return <div className="vstage" aria-label="Program monitor" style={{ background: '#000', overflow: 'hidden' }}>
-    {active.video.map(c => media[c.assetKey]?.url && <Layer key={c.id} clip={c} url={media[c.assetKey].url}
-      {...{ time, playing, rate, volume, muted, register, onMetadata }} onError={fail} />)}
+    {active.video.map(c => {
+      const asset = media[c.assetKey];
+      if (!asset?.url) return null;
+      if (asset.mediaKind==='image') return <img key={c.id} alt={c.title} src={asset.url}
+        onError={()=>fail('Image unavailable. Relink it in Media Pool.')}
+        style={{position:'absolute',inset:0,width:'100%',height:'100%',objectFit:'contain',
+          opacity:c.opacity ?? 1,transform:`translate(${c.x || 0}%, ${c.y || 0}%) scale(${c.scale ?? 1})`}}/>;
+      return <Layer key={c.id} clip={c} url={asset.url}
+        {...{time,playing,rate,volume,muted,register,onMetadata}} onError={fail}/>;
+    })}
     {active.audio.map(c => media[c.assetKey]?.url && <Layer key={c.id} audio clip={c} url={media[c.assetKey].url}
       {...{ time, playing, rate, volume, muted, register, onMetadata }} onError={fail} />)}
     {active.text.filter(c => c.kind === 'overlay').map(c => <div key={c.id}
