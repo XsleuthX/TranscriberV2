@@ -20,6 +20,58 @@ function captionProfile(text, profile) {
   const chinese = profile.locale !== 'ja' && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
   return {...profile,cjk:true,chinese,maxChars:Math.min(profile.maxChars || 24,chinese?18:24),targetCps:7};
 }
+// A pause is a hint about phrase structure. Keep verified word anchors
+// intact. Only estimated boundaries may move a few frames into a nearby lull.
+function localPause(activity,t) {
+  if(!activity?.rms?.length)return null;
+  const {rms,step,threshold}=activity;
+  const centre=Math.floor(t/step), radius=Math.ceil(.75/step);
+  let peak=0;
+  for(let i=Math.max(0,centre-radius);i<Math.min(rms.length,centre+radius);i++)peak=Math.max(peak,rms[i]);
+  const limit=Math.min(threshold*.76,peak*.21);
+  let best=null;
+  for(let i=Math.max(0,centre-radius);i<Math.min(rms.length,centre+radius);){
+    if(rms[i]>=limit){i++;continue;}
+    const a=i;
+    while(i<rms.length && i<centre+radius && rms[i]<limit)i++;
+    const duration=(i-a)*step, mid=(i+a)*step/2;
+    const distance=Math.abs(t-mid);
+    if(duration<.19 || distance>.45)continue;
+    const score=Math.min(1,duration/.46)*(1-distance/.5);
+    if(!best || score>best.score)best={mid,score};
+  }
+  return best;
+}
+
+// Use the original provider spans instead of spreading time uniformly over
+// an entire merged paragraph when the word stream does not match the text.
+function segmentClock(segment,letters,profile) {
+  const linear=n=>segment.start+(segment.end-segment.start)*n/letters;
+  if(!profile.chinese || !profile.activity)return linear;
+  const points=[{n:0,t:segment.start}];
+  if(speechText(segment.text).length===letters)for(const p of segment.knots||[]){
+    if(p.n>points.at(-1).n && p.n<letters && p.t>points.at(-1).t && p.t<segment.end)points.push(p);
+  }
+  points.push({n:letters,t:segment.end});
+  return n=>{
+    for(let i=1;i<points.length;i++){
+      const a=points[i-1],b=points[i];
+      if(n<=b.n)return a.t+(b.t-a.t)*(n-a.n)/(b.n-a.n);
+    }
+    return segment.end;
+  };
+}
+
+// Protect common multiword expressions that word-level segmentation alone
+// may split. The project glossary still protects names and specialist terms.
+const phrases = [
+  '深思熟虑','深思熟慮','处变不惊','處變不驚','不知不觉','不言而喻','不可或缺','理所当然','毫无疑问','与此同时','换句话说',
+  '外来势力','外來勢力','国际舞台','國際舞台','国际秩序','国家利益','核心利益','国家安全','世界各地','国际社会','国际关系',
+  '同一套','同一种','同一个','同一份','身份认同','社会结构','扩大合作','直接和间接','直接或间接','安全和稳定','广交朋友','不复存在',
+  '公共产品','公共服务','人工智能','信息安全','视频报道','新闻报道','视频报导','新聞報道','经济发展','社会发展','清醒的判断',
+  '越来越多','越来越少','越来越大','越来越好','不得不','换言之','这意味着','这就是','这并不代表','多边主义','多元文化',
+];
+
 function chineseCut(units, end) {
   const tail=units[end-1].text, head=units[end].text;
   if (punctuation.test(tail)) return -5;
@@ -37,14 +89,33 @@ function chineseCut(units, end) {
   if (/(?:一|两|[零二三四五六七八九十百千万\d])$/u.test(left) && /^[个只条则万亿种名年月日次秒分时点]/u.test(right)) score+=12;
   if (/^[，。！？、：；）》」”]/u.test(right) || /[（《「“]$/u.test(left)) score+=20;
   // Parallel constructions often repeat the object as the next subject.
-  if (left.length>=2 && left.slice(-2)===right.slice(0,2)) score-=16;
+  if (left.length>=2 && left.slice(-2)===right.slice(0,2)) return -16;
   if (/^是[^否]/u.test(right)) score-=4;
   if (/^.{2}(?:不敢|不能|不愿|不想|必须|需要|将会)/u.test(right)) score-=3;
   if (/(?:有的|或者|一定|不一定|判断|影响|表示|说明|认为|意思|仍然|需要|就是)$/u.test(left) && /^是/u.test(right)) score+=6;
   if (/^(?:有的时候|这意味着|是因为|我们必须|因此|但是|而且|也为)/u.test(right)) score-=5;
   if (/^.{1,4}越/u.test(right) && /越.{1,3}$/u.test(left)) score-=6;
   if (/^(?:不敢|向来|已经|仍然|必须|可以|需要|可能)/u.test(right)) score+=3;
-  return score;
+  // A new subject or predicate often starts a clause, even without commas.
+  if (/^(?:国际舞台|各国|国家之间|动员|了解|追求|把握|或是|向我们|因此|但是|因为|繁荣和|是更加|之所以|增强了|最近|同一|提供|只能|随后|目前|当时|此外|为此|预计|同时|但这)/u.test(right)) score-=6;
+  if (/(?:更多|高度|外来|之所以|一些|这意味着|这说明|这表示|也就是|这样的|自己的|这种|这些|这个问题的|正在|保持|导致|以及|已经|或者是|更加|针对|对于|仍然|不得不在)$/u.test(left)) score+=10;
+  if (/^(?:自己的|他们的|我们的|这[个种样]|对于|如何|或是说|例如)/u.test(right) && /(?:追求|保护|维护|把握|进行|坚持|支持|扩大|推动|有些|一些|各国|了解)$/u.test(left)) score+=12;
+  if (/^(?:因为|如果|但是|所以|这意味着|因此|我们|他们|我国|各国)/u.test(right) && /(?:的|了|后|时|中|者|们|国|数|题|性)$/u.test(left)) score-=5;
+  if (/(?:们|这|所|各|如|多|有|在|与|从|须|向)$/u.test(left) && /^(?:一个|一种|我们|他们|这样|大家)/u.test(right)) score+=7;
+  if (/(?:同|靠|一[个份次家项位只条张篇场种则套]|希望|能够|了解|维护好|属于|致力于|拥有|扩大|认为|指出|抵御|涉及|受到|增强了|必须|保护|来自|面对着|采取|直接和|间接和)$/u.test(left)) score+=10;
+  if (/^(?:而言|来说|之间|以及其|的发展|和间接|与间接)/u.test(right)) score+=13;
+  if (/^(?:和|与|及|或)[^者是]/u.test(right))score+=10;
+  if (/^(?:最近|更要|便对|了解|只能|但是|同一|动员|增强了)/u.test(right))score-=4;
+  if (/(?:而言|来说|之后|以后|之前|以来|过后|当中|之下|的时候|情况下)$/u.test(left))score-=4;
+  if (/^(?:对于|对|向|在|和|为)$/u.test(tail) && !/\s$/u.test(tail))score+=7;
+  // One strong cue to a break should not win repeatedly when the same
+  // connector matches several grammatical patterns.
+  if (/(?:有时|有时候|如今|然而|目前|同时|既然|因此|于是|这意味着|这说明|缺乏|符合|具有|尽管|依然|维护|必须|拥有|需要|之所以|一个|遭到|针对|不少|其中一个)$/u.test(left)) return Math.max(12,score);
+  if (/^(?:如今|正在|仍然|还在|此时)/u.test(right) && /(?:舞台|社会|经济|市场|形势|国家|我们|他们|局势)$/u.test(left))score+=12;
+  if (/^(?:已经|早已|现在|开始|正在)/u.test(right) && /(?:益|任|务|求|事|题|工作|政策)$/u.test(left))score-=7;
+  if (/^(?:之间|之中|方面|之内|以内|以外|以上|以往|以下)/u.test(right))score+=5;
+  if (/^(?:有时|有时候|正因如此|这时候|这时|接下来|与此同时|后来|最终|还有|另外)/u.test(right))score-=7;
+  return Math.max(-10,score);
 }
 
 function bestBreaks(units, profile) {
@@ -63,7 +134,12 @@ function bestBreaks(units, profile) {
     if (!mandatory) {
       const ahead = next.text.trim();
       penalty = punctuation.test(tail) || /[–—]$/u.test(tail) ? 0 : 5;
-      if (profile.chinese) penalty=last.insideWord ? 50 : chineseCut(units,end);
+      if (profile.chinese) {
+        penalty=last.insideWord ? 50 : chineseCut(units,end);
+        const pause=localPause(profile.activity,(last.e+next.s)/2);
+        if(pause)penalty-=pause.score*7;
+        if(last.providerEnd)penalty-=1.25;
+      }
       else if (!profile.cjk) {
         if (weakEnd.test(tail)) penalty += 6;
         if (clauseStart.test(ahead)) penalty -= 3;
@@ -96,8 +172,9 @@ function bestBreaks(units, profile) {
       const overTime = Math.max(0, duration - (profile.maxDur || 5.5));
       const fast = Math.max(0, chars / duration / (profile.targetCps || 17) - 1);
       const target = Math.min(11,max);
-      const shape = profile.chinese ? 0.145*(chars-target)**2 + 0.12*Math.max(0,chars-14)**2 + .75*Math.max(0,duration-3.5)**2 : 0;
-      const score = cost[start] + (profile.chinese ? 2.4+shape : 5) + penalty + (orphan ? 18 : 0) +
+      const shape = profile.chinese ? 0.105*(chars-target)**2 + 0.04*Math.max(0,chars-14)**2 + .75*Math.max(0,duration-3.5)**2 : 0;
+      const stub=profile.chinese && chars<=5 && !punctuation.test(tail) && !mandatory && (chars<=4 || penalty>=-5) ? 9 : 0;
+      const score = cost[start] + (profile.chinese ? 3.4+shape+stub : 5) + penalty + (orphan ? 18 : 0) +
         (duration < .6 ? 12 : 0) + overflow * overflow * 70 + overTime * overTime * 5 +
         2 * (1 - chars / max) ** 2 + Math.min(8, fast * fast * 3);
       if (score < cost[end]) {
@@ -118,10 +195,10 @@ function captionPieces(text, terms, segment, mine, reconciled, profile) {
     total += speechText(word.t).length;
     boundaries.set(total, index);
   });
-  const tokens = lexicalTokens(text, terms);
+  const tokens = lexicalTokens(text, profile.chinese ? [...terms,...phrases] : terms);
   const units = [];
   const letters = speechText(text).length || 1;
-  const estimate = offset => segment.start + (segment.end - segment.start) * offset / letters;
+  const estimate = segmentClock(segment,letters,profile);
   let done = 0, buffer = '', start = 0, firstWord = 0;
   for (const token of tokens) {
     buffer += token;
@@ -129,7 +206,7 @@ function captionPieces(text, terms, segment, mine, reconciled, profile) {
     if (reconciled && !boundaries.has(done)) continue;
     const lastWord = boundaries.get(done);
     const first = mine[firstWord];
-    units.push({text:buffer, chars:length(buffer), words:buffer.trim().split(/\s+/).length,
+    units.push({text:buffer, providerEnd:profile.chinese && segment.knots?.some(p=>p.n===done), chars:length(buffer), words:buffer.trim().split(/\s+/).length,
       s:reconciled ? first?.s ?? segment.start : estimate(start),
       e:reconciled ? mine[lastWord].e : estimate(done), sp:reconciled ? first?.sp : undefined});
     start = done;
@@ -284,7 +361,7 @@ function lexicalTokens(text, terms) {
   }
   return tokens;
 }
-export function coalesceSegmentFragments(segments, terms = []) {
+export function coalesceSegmentFragments(segments, terms = [], activity=null) {
   const result=[];
   for(const source of [...segments].sort((a,b)=>a.start-b.start)) {
     const s={...source}, prev=result.at(-1);
@@ -315,8 +392,13 @@ export function coalesceSegmentFragments(segments, terms = []) {
       prev.end=Math.max(prev.end,s.end);
       continue;
     }
+    const longRun=activity && prev && /\p{Script=Han}/u.test(s.text) && /\p{Script=Han}/u.test(prev.text);
     const listItem=prev && commaEnd.test(prev.text) && /^\s*[\p{L}-]+,\s*$/u.test(s.text);
-    if(prev && s.start-prev.end>=-.05 && s.start-prev.end<=(listItem ? 1 : .25) && s.end-prev.start<=20 &&
+    // Leave room for a final coordinated phrase when a buffer is full.
+    const continuationTail=longRun && /^[和与及]/u.test(s.text);
+    const groupLimit=continuationTail?41:longRun?36:20;
+    const textLimit=continuationTail?155:longRun?120:55;
+    if(prev && s.start-prev.end>=-.05 && s.start-prev.end<=(listItem ? 1 : .25) && s.end-prev.start<=groupLimit &&
         length(prev.text+s.text)<=160 && (!prev.sp || !s.sp || prev.sp===s.sp)) {
       const separator=/[A-Za-z0-9,.!?;:]$/.test(prev.text) && /^[A-Za-z0-9]/.test(s.text) ? ' ' : '';
       const joined=prev.text+separator+s.text, boundary=prev.text.length;
@@ -330,8 +412,9 @@ export function coalesceSegmentFragments(segments, terms = []) {
       const shortEnding = /^[^\s.!?]+(?:\s+[^\s.!?]+)?[.!?](?:\s|$)/u.test(s.text.trim());
       const continuation = !sentenceEnd.test(prev.text) && (!prev.sp || !s.sp || prev.sp === s.sp)
         && (shortEnding || weakEnd.test(prev.text.trim()) || s.text.trim().split(/\s+/).length <= 2 && !cjk.test(s.text) || length(s.text) < 5 ||
-            (!punctuation.test(prev.text) && length(prev.text) < 55));
+            (!punctuation.test(prev.text) && length(prev.text)<textLimit));
       if(listItem || splitWord || name || leadingPunct || termSplit || commaTail || continuation) {
+        if(activity && cjk.test(joined)) prev.knots=[...(prev.knots||[]),{n:left.length,t:(prev.end+s.start)/2}];
         prev.text=joined; prev.end=Math.max(prev.end,s.end);
         prev.timingEstimated=!!(prev.timingEstimated || s.timingEstimated);
         for(const [field,fn] of [['logprob',Math.min],['noSpeech',Math.max],['compress',Math.max]]) {
@@ -362,12 +445,12 @@ function phraseAnchors(words,terms) {
   });
 }
 
-export function captionsFromSegments(segments, words, profile, fix = text => text, terms = []) {
+export function captionsFromSegments(segments, words, profile, fix = text => text, terms = [], activity=null) {
   const cues = []; let unreconciled = 0;
-  for (const s of coalesceSegmentFragments(segments,terms)) {
+  for (const s of coalesceSegmentFragments(segments,terms,profile.locale==='ja'?null:activity)) {
     const text = fix(String(s.text || '').trim());
     if (!text || !finite(s.start) || !finite(s.end) || s.end <= s.start) continue;
-    const prof = captionProfile(text,profile);
+    const prof = captionProfile(text,{...profile,activity});
     let mine = words.filter(w => (w.s + w.e) / 2 >= s.start - .05 && (w.s + w.e) / 2 <= s.end + .05);
     const reconciled = mine.length > 0 && inOrder(mine) && speechText(mine.map(w => w.t).join('')) === speechText(text);
     if (!reconciled) unreconciled++;
@@ -375,16 +458,23 @@ export function captionsFromSegments(segments, words, profile, fix = text => tex
     const pieces = captionPieces(text, terms, s, mine, reconciled, prof);
     let cursor = 0, wordIndex = 0, wordLetters = 0;
     const allLetters = speechText(text).length || length(text) || 1;
+    const estimate=segmentClock(s,allLetters,prof);
+    let previousEnd=s.start;
     for (const piece of pieces) {
-      const fromLetters = cursor; cursor += speechText(piece).length || (allLetters === length(text) ? length(piece) : 0);
+      cursor += speechText(piece).length || (allLetters === length(text) ? length(piece) : 0);
       let start, end;
       if (reconciled) {
         const first = wordIndex;
         while (wordIndex < mine.length && wordLetters < cursor) wordLetters += speechText(mine[wordIndex++].t).length;
         start = mine[first]?.s ?? s.start; end = mine[Math.max(first, wordIndex - 1)]?.e ?? s.end;
       } else {
-        start = s.start + (s.end - s.start) * fromLetters / allLetters;
-        end = s.start + (s.end - s.start) * cursor / allLetters;
+        start=previousEnd;
+        end=estimate(cursor);
+        if(prof.chinese && cursor<allLetters){
+          const pause=localPause(activity,end);
+          if(pause && Math.abs(pause.mid-end)<=.25 && pause.mid>start+.65 && pause.mid<s.end-.65)end=pause.mid;
+        }
+        previousEnd=end;
       }
       const reasons = [...confidenceReasons(s), ...(s.qualityReasons || [])];
       const estimated = !!s.timingEstimated || (!reconciled && pieces.length > 1) || (reconciled && mine.some(w => w.timingEstimated));
@@ -448,8 +538,8 @@ export function sanitiseCaptionTimes(cues, cueTime) {
   return out;
 }
 const boilerplate = /未[经經][许許]可[,， ]*不得翻唱或使用|amara\.org|字幕组|subtitles?\s+by|thank(?:s|\s+you)?\s+for\s+watching|谢谢观看|谢谢收看|请不吝点赞|www\.[a-z0-9-]+\.(?:com|org|net)|^(?:音乐|掌声|BGM|MUSIC|APPLAUSE)$/i;
-// A stock phrase by itself is not evidence of hallucination. Suppress only
-// an isolated sign-off right at the end, far below typical speech volume.
+// Only screen isolated endings. Require quiet audio for ordinary sign-offs.
+// The music disclaimer has stricter gap, rate and end-of-file checks.
 // This runs on recognition data only, never on imports or user scripts.
 export function screenQuietOutro(segments, words, activity) {
   const unchanged={segments,words,suppressed:[]};
@@ -468,7 +558,11 @@ export function screenQuietOutro(segments, words, activity) {
     if(timed.some(w=>w.e>last.end+.5)) return unchanged;
     const start=Math.max(0,Math.floor((from-.1)/step));
     const stop=Math.min(rms.length,Math.ceil((last.end+.1)/step));
-    if(start>=stop || !rms.some(v=>v>threshold) || rms.subarray(start,stop).some(v=>v>Math.min(threshold*.45,.012))) return unchanged;
+    // A short stock music-rights caption after a long speech gap can
+    // occur over an audible credit sting. Preserve it in suppressed data.
+    const credits=/^未[经經][许許]可不得翻唱或使用$/u.test(speechText(source.slice(i).map(s=>s.text).join(''))) &&
+      from-source[i-1].end>=8 && last.end-from<=1.8 && duration-last.end<=.75;
+    if(start>=stop || !rms.some(v=>v>threshold) || (!credits && rms.subarray(start,stop).some(v=>v>Math.min(threshold*.45,.012)))) return unchanged;
     const tail=timed.filter(w=>w.s>=from-.25);
     if(tail.length && !signoff.test(speechText(tail.map(w=>w.t).join('')))) return unchanged;
     return {segments:ordered.slice(0,i),words:timed.slice(0,timed.length-tail.length),suppressed:source.slice(i)};

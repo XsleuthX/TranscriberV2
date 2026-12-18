@@ -131,8 +131,8 @@ function cps(c, words) {
 }
 
 // Shared caption quality pipeline for hosted and browser-local recognition.
-function cuesFromSegments(segs, words, baseProf, fix, terms = []) {
-  return captionsFromSegments(segs, words, baseProf, fix, terms);
+function cuesFromSegments(segs, words, baseProf, fix, terms, activity) {
+  return captionsFromSegments(segs, words, baseProf, fix, terms, activity);
 }
 function sanitiseCues(cues, words) {
   return sanitiseCaptionTimes(cues, c => cueTime(c, words));
@@ -2572,13 +2572,13 @@ export default function Transcriber() {
         const w = transcriptWordsFromSegments(segments, w0, fix, terms);
         const prof = profileFor(lang === "multi" ? "auto" : lang);
         if(!options.batch)setRules((r) => ({ ...r, ...prof }));
-        const built = cuesFromSegments(segments, heard, prof, fix, terms);
+        const built = cuesFromSegments(segments, heard, prof, fix, terms, activity);
         const clean = filterHallucinations(baselineCues(sanitiseCues(built.cues, w), w), w);
         assertUnchanged();
         applyTranscript(key, w, clean.cues, { transcriptionModel: localModel,
           timingEstimated: clean.cues.some(c => c.timingEstimated) || w.some(w=>w.timingEstimated),
           transcriptionSource: { segments, suppressed:screened.suppressed, words: w0, languages: [], repairCandidates: holes, repaired, repairLimit: 12, unresolved: Math.max(0,holes.length-repaired) } });
-        setToast(`${mins} min → ${clean.cues.length} cues, transcribed on this machine ${screened.suppressed.length ? "· Quiet sign-off omitted " : ""}· ${repaired} gaps filled · ${clean.cues.filter(c=>c.suspect).length} cues flagged for review.`);
+        setToast(`${mins} min → ${clean.cues.length} cues, transcribed on this machine ${screened.suppressed.length ? "· Likely stock ending omitted " : ""}· ${repaired} gaps filled · ${clean.cues.filter(c=>c.suspect).length} cues flagged for review.`);
         return {state:'completed',text:options.batch ? transcriptText(w) : undefined};
     } catch (err) {
         if (task.signal.aborted) return {state:'cancelled'};
@@ -2692,7 +2692,7 @@ export default function Transcriber() {
       let cs = [], unreconciled = 0;
       if (segs.length) {
         // Text and order come from the segments, untouched.
-        const built = cuesFromSegments(segs, heard, prof, fix, terms);
+        const built = cuesFromSegments(segs, heard, prof, fix, terms, activity);
         cs = baselineCues(sanitiseCues(built.cues, w), w);
         unreconciled = built.unreconciled;
       } else {
@@ -2709,7 +2709,7 @@ export default function Transcriber() {
         transcriptionSource: { segments: segs, suppressed:screened.suppressed, words, languages: [...detected], repairCandidates: holes, repaired, repairLimit,
           unresolved: Math.max(0,holes.length-repaired), repairFailed, degraded } });
       setToast(`${mins} min → ${cs.length} cues` +
-        (screened.suppressed.length ? " · Quiet sign-off omitted" : "") +
+        (screened.suppressed.length ? " · Likely stock ending omitted" : "") +
         `${detected.size > 1 ? ` · languages: ${[...detected].join(", ")}` : ""}` +
 
         `${plan.length > 1 ? `, ${plan.length} chunks` : ""}` +
