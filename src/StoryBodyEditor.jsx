@@ -1,11 +1,22 @@
+import {caretText} from './cue-split.js';
 import React, { useLayoutEffect, useRef } from 'react';
 
 // The browser owns descendants while contentEditable is active. React must not
 // reconcile the cue spans that native selection/delete/paste can remove.
-export default function StoryBodyEditor({ lines, text, placeholder, onCommit, onPreview, onSelect }) {
+export default function StoryBodyEditor({ lines, text, placeholder, onCommit, onPreview, onSelect, onParagraph, onCueCtx }) {
   const element = useRef(null), dirty = useRef(false), focused = useRef(false);
   const removed = useRef(new Set()), baseline = useRef([]);
   const model = JSON.stringify(lines ?? text ?? '');
+  const paragraph=useRef(null);
+  paragraph.current=()=>{
+    const el=element.current, sel=window.getSelection();
+    const node=sel?.anchorNode;
+    const span=(node?.nodeType===3?node.parentElement:node)?.closest?.('[data-story-cue]');
+    if(!span || !el.contains(span) || !sel.isCollapsed)return;
+    const pos=caretText(span), id=span.dataset.storyCue;
+    el.blur();
+    onParagraph(id,pos);
+  };
   const render = () => {
     const el = element.current; if (!el) return;
     if (lines) {
@@ -22,7 +33,7 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
     const before = event => {
       if (lines && !event.isComposing && ['insertParagraph','insertLineBreak'].includes(event.inputType)) {
         event.preventDefault();
-        el.blur();
+        paragraph.current();
         return;
       }
       if (/^history/.test(event.inputType)) { removed.current.clear(); return; }
@@ -44,6 +55,13 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
   }, [!!lines]);
   return <div ref={element} className="dbody" data-collab-field="body" contentEditable suppressContentEditableWarning
     data-ph={placeholder || "Script"}
+    onContextMenu={event=>{
+      const span=event.target.closest('[data-story-cue]');
+      if(!span || !onCueCtx)return;
+      event.preventDefault();event.stopPropagation();
+      const sel=window.getSelection();
+      onCueCtx(event.clientX,event.clientY,span.dataset.storyCue,sel?.isCollapsed && span.contains(sel.anchorNode)?caretText(span):null);
+    }}
     onClick={event => {
       event.stopPropagation();
       const span = event.target.closest('[data-story-cue]');
@@ -73,7 +91,7 @@ export default function StoryBodyEditor({ lines, text, placeholder, onCommit, on
       if (event.nativeEvent.isComposing || event.keyCode===229) return;
       if (lines && event.key==='Enter') {
         event.preventDefault(); event.stopPropagation();
-        event.currentTarget.blur();
+        paragraph.current();
       }
       if (event.key === 'Escape') { dirty.current = false; render(); event.currentTarget.blur(); }
     }} />;

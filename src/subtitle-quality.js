@@ -3,8 +3,196 @@
 export const speechText = text => String(text ?? '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
 const length = text => [...String(text).replace(/\s/gu, '')].length;
 const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}]/u;
-const closing = /^[\s\p{Pe}\p{Pf},.!?;:，。！？、；：…]+$/u;
-const punctuation = /[,.!?;:，。！？；：]\s*$/u;
+const closing = /^[%％‰°\s\p{Pe}\p{Pf},.!?;:，。！？、；：…]+$/u;
+const punctuation = /[,.!?;:，。！？；：][\p{Pe}\p{Pf}"'’”]*\s*$/u;
+const commaEnd = /[,，][\p{Pe}\p{Pf}"'’”]*\s*$/u;
+
+// Score a whole run of speech. A cheap cut here can leave a costly one-word
+// caption downstream, so choose the least costly sequence of cuts together.
+const sentenceEnd = /[.!?。！？…][\p{Pe}\p{Pf}"'’”]*\s*$/u;
+const weakEnd = /\b(?:a|an|the|than|of|for|with|from|to|by|and|or|in|on|at|that|will|can|is|are|our|their|this|these|more|most|less|fewer|very|each|every|another)$/i;
+const clauseStart = /^(?:and|but|because|which|while|when|who|so|although|where|if|to)\b/i;
+
+// Chinese news subtitles tend to follow spoken clauses. Use a soft target:
+// a short complete clause is preferable to filling the line with the next one.
+function captionProfile(text, profile) {
+  if (!cjk.test(text)) return profile;
+  const chinese = profile.locale !== 'ja' && !/[\p{Script=Hiragana}\p{Script=Katakana}]/u.test(text);
+  return {...profile,cjk:true,chinese,maxChars:Math.min(profile.maxChars || 24,chinese?18:24),targetCps:7};
+}
+function chineseCut(units, end) {
+  const tail=units[end-1].text, head=units[end].text;
+  if (punctuation.test(tail)) return -5;
+  const left=units.slice(Math.max(0,end-4),end).map(u=>u.text).join('').trimEnd();
+  const right=units.slice(end,end+5).map(u=>u.text).join('').trimStart();
+  let score=0;
+  if (/\s$/u.test(tail) || /^\s/u.test(head)) score-=4;
+  if (/^(?:但是|因为|所以|如果|而且|同时|不过|那么|然后|因此|虽然|我们|他们|或者|有的时候|这意味着|之所以|是因为|就觉得|也会|也为|但|才能|只能|以便|例如|比如|看到|为了|从而|更要|纵使|尽管|甚至|近期|如今|对于|还有|另外|而是|以及|我国|这对|各国|有时|这样|也不|便对|了解|以[^的]{1,5}为)/u.test(right)) score-=4;
+  if (/^(?:是|如|对|也|来|为|让|将|就|又|仍|并|和|或|以|在)/u.test(right)) score-=1.5;
+  if (!/(?:真的|好的|是的|可以)$/u.test(left) && /(?:[可的是把被将向与或和在为对以但也很就更越让给才该每各第从及到能]|一个|还未|已经|必须|需要|一定是|不敢|我们|他们|因此|因为|如果|但是|还是|而且|国际|高度|没有|不会|以及|对于|或者|可能|多么)$/u.test(left)) score+=7;
+  if (/^[了的着过吗呢吧地得们性力化者式型度]($|[^于])/u.test(right)) score+=16;
+  if (/^[上中下外内里后前]$/u.test(head)) score+=4;
+  // ICU may tokenize a compound as a sequence of single Han characters.
+  if (/^\p{Script=Han}$/u.test(tail) && /^\p{Script=Han}$/u.test(head) && !/^[是就也而但为]|[了时]$/u.test(head)) score+=5;
+  if (/(?:一|两|[零二三四五六七八九十百千万\d])$/u.test(left) && /^[个只条则万亿种名年月日次秒分时点]/u.test(right)) score+=12;
+  if (/^[，。！？、：；）》」”]/u.test(right) || /[（《「“]$/u.test(left)) score+=20;
+  // Parallel constructions often repeat the object as the next subject.
+  if (left.length>=2 && left.slice(-2)===right.slice(0,2)) score-=16;
+  if (/^是[^否]/u.test(right)) score-=4;
+  if (/^.{2}(?:不敢|不能|不愿|不想|必须|需要|将会)/u.test(right)) score-=3;
+  if (/(?:有的|或者|一定|不一定|判断|影响|表示|说明|认为|意思|仍然|需要|就是)$/u.test(left) && /^是/u.test(right)) score+=6;
+  if (/^(?:有的时候|这意味着|是因为|我们必须|因此|但是|而且|也为)/u.test(right)) score-=5;
+  if (/^.{1,4}越/u.test(right) && /越.{1,3}$/u.test(left)) score-=6;
+  if (/^(?:不敢|向来|已经|仍然|必须|可以|需要|可能)/u.test(right)) score+=3;
+  return score;
+}
+
+function bestBreaks(units, profile) {
+  const count = units.length;
+  const cost = Array(count + 1).fill(Infinity), previous = Array(count + 1);
+  cost[0] = 0;
+  const gapBreak = profile.gapBreak ?? .7;
+  const max = profile.maxChars || (profile.cjk ? 24 : 42);
+  const hardMax = max + Math.ceil(max * (profile.cjk ? .2 : .32));
+  for (let end = 1; end <= count; end++) {
+    const last = units[end - 1], next = units[end];
+    const tail = last.text.trim();
+    const gap = next ? next.s - last.e : Infinity;
+    const mandatory = !next || gap >= gapBreak || last.sp !== next.sp || sentenceEnd.test(tail);
+    let penalty = 0;
+    if (!mandatory) {
+      const ahead = next.text.trim();
+      penalty = punctuation.test(tail) || /[–—]$/u.test(tail) ? 0 : 5;
+      if (profile.chinese) penalty=last.insideWord ? 50 : chineseCut(units,end);
+      else if (!profile.cjk) {
+        if (weakEnd.test(tail)) penalty += 6;
+        if (clauseStart.test(ahead)) penalty -= 3;
+        // Prefer "change / and more frequent ..." to "change and more / frequent ...".
+        if (/^(?:more|less|fewer|most)$/i.test(tail) && /^(and|or|but)$/i.test(units[end-2]?.text.trim())) penalty += 10;
+        if (/^(?:and|or|but)$/i.test(ahead) && /^(?:more|less|fewer|most)$/i.test(units[end+1]?.text.trim())) penalty -= 3;
+        if (/^[A-Z]/.test(tail) && /^[A-Z]/.test(ahead) && !punctuation.test(tail)) penalty += 5;
+      } else {
+        if (/^(?:但是|因为|所以|如果|而且|同时|不过|那么|然后)/u.test(ahead)) penalty -= 2;
+        if (/[的把被将向与或和在为对]$/u.test(tail) || /^[了的着过吗呢吧]/u.test(ahead)) penalty += 4;
+      }
+      penalty -= Math.min(3, Math.max(0,gap) * 8);
+    }
+    let chars = 0, words = 0;
+    for (let start = end - 1; start >= 0; start--) {
+      const first = units[start];
+      if (start < end - 1) {
+        const right = units[start + 1];
+        const shortLead = start === 0 && (profile.cjk ? first.chars <= 2 : first.words === 1)
+          && right.s - first.e < 1.6 && !punctuation.test(first.text);
+        const listItem = !profile.cjk && commaEnd.test(first.text) && commaEnd.test(right.text) && right.s-first.e<=1;
+        if ((!shortLead && !listItem && right.s - first.e >= gapBreak) || first.sp !== right.sp || sentenceEnd.test(first.text)) break;
+      }
+      chars += first.chars;
+      words += first.words;
+      const duration = Math.max(.04, last.e - first.s);
+      if (start < end - 1 && chars > hardMax) break;
+      const orphan = profile.cjk ? chars < 4 : words < 3;
+      const overflow = Math.max(0, chars / max - 1);
+      const overTime = Math.max(0, duration - (profile.maxDur || 5.5));
+      const fast = Math.max(0, chars / duration / (profile.targetCps || 17) - 1);
+      const target = Math.min(11,max);
+      const shape = profile.chinese ? 0.145*(chars-target)**2 + 0.12*Math.max(0,chars-14)**2 + .75*Math.max(0,duration-3.5)**2 : 0;
+      const score = cost[start] + (profile.chinese ? 2.4+shape : 5) + penalty + (orphan ? 18 : 0) +
+        (duration < .6 ? 12 : 0) + overflow * overflow * 70 + overTime * overTime * 5 +
+        2 * (1 - chars / max) ** 2 + Math.min(8, fast * fast * 3);
+      if (score < cost[end]) {
+        cost[end] = score;
+        previous[end] = start;
+      }
+    }
+  }
+  const ranges = [];
+  for (let end = count; end > 0; end = previous[end]) ranges.push([previous[end], end]);
+  return ranges.reverse();
+}
+
+function captionPieces(text, terms, segment, mine, reconciled, profile) {
+  const boundaries = new Map();
+  let total = 0;
+  if (reconciled) mine.forEach((word, index) => {
+    total += speechText(word.t).length;
+    boundaries.set(total, index);
+  });
+  const tokens = lexicalTokens(text, terms);
+  const units = [];
+  const letters = speechText(text).length || 1;
+  const estimate = offset => segment.start + (segment.end - segment.start) * offset / letters;
+  let done = 0, buffer = '', start = 0, firstWord = 0;
+  for (const token of tokens) {
+    buffer += token;
+    done += speechText(token).length;
+    if (reconciled && !boundaries.has(done)) continue;
+    const lastWord = boundaries.get(done);
+    const first = mine[firstWord];
+    units.push({text:buffer, chars:length(buffer), words:buffer.trim().split(/\s+/).length,
+      s:reconciled ? first?.s ?? segment.start : estimate(start),
+      e:reconciled ? mine[lastWord].e : estimate(done), sp:reconciled ? first?.sp : undefined});
+    start = done;
+    firstWord = lastWord + 1;
+    buffer = '';
+  }
+  if (buffer || !units.length) return [text];
+  // Punctuation has no spoken length. A separate unit would reuse a
+  // timestamp or fall back to the entire segment's duration.
+  for(let i=units.length-1;i>=0 && units.length>1;i--){
+    if(speechText(units[i].text)) continue;
+    const [mark]=units.splice(i,1);
+    const neighbor=units[i] ?? units[i-1];
+    neighbor.text=units[i] ? mark.text+neighbor.text : neighbor.text+mark.text;
+    neighbor.chars+=mark.chars;
+  }
+  return bestBreaks(units,profile).map(([a,b])=>units.slice(a,b).map(u=>u.text).join(''));
+}
+
+export function segmentWords(words, rules) {
+  const units=[];
+  words.forEach((w,i)=>{
+    const prev=units.at(-1);
+    if(prev && prev.sp===w.sp && w.s-prev.e<.3 &&
+        (/^[%％‰°.,!?。！？、，]+$/u.test(w.t) || (/\d$/u.test(prev.text) && /^[-–—]\d/.test(w.t)))) {
+      prev.text+=w.t;
+      prev.chars+=length(w.t);
+      prev.e=w.e;
+      prev.we=i;
+    } else units.push({...w,text:w.t,chars:length(w.t),words:1,ws:i,we:i});
+  });
+  const result = [];
+  let start = 0;
+  for (let i = 0; i < units.length; i++) {
+    const unit = units[i], next = units[i+1];
+    if (next && !sentenceEnd.test(unit.text) && unit.sp === next.sp &&
+        (next.s-unit.e < rules.gapBreak || (commaEnd.test(unit.text) && commaEnd.test(next.text) && next.s-unit.e<=1))) continue;
+    const run = units.slice(start,i+1);
+    const profile = captionProfile(run.map(w=>w.text).join(''),rules);
+    if (profile.chinese) {
+      const tokens=lexicalTokens(run.map(w=>w.text).join(''),[]);
+      let pos=0, boundary=0, j=0;
+      for (const unit of run) {
+        pos+=unit.text.length;
+        while (boundary<pos && j<tokens.length) boundary+=tokens[j++].length;
+        unit.insideWord=pos<boundary;
+      }
+    }
+    for (const [a,b] of bestBreaks(run,profile)) {
+      const ws = run[a].ws;
+      result.push({id:'c'+result.length+'_'+ws,ws,we:run[b-1].we,textOverride:null,startOverride:null,endOverride:null});
+    }
+    start = i+1;
+  }
+  return result;
+}
+
+export function cleanChineseCaption(text) {
+  return text.split('\n').map(line => line
+    .replace(/(?![,，])\p{P}/gu, '')
+    .replace(/[ \t\u3000]*[,，][ \t\u3000]*/gu, '  ')
+    .trim()).join('\n');
+}
 const finite = value => value != null && value !== '' && Number.isFinite(Number(value));
 const inOrder = words => words.every((w,i) => i === 0 || (w.s >= words[i-1].s && w.e >= words[i-1].e));
 const unique = list => [...new Set(list)];
@@ -67,7 +255,22 @@ function lexicalTokens(text, terms) {
     while ((at = text.toLowerCase().indexOf(term.toLowerCase(), at)) >= 0) { protectedRanges.push([at, at + term.length]); at += term.length; }
   }
   for (const match of text.matchAll(/\b(?:Dr|Mr|Mrs|Ms|Prof)\.?\s+[\p{L}\p{M}]+/gu)) protectedRanges.push([match.index, match.index + match[0].length]);
-  const raw = [...new Intl.Segmenter(cjk.test(text) ? 'zh' : 'en', { granularity: 'word' }).segment(text)];
+  // Keep currency, numeric ranges, decimal separators and suffixes on a
+  // single time anchor even when the recognizer emits punctuation separately.
+  for (const match of text.matchAll(/(?:\p{Sc}\s*)?[+-]?\p{N}+(?:[.,]\p{N}+)*(?:\s*[-–—−]\s*\p{Sc}?\p{N}+(?:[.,]\p{N}+)*)?(?:\s*[%％‰°])?/gu)) {
+    protectedRanges.push([match.index,match.index+match[0].length]);
+  }
+  for (const match of text.matchAll(/\p{Script=Latin}+(?:[-‑]\p{Script=Latin}+)+/gu)) protectedRanges.push([match.index,match.index+match[0].length]);
+  const raw = [...new Intl.Segmenter(cjk.test(text) ? 'zh' : 'en', { granularity: 'word' }).segment(text)].flatMap(part=>{
+    // ICU occasionally joins the end of one clause with the next subject
+    // (虾米虾米 becomes 虾 / 米虾 / 米). Restore the repeated word boundary
+    // before applying protected glossary ranges.
+    if(part.segment.length!==2 || !/^\p{Script=Han}{2}$/u.test(part.segment))return [part];
+    const i=part.index+1;
+    const repeated=i>=2 && text.slice(i-2,i)===text.slice(i,i+2);
+    const connective=/^[性力化者度][也但并又而]$/u.test(part.segment);
+    return repeated || connective ? [{index:i-1,segment:text[i-1]},{index:i,segment:text[i]}] : [part];
+  });
   const tokens = [];
   for (let i = 0; i < raw.length; i++) {
     let token = raw[i].segment, end = raw[i].index + token.length;
@@ -76,7 +279,7 @@ function lexicalTokens(text, terms) {
       token += raw[++i].segment; end = raw[i].index + raw[i].segment.length;
       protectedEnd = Math.max(protectedEnd, ...protectedRanges.filter(([a,b]) => a < end && b > raw[i].index).map(([,b]) => b));
     }
-    if (tokens.length && closing.test(token)) tokens[tokens.length - 1] += token;
+    if (tokens.length && (closing.test(token) || /^[–—]$/u.test(token))) tokens[tokens.length - 1] += token;
     else tokens.push(token);
   }
   return tokens;
@@ -85,8 +288,37 @@ export function coalesceSegmentFragments(segments, terms = []) {
   const result=[];
   for(const source of [...segments].sort((a,b)=>a.start-b.start)) {
     const s={...source}, prev=result.at(-1);
-    if(prev && s.start-prev.end>=-.05 && s.start-prev.end<=.25 && s.end-prev.start<=20 && length(prev.text+s.text)<=100) {
-      const separator=/[A-Za-z0-9]$/.test(prev.text) && /^[A-Za-z0-9]/.test(s.text) ? ' ' : '';
+    // A chunk join can decode one phrase twice. Require a substantial
+    // overlap, an exact shared phrase, distinct surrounding text and
+    // plausible timing on both sides. Never collapse sequential repeats.
+    if(prev && s.start>prev.start && s.end>prev.end && prev.end-s.start>=.8 &&
+        (!prev.sp || !s.sp || prev.sp===s.sp)) {
+      const overlap=prev.end-s.start;
+      const left=prev.text.trimEnd(), right=s.text.trimStart();
+      for(let n=Math.min(24,left.length-1,right.length-1);n>=6;n--) {
+        const phrase=right.slice(0,n);
+        if(!/^\p{Script=Han}+$/u.test(phrase) || !left.endsWith(phrase))continue;
+        const close=(duration,str)=>Math.abs(duration*n/length(str)-overlap)<=overlap*.32;
+        if(!close(prev.end-prev.start,left) || !close(s.end-s.start,right))continue;
+        prev.text=left.slice(0,-n).trimEnd();
+        prev.end=s.start;
+        prev.timingEstimated=true;
+        prev.qualityReasons=[...(prev.qualityReasons||[]),'Repeated text in overlapping audio kept once; verify this cut: '+phrase];
+        result.push(s);
+        break;
+      }
+      if(result.at(-1)===s)continue;
+    }
+    if(prev && /\p{N}$/u.test(prev.text.trimEnd()) && /^[%％‰°][.!?。！？,，]*$/u.test(s.text.trim()) &&
+        s.start>=prev.start && s.start<=prev.end+.25 && (!prev.sp || !s.sp || prev.sp===s.sp)) {
+      prev.text=prev.text.trimEnd()+s.text.trim();
+      prev.end=Math.max(prev.end,s.end);
+      continue;
+    }
+    const listItem=prev && commaEnd.test(prev.text) && /^\s*[\p{L}-]+,\s*$/u.test(s.text);
+    if(prev && s.start-prev.end>=-.05 && s.start-prev.end<=(listItem ? 1 : .25) && s.end-prev.start<=20 &&
+        length(prev.text+s.text)<=160 && (!prev.sp || !s.sp || prev.sp===s.sp)) {
+      const separator=/[A-Za-z0-9,.!?;:]$/.test(prev.text) && /^[A-Za-z0-9]/.test(s.text) ? ' ' : '';
       const joined=prev.text+separator+s.text, boundary=prev.text.length;
       const lexical=[...new Intl.Segmenter('zh',{granularity:'word'}).segment(joined)];
       const splitWord=lexical.some(t=>t.isWordLike && cjk.test(t.segment) && t.index<boundary && t.index+t.segment.length>boundary);
@@ -94,7 +326,12 @@ export function coalesceSegmentFragments(segments, terms = []) {
       const leadingPunct=/^[,，。.!?！？;；:：]/u.test(s.text);
       const left=speechText(prev.text), right=speechText(s.text);
       const termSplit=terms.some(term=>{const normal=speechText(term); for(let i=1;i<normal.length;i++) if(left.endsWith(normal.slice(0,i)) && right.startsWith(normal.slice(i))) return true; return false;});
-      if(splitWord || name || leadingPunct || termSplit) {
+      const commaTail = !punctuation.test(prev.text) && commaEnd.test(lexicalTokens(s.text, terms)[0] || '');
+      const shortEnding = /^[^\s.!?]+(?:\s+[^\s.!?]+)?[.!?](?:\s|$)/u.test(s.text.trim());
+      const continuation = !sentenceEnd.test(prev.text) && (!prev.sp || !s.sp || prev.sp === s.sp)
+        && (shortEnding || weakEnd.test(prev.text.trim()) || s.text.trim().split(/\s+/).length <= 2 && !cjk.test(s.text) || length(s.text) < 5 ||
+            (!punctuation.test(prev.text) && length(prev.text) < 55));
+      if(listItem || splitWord || name || leadingPunct || termSplit || commaTail || continuation) {
         prev.text=joined; prev.end=Math.max(prev.end,s.end);
         prev.timingEstimated=!!(prev.timingEstimated || s.timingEstimated);
         for(const [field,fn] of [['logprob',Math.min],['noSpeech',Math.max],['compress',Math.max]]) {
@@ -108,30 +345,34 @@ export function coalesceSegmentFragments(segments, terms = []) {
   }
   return result;
 }
+// Some recognizers return a whole Chinese phrase as one timestamped word.
+// Subdivide only that span, retaining its endpoints and marking estimates.
+function phraseAnchors(words,terms) {
+  return words.flatMap(w=>{
+    const chars=speechText(w.t).length;
+    if (chars<9 || !/\p{Script=Han}/u.test(w.t) || !(w.e>w.s)) return [w];
+    const tokens=lexicalTokens(w.t,terms).filter(token=>speechText(token));
+    if(tokens.length<2)return [w];
+    let done=0;
+    return tokens.map(t=>{
+      const s=w.s+(w.e-w.s)*done/chars;
+      done+=speechText(t).length;
+      return {...w,t,s,e:done===chars?w.e:w.s+(w.e-w.s)*done/chars,timingEstimated:true};
+    });
+  });
+}
+
 export function captionsFromSegments(segments, words, profile, fix = text => text, terms = []) {
   const cues = []; let unreconciled = 0;
   for (const s of coalesceSegmentFragments(segments,terms)) {
     const text = fix(String(s.text || '').trim());
     if (!text || !finite(s.start) || !finite(s.end) || s.end <= s.start) continue;
-    const prof = cjk.test(text) ? { ...profile, maxChars: Math.min(profile.maxChars, 24), targetCps: 7 } : profile;
-    const mine = words.filter(w => (w.s + w.e) / 2 >= s.start - .05 && (w.s + w.e) / 2 <= s.end + .05);
+    const prof = captionProfile(text,profile);
+    let mine = words.filter(w => (w.s + w.e) / 2 >= s.start - .05 && (w.s + w.e) / 2 <= s.end + .05);
     const reconciled = mine.length > 0 && inOrder(mine) && speechText(mine.map(w => w.t).join('')) === speechText(text);
     if (!reconciled) unreconciled++;
-    const boundaries = new Set(); let total = 0;
-    if (reconciled) for (const w of mine) { total += speechText(w.t).length; boundaries.add(total); }
-    const tokens = lexicalTokens(text, terms), pieces = [];
-    let buf = '', done = 0;
-    for (let i = 0; i < tokens.length; i++) {
-      buf += tokens[i]; done += speechText(tokens[i]).length;
-      const safe = !reconciled || boundaries.has(done);
-      const nextLength = length(buf + (tokens[i + 1] || ''));
-      if (safe && (i === tokens.length - 1 || nextLength > prof.maxChars || (punctuation.test(buf) && length(buf) >= prof.maxChars * .45))) {
-        pieces.push(buf); buf = '';
-      }
-    }
-    if (buf) pieces.push(buf);
-    if (pieces.length > 1 && length(pieces.at(-1)) < 4 && length(pieces.at(-2) + pieces.at(-1)) <= prof.maxChars * 1.4)
-      pieces.splice(-2, 2, pieces.at(-2) + pieces.at(-1));
+    else if (prof.chinese && length(text)>prof.maxChars) mine=phraseAnchors(mine,terms);
+    const pieces = captionPieces(text, terms, s, mine, reconciled, prof);
     let cursor = 0, wordIndex = 0, wordLetters = 0;
     const allLetters = speechText(text).length || length(text) || 1;
     for (const piece of pieces) {
@@ -154,7 +395,7 @@ export function captionsFromSegments(segments, words, profile, fix = text => tex
       if (length(piece) / Math.max(.04,end - start) > prof.targetCps * 1.5) reasons.push('Fast reading speed; review caption breaks.');
       end = Math.max(end, start + .04);
       cues.push({ id: `s${cues.length}`, ws: null, we: null, textOverride: piece.trim(), startOverride: start, endOverride: end,
-        orig: { start, end, text: piece.trim() }, timingSource: reconciled ? 'word' : estimated ? 'estimated' : 'segment',
+        orig: { start, end, text: piece.trim() }, timingSource: estimated ? 'estimated' : reconciled ? 'word' : 'segment',
         timingEstimated: estimated, confidence: { logprob: s.logprob ?? null, noSpeech: s.noSpeech ?? null, compress: s.compress ?? null },
         qualityReasons: unique(reasons), suspect: reasons.length > 0 });
     }
@@ -174,7 +415,7 @@ export function transcriptWordsFromSegments(segments, words, fix = text => text,
       let rest=text;
       for(let i=0;i<mine.length;i++) {
         let cut=i===mine.length-1 ? rest.length : rest.length-afterLetters(rest,speechText(fix(mine[i].t)).length).length;
-        while(cut<rest.length && /^[\p{Pe}\p{Pf},.!?;:，。！？、；：…]$/u.test(rest[cut])) cut++;
+        while(cut<rest.length && /^[%％‰°\p{Pe}\p{Pf},.!?;:，。！？、；：…]$/u.test(rest[cut])) cut++;
         const t=rest.slice(0,cut).trim(); rest=rest.slice(cut);
         if(t) result.push({...mine[i],t,timingEstimated:!!(mine[i].timingEstimated || s.timingEstimated),timingSource:'word'});
       }
@@ -206,7 +447,35 @@ export function sanitiseCaptionTimes(cues, cueTime) {
   }
   return out;
 }
-const boilerplate = /amara\.org|字幕组|subtitles?\s+by|thanks?\s+for\s+watching|谢谢观看|谢谢收看|请不吝点赞|www\.[a-z0-9-]+\.(?:com|org|net)|^(?:音乐|掌声|BGM|MUSIC|APPLAUSE)$/i;
+const boilerplate = /未[经經][许許]可[,， ]*不得翻唱或使用|amara\.org|字幕组|subtitles?\s+by|thank(?:s|\s+you)?\s+for\s+watching|谢谢观看|谢谢收看|请不吝点赞|www\.[a-z0-9-]+\.(?:com|org|net)|^(?:音乐|掌声|BGM|MUSIC|APPLAUSE)$/i;
+// A stock phrase by itself is not evidence of hallucination. Suppress only
+// an isolated sign-off right at the end, far below typical speech volume.
+// This runs on recognition data only, never on imports or user scripts.
+export function screenQuietOutro(segments, words, activity) {
+  const unchanged={segments,words,suppressed:[]};
+  if (!activity) return unchanged;
+  const {duration,threshold,rms,step}=activity;
+  const signoff=/^(?:thank(?:s|you)forwatching|谢谢观看|谢谢收看|感謝觀看|感谢观看|未经许可不得翻唱或使用|未經許可不得翻唱或使用)$/u;
+  const ordered=[...segments].sort((a,b)=>a.start-b.start);
+  const timed=[...words].sort((a,b)=>a.s-b.s);
+  const source=ordered.length ? ordered : timed.map(w=>({text:w.t,start:w.s,end:w.e}));
+  const last=source.at(-1);
+  if(!last || duration-last.end>4 || last.end>duration+.5) return unchanged;
+  for(let i=source.length-1;i>=Math.max(1,source.length-7);i--){
+    const from=source[i].start;
+    if(last.end-from>5) break;
+    if(from-source[i-1].end<3 || !signoff.test(speechText(source.slice(i).map(s=>s.text).join('')))) continue;
+    if(timed.some(w=>w.e>last.end+.5)) return unchanged;
+    const start=Math.max(0,Math.floor((from-.1)/step));
+    const stop=Math.min(rms.length,Math.ceil((last.end+.1)/step));
+    if(start>=stop || !rms.some(v=>v>threshold) || rms.subarray(start,stop).some(v=>v>Math.min(threshold*.45,.012))) return unchanged;
+    const tail=timed.filter(w=>w.s>=from-.25);
+    if(tail.length && !signoff.test(speechText(tail.map(w=>w.t).join('')))) return unchanged;
+    return {segments:ordered.slice(0,i),words:timed.slice(0,timed.length-tail.length),suppressed:source.slice(i)};
+  }
+  return unchanged;
+}
+
 export function reviewCaptionQuality(cues, cueText, cueTime) {
   let removed = 0; const out = [];
   for (const c of cues) {
@@ -217,6 +486,15 @@ export function reviewCaptionQuality(cues, cueText, cueTime) {
     const prev = out.at(-1);
     if (prev && speechText(text) && speechText(text) === speechText(cueText(prev)) && cueTime(c).start - cueTime(prev).end < 1)
       reasons.push('Immediate repeated phrase; retained because repetition may be genuine.');
+    if (prev && /[\p{Script=Han}]/u.test(text) && cueTime(c).start-cueTime(prev).end<.5) {
+      const before=speechText(cueText(prev)), after=speechText(text);
+      for(let n=Math.min(16,before.length,after.length);n>=5;n--){
+        if(before.endsWith(after.slice(0,n))){
+          reasons.push('Repeated phrase across a cut; check the recording.');
+          break;
+        }
+      }
+    }
     out.push({ ...c, qualityReasons: unique(reasons), suspect: !!c.suspect || reasons.length > 0 });
   }
   return { cues: out, removed };

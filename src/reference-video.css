@@ -84,3 +84,16 @@
   .ref-dialog .ref-icon { flex:none }
 }
 @media(max-width:460px) { .ref-grid,.ref-checks { grid-template-columns:1fr } }
+
+.tx .ref-launch:has(+.ref-launch){margin-bottom:7px}
+.script-dialog .ref-side small{overflow-wrap:anywhere}
+.script-dialog .ref-secondary{border:1px solid #c5d2e0}
+.script-dialog .ref-main textarea{width:100%;font:15px/1.5 Arial,sans-serif}
+.script-dialog .script-preview{overflow:auto;padding:18px 24px}
+.script-preview table{border-collapse:collapse;table-layout:fixed;width:100%;font:15px/1.4 Arial,sans-serif}
+.script-preview th,.script-preview td{border:1px solid #8a8e93;vertical-align:top;text-align:left;padding:8px;overflow-wrap:anywhere;white-space:pre-wrap}
+.script-preview th{background:#fce7ce;font-weight:400}
+.script-preview th:first-child{width:50px}
+.script-preview .family-choice+.family-choice{margin-top:12px}
+.script-preview b{display:inline-block;padding:2px 8px;border-radius:12px;font-size:13px;font-weight:400}
+.script-preview .script-note{margin-top:6px;padding:5px;background:#fffaf0;color:#80581a;font-size:13px}

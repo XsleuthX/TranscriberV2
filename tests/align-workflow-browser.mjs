@@ -1,0 +1,120 @@
+import { chromium, expect } from '@playwright/test';
+const browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL === 'chromium' ? {} : { channel: process.env.BROWSER_CHANNEL || 'msedge' }) });
+try {
+  const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } }), errors = [], requests = [];
+  page.on('pageerror', error => errors.push(error.message));
+  await page.route('**/api/keys', r=>r.fulfill({json:{openai:true}}));
+  await page.route('**/api/transcribe',r=>{requests.push(r);});
+  await page.goto(process.env.APP_URL || 'http://localhost:4173');
+  const read = () => page.evaluate(async () => {
+    const db = await new Promise(resolve => { const req = indexedDB.open('transcriber', 1); req.onsuccess = () => resolve(req.result); });
+    const result = await new Promise(resolve => { const req = db.transaction('projects').objectStore('projects').get('current'); req.onsuccess = () => resolve(req.result); }); db.close(); return result;
+  });
+  await expect.poll(async () => !!(await read())?.mtl).toBe(true);
+  const original = await read();
+  const texts = ['Opening sentence.', 'Bridge sentence.', 'Closing sentence.'];
+  const words = texts.map((t, i) => ({ t, i, s: i * 4, e: i * 4 + 2, sp: 'S1' }));
+  const cues = texts.map((text, i) => ({ id: 'cue' + i, ws: i, we: i, textOverride: text, startOverride: i * 4, endOverride: i * 4 + 2 }));
+  const fixture = { ...original, reviews: [], activeAsset: 'two', media: Object.fromEntries(['one', 'two'].map(key => [key, { name: key, type: 'local', url: null, duration: 12, words, cues,
+    cuesB: cues.map(c => ({ ...c, id: c.id + '_B', textOverride: c.textOverride + ' translated' })), clips: [] }])),
+    rows: [{ id: 'row', label: 'Story', cards: [{ id: 'card', assetKey: 'one', kind: 'cue', col: 'video', label: 'Interview', cueRefs: cues.map(c => c.id), sourceCueRefs: cues.map(c => c.id), sin: 0, sout: 10 }] }] };
+  const card=fixture.rows[0].cards[0];
+  card.rangeMode='manual';
+  fixture.rows[0].cards.push({...card,id:'other',assetKey:'two',col:'audio',cueRefs:['cue0'],sourceCueRefs:['cue0'],sout:2},
+    {...card,id:'title',kind:'caption',label:'Title Card',body:'Do not align'});
+  const seed = async () => {
+    await page.evaluate(async value => {
+      value.media.one.pcm=new Int16Array(12*16000).fill(1000).buffer;
+      value.media.two.pcm=new Int16Array(12*16000).fill(3000).buffer;
+      const db = await new Promise(resolve => { const req = indexedDB.open('transcriber', 1); req.onsuccess = () => resolve(req.result); });
+      await new Promise(resolve => { const tx = db.transaction('projects', 'readwrite'); tx.objectStore('projects').put(value, 'current'); tx.oncomplete = resolve; }); db.close();
+    }, fixture); await page.reload(); await expect(page.locator('.asset b').filter({ hasText: /^one$/ })).toBeVisible(); await page.keyboard.press('F4');
+  };
+  const undo = () => page.getByRole('button', { name: /Undo/ }).first().click();
+  const removeLine = async index => {
+    const body = page.locator('.dbody').first(); await body.focus();
+    await body.evaluate((el, at) => {
+      const span = el.querySelectorAll('[data-story-cue]')[at], range = document.createRange(); range.selectNode(span);
+      const selection = window.getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    }, index);
+    await page.keyboard.press('Backspace');
+    await expect(body).not.toBeFocused();
+  };
+
+  await seed();
+  const hot=name=>page.getByRole('button',{name,exact:true});
+  const wait=n=>expect.poll(()=>requests.length).toBe(n);
+  const send=async(index,lines,shift=.3)=>requests[index].fulfill({json:{words:lines.flatMap((t,i)=>t.split(' ').map((word,j)=>({word,start:4*i+shift+j*.45,end:4*i+shift+j*.45+.4})))}});
+  await expect(hot('Align audio')).toHaveCount(2);
+  await hot('Align audio').first().click();
+  await wait(1);
+  expect(requests[0].request().postDataBuffer().length).toBe(320044);
+  await send(0,texts);
+  await expect.poll(async()=>(await read()).media.one.cues[0].startOverride).toBeCloseTo(.3);
+  expect((await read()).media.two.cues[0].startOverride).toBe(0);
+  await undo();
+  await expect.poll(async()=>(await read()).media.one.cues[0].startOverride).toBe(0);
+  await hot('Align Story').click();
+  await wait(2);
+  await send(1,texts);
+  await wait(3);
+  expect(requests[2].request().postDataBuffer().length).toBe(64044);
+  await send(2,[texts[0]],.45);
+  await expect.poll(async()=>(await read()).media.two.cues[0].startOverride).toBeCloseTo(.45);
+  expect((await read()).media.one.cues[1].startOverride).toBeCloseTo(4.3);
+  expect((await read()).media.one.cuesB[0].startOverride).toBe(0);
+  await undo();
+  await expect.poll(async()=>(await read()).media.one.cues[0].startOverride).toBe(0);
+  expect((await read()).media.two.cues[0].startOverride).toBe(0);
+  console.log('Per-card and whole Story, source windows, track isolation and grouped Undo passed.');
+  await hot('Align Story').click();
+  await wait(4);
+  await send(3,texts);
+  await wait(5);
+  await page.getByRole('button',{name:/Aligning Story .*Cancel/}).click();
+  await send(4,[texts[0]]).catch(()=>{});
+  await expect(hot('Align Story')).toBeEnabled();
+  expect((await read()).media.one.cues[0].startOverride).toBe(0);
+  console.log('Story cancellation left the batch unapplied.');
+  await page.keyboard.press('F2');
+  await page.locator('.barsel[title="Which subtitle track this view reads and writes"]').selectOption('DUAL');
+  page.on('dialog',d=>d.accept());
+  await hot('Clear Sub B').click();
+  await expect.poll(async()=>(await read()).media.two.cuesB.length).toBe(0);
+  const file={name:'manual.srt',mimeType:'text/plain',buffer:Buffer.from('1\n00:00:01,000 --> 00:00:02,000\nA new cue.\n')};
+  await page.getByLabel('Subtitle file for Sub B').setInputFiles(file);
+  await expect.poll(async()=>(await read()).media.two.cuesB[0]?.textOverride).toBe('A new cue.');
+  await hot('Clear Sub A').click();
+  await expect.poll(async()=>(await read()).media.two.cues.length).toBe(0);
+  expect((await read()).media.two.cuesB.length).toBe(1);
+  await page.getByLabel('Subtitle file for Sub A').setInputFiles(file);
+  await expect.poll(async()=>(await read()).media.two.cues.length).toBe(1);
+  expect((await read()).media.two.words.length).toBe(3);
+  console.log('Independent Load / Clear on both columns passed.');
+  await page.locator('.drawer-tab button[title="Align"]').click();
+  await hot('Re-align a Sub A range…').click();
+  await hot('Video range').click();
+  await expect.poll(()=>page.locator('.ar-video video').evaluate(v=>v.duration)).toBeCloseTo(12);
+  const handle=page.getByRole('slider',{name:'Out point'});
+  const box=await handle.boundingBox();
+  await page.mouse.move(box.x+box.width-9,box.y+box.height/2);
+  await page.mouse.down();
+  await page.mouse.move(box.x+box.width*.25,box.y+box.height/2,{steps:12});
+  await page.mouse.up();
+  expect(Number(await handle.inputValue())).toBeLessThan(4);
+  await hot('Re-align selected cues').click();
+  await wait(6);
+  expect(requests[5].request().postDataBuffer().length).toBeLessThan(128044);
+  await send(5,['A new cue.']);
+  await expect(page.locator('.cue.proposed')).toHaveCount(1);
+  await expect(page.getByText('Re-alignment finished')).toBeVisible();
+  await expect(page.locator('.cue.proposed')).toHaveAttribute('data-collab-start','0.3');
+  expect((await read()).media.two.cues[0].startOverride).toBe(1);
+  await page.locator('.cue.proposed .ctext').fill('An independent change.');
+  await hot('Revert').click();
+  await expect(page.locator('.cue.proposed')).toHaveCount(0);
+  await expect.poll(async()=>(await read()).media.two.cues[0].textOverride).toBe('An independent change.');
+  expect((await read()).media.two.cues[0].startOverride).toBe(1);
+  expect(errors).toEqual([]);
+  console.log('Video range dragging, bounded audio and retiming passed.');
+}finally{await browser.close();}

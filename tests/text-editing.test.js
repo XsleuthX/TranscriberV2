@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { alignScriptLines } from '../src/script-alignment.js';
+import { alignScriptLines, alignmentLines, englishScript, recognitionWords } from '../src/script-alignment.js';
 import { replaceText, replaceTimedWords, textMatches, timedText } from '../src/text-replace.js';
 const heard = (t, s, e) => ({ t, s, e, sp: 'S1' });
 
@@ -57,4 +57,66 @@ test('replace supports recording-sized transcripts without exceeding argument li
   const result = replaceTimedWords(words, 'word19999', 'last');
   assert.equal(result.words.length, 20000); assert.equal(result.words.at(-1).t, 'last');
   assert.equal(result.words.at(-1).s, words.at(-1).s);
+});
+
+test('missing lines cannot collapse into an 8 ms gap or fill an empty pause',()=>{
+  const lines=['Before', ...Array.from({length:10},(_,i)=>'missing '+i),'After'];
+  for(const start of [1.008,17]) {
+    assert.throws(()=>alignScriptLines(lines,[heard('Before',0,1),heard('After',start,start+1)]),/Insufficient speech for lines 2–11/);
+  }
+});
+test('unmatched edges stay with their own phrase across long pauses',()=>{
+  const result=alignScriptLines(['Our first sentence ends','The second sentence begins'],
+    [heard('Our first sentence',0,1),heard('second sentence begins',15,16)]);
+  assert.ok(result.cues[0].endOverride<2 && result.cues[1].startOverride>14);
+  assert.equal(result.reviewLines,2);
+});
+test('spoken number variants and repeated phrases keep the correct order',()=>{
+  const result=alignScriptLines(['We need two more','We need 3 more','第八集'],
+    [heard('We need 2 more',1,2),heard('We need three more',7,8),heard('第8集',11,12)]);
+  assert.deepEqual(result.cues.map(c=>c.startOverride),[1,7,11]);
+  assert.equal(result.matched,11);
+});
+test('audio latency needs consistent pause evidence and preserves source objects',()=>{
+  const heardWords=Array.from({length:15},(_,i)=>heard('word'+i,i*2+1,i*2+2));
+  const lines=heardWords.map(w=>w.t);
+  const rms=new Float32Array(640);
+  heardWords.forEach(w=>rms.fill(1,20*w.s+6,20*w.e+6));
+  const activity={step:.05,threshold:.5,duration:32,rms};
+  const result=alignScriptLines(lines,heardWords,{activity});
+  assert.ok(Math.abs(result.shift-.3)<1e-6);
+  assert.equal(heardWords[0].s,1);
+  assert.equal(result.cues[0].startOverride,1.3);
+  rms.fill(1);
+  assert.equal(alignScriptLines(lines,heardWords,{activity}).shift,0);
+});
+
+test('alignment reads pasted timed captions without speaking IDs or timestamps',()=>{
+  const blocks='1\r\n00:00:01,000 --> 00:00:03,000\r\nOne\nline\r\n\r\n2\n00:00:04,000 --> 00:00:06,000\nNext';
+  assert.deepEqual(alignmentLines(blocks),['One\nline','Next']);
+  assert.deepEqual(alignmentLines('WEBVTT\n\n00:00.000 --> 00:02.000\n你好'),['你好']);
+  assert.deepEqual(alignmentLines('  hello  \n\n2026'),['  hello  ','2026']);
+  assert.throws(()=>alignmentLines(blocks.replace('\r\n\r\n','\r\n')),/blank line/);
+  assert.equal(englishScript(['We will have the data and we will share this with our team. '.repeat(5)]),true);
+  assert.equal(englishScript(['We will have the data and we will share this with our team. '.repeat(5),'中文']),false);
+});
+test('timed segments can replace missing word data without duplicating good words',()=>{
+  const src=recognitionWords({words:[{word:'First',start:0,end:1},{word:'lost',start:2,end:2}],
+    segments:[{text:'First',start:0,end:1},{text:'Second part',start:2,end:4}]});
+  assert.deepEqual(src.map(x=>x.t),['First','Second','part']);
+  const r=alignScriptLines(['First','Second part'],src);
+  assert.equal(r.reviewLines,1);
+  assert.equal(r.cues[1].timingEstimated,true);
+});
+test('a localized speech gap is reviewable with audio evidence but never bridged across silence',()=>{
+  const input=['The first section','Two missing words','The final section'];
+  const src=[heard('The first section',0,1),heard('The final section',5,6)];
+  const activity={step:.05,threshold:.5,rms:new Float32Array(120),duration:6};
+  assert.throws(()=>alignScriptLines(input,src,{activity}),/6 of 9.*Insufficient speech/);
+  activity.rms.fill(.9,28,86);
+  const r=alignScriptLines(input,src,{activity});
+  assert.equal(r.cues[1].alignmentStatus,'review');
+  assert.equal(r.cues[1].matchedWords,0);
+  assert.equal(r.cues[2].startOverride,5);
+  assert.ok(r.cues[1].startOverride>1 && r.cues[1].endOverride<5);
 });

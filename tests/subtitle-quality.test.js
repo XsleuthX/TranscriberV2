@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { captionsFromSegments, sanitiseCaptionTimes, reviewCaptionQuality, appendSpeechChunk, normaliseSpeech,
+import { screenQuietOutro, segmentWords, cleanChineseCaption, captionsFromSegments, sanitiseCaptionTimes, reviewCaptionQuality, appendSpeechChunk, normaliseSpeech,
   audioActivity, missingAudioRanges, acceptableRepair, buildSpeechPrompt, correctGlossary, coalesceSegmentFragments, transcriptWordsFromSegments } from '../src/subtitle-quality.js';
 const profile={maxChars:16,maxDur:5.5,targetCps:7};
 const time=c=>({start:c.startOverride,end:c.endOverride});
@@ -115,4 +115,91 @@ test('Prompt retains dictionary spellings and most recent context under a conser
 });
 test('Glossary replacement is literal and respects Latin word boundaries inside bilingual speech',()=>{
   assert.equal(correctGlossary('theme he HE。荷花Dr Lotus', [['he','$&'],['Dr Lotus','Dr. Lotus']]), 'theme $& $&。荷花Dr. Lotus');
+});
+
+test('allow a short comma tail at an acoustic boundary, including across provider segments',()=>{
+  const tokens=['We','walked','around','town','and','went','home'];
+  const timed=words(tokens);
+  const sentence='We walked around town, and went home.';
+  for(const segments of [
+    [{start:1,end:4.5,text:sentence}],
+    [{start:1,end:2.5,text:'We walked around'}, {start:2.5,end:4.5,text:'town, and went home.'}],
+  ]) {
+    const built=captionsFromSegments(segments,timed,{...profile,maxChars:16});
+    assert.equal(text(built.cues[0]),'We walked around town,');
+    assert.equal(built.cues[0].endOverride,timed[3].e);
+    assert.equal(built.cues[1].startOverride,timed[4].s);
+    assert.equal(built.cues.map(text).join(' '),sentence);
+  }
+  const delayed=timed.map((w,i)=>i<3?w:{...w,s:w.s+1,e:w.e+1});
+  const late=captionsFromSegments([{start:1,end:5.5,text:sentence}],delayed,profile);
+  assert.equal(text(late.cues[0]),'We walked around');
+  const chinese=captionsFromSegments([{start:0,end:4,text:'今天我们一起回到学校，参加这场活动。'}],[],{...profile,maxChars:9});
+  assert.equal(text(chinese.cues[0]),'今天我们一起回到学校，');
+  assert.equal(chinese.cues[0].timingEstimated,true);
+});
+
+test('Chinese cleanup keeps two spaces at each clause break and preserves line breaks',()=>{
+  const raw='「你好」， 世界！\n今天,  我们去《北京》……好吗？';
+  const cleaned='你好  世界\n今天  我们去北京好吗';
+  assert.equal(cleanChineseCaption(raw),cleaned);
+  assert.equal(cleanChineseCaption(cleaned),cleaned);
+});
+
+test('a short provider tail is rebalanced while a deliberate short sentence survives',()=>{
+  const segments=[
+    {text:'Societies worry about misinformation, bias and the ethical use of powerful',start:1,end:5},
+    {text:'technologies.',start:5,end:5.9},
+    {text:'Why?',start:6,end:7},
+    {text:'The global economy proved more resilient than anticipated.',start:8,end:11.8}
+  ];
+  const {cues}=captionsFromSegments(segments,[],{maxChars:42,maxDur:5.5,targetCps:17,gapBreak:.7});
+  assert.equal(cues.map(text).join(' '),segments.map(c=>c.text).join(' '));
+  assert.deepEqual(cues.map(text).filter(t=>t.split(/\s+/).length<3),['Why?']);
+  assert.ok(cues.some(c=>text(c).includes('powerful technologies.')));
+  assert.ok(cues.some(c=>text(c).includes('than anticipated.')));
+});
+
+const english={maxChars:42,maxDur:5.5,targetCps:17,gapBreak:.7};
+test('numeric ranges retain percent signs without duplicating a time span',()=>{
+  const line='Growth is therefore projected at 2-4%, with inflation at 1-2%.';
+  const seg={text:line,start:53.2,end:58.22};
+  const timed=line.split(/\s+/).map((t,i)=>({t:t.replaceAll('%',''),s:53.2+i*.44,e:53.63+i*.44}));
+  for(const input of [timed,[]]){
+    const cues=captionsFromSegments([seg],input,english).cues;
+    assert.deepEqual(cues.map(text),[line]);
+  }
+  const fragments=[{...seg,text:line.slice(0,-2)},{text:'%.',start:53.2,end:58}];
+  assert.deepEqual(captionsFromSegments(fragments,[],english).cues.map(text),[line]);
+  const tokens=words(['just','over','the','target','of','1-2','%.']);
+  const spans=segmentWords(tokens,{...english,maxChars:10});
+  assert.ok(spans.at(-1).ws<6 && spans.at(-1).we===6);
+  for(const number of ['$500,000','30–40%','3.5％']){
+    const before='The cost is '+number+' higher than anticipated.';
+    assert.ok(captionsFromSegments([{text:before,start:0,end:5}],[],{...english,maxChars:10}).cues.some(c=>text(c).includes(number)));
+  }
+});
+test('break before a connected phrase and keep list items together across brief pauses',()=>{
+  const phrases=['In an era of faster technological change','and more frequent job transitions,','stronger alignment is needed','and our systems must work more seamlessly together.'];
+  const seg=[{text:phrases.join(' '),start:456.65,end:466.53}];
+  assert.deepEqual(captionsFromSegments(seg,[],english).cues.map(text),phrases);
+  const list=[{text:'We will focus on four sectors – advanced manufacturing,',start:204.14,end:207.44},{text:'connectivity,',start:208.2,end:208.72}];
+  assert.deepEqual(captionsFromSegments(list,[],english).cues.map(text),['We will focus on four sectors –','advanced manufacturing, connectivity,']);
+});
+test('only isolated and very quiet stock endings are omitted from both transcript and captions',()=>{
+  const samples=new Float32Array(16*16000);
+  samples.fill(.15,0,16000*3);
+  const activity=audioActivity(samples);
+  const first={text:'Final words.',start:0,end:3};
+  const end={text:'Thank you for watching.',start:14,end:15.8};
+  const src=[{t:'Final words.',s:0,e:3},...words(['Thank','you','for','watching.'],14)];
+  const result=screenQuietOutro([first,end],src,activity);
+  assert.deepEqual(result.segments,[first]);
+  assert.deepEqual(result.words,[src[0]]);
+  assert.deepEqual(result.suppressed,[end]);
+  assert.deepEqual(screenQuietOutro([],src,activity).words,[src[0]]);
+  assert.equal(screenQuietOutro([first,{...end,text:'Thank you for coming.'}],[],activity).suppressed.length,0);
+  assert.equal(screenQuietOutro([{...first,end:13},end],src,activity).suppressed.length,0);
+  samples.fill(.12,14*16000);
+  assert.equal(screenQuietOutro([first,end],src,audioActivity(samples)).suppressed.length,0);
 });

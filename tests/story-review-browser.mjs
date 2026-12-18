@@ -40,7 +40,7 @@ try {
     await page.keyboard.press('Backspace');
     await expect(body).not.toBeFocused();
   };
-  // An ordinary paragraph break must never change the subtitle track.
+  // Enter continues typing in the new linked paragraph.
   const editCues=page.getByTitle('Edit cues individually');
   const push=async()=>{
     if ((await read()).mtl.clips.length) page.once('dialog',d=>d.accept());
@@ -52,12 +52,22 @@ try {
   await page.locator('[data-story-cue=cue1]').click();
   await expect(page.locator('.vhead')).toHaveText('one');
   await expect(page.locator('.vtc')).toHaveText('00:00:04:00');
+  await page.locator('[data-story-cue=cue1]').evaluate(el=>window.getSelection().collapse(el.firstChild,6));
   await page.keyboard.press('Enter');
-  await expect(page.locator('[data-story-cue]')).toHaveCount(3);
+  await expect(page.locator('[data-story-cue]')).toHaveCount(4);
+  await expect(page.locator('[data-story-cue]').nth(2)).toHaveText('sentence.');
+  await page.keyboard.type('New ');
+  await page.keyboard.press('Tab');
+  await expect.poll(async()=>(await read()).media.one.cues[2].textOverride).toBe('New sentence.');
+  await seed();
   await editCues.click();
   const edit=page.locator('.mtxt').nth(1);
   await edit.click();
+  await edit.evaluate(el=>window.getSelection().collapse(el.firstChild,6));
   await page.keyboard.press('Enter');
+  await expect(page.locator('.mtxt')).toHaveCount(4);
+  await expect(page.locator('.mtxt').nth(2)).toBeFocused();
+  await undo();
   await expect(page.locator('.mtxt')).toHaveCount(3);
   await edit.click();
   await edit.evaluate(el=>window.getSelection().collapse(el.firstChild,6));

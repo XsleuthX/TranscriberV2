@@ -1,5 +1,10 @@
+import AlignmentRange from './AlignmentRange.jsx';
+import {retimeCue,shiftAlignment} from './alignment-selection.js';
+import {storyQueue,applyStoryResults} from './story-alignment.js';
 import { storyRange, manualStoryRange, saveStoryRange, storyGroupRange, parseStoryTimecode } from './story-range.js';
 import './story-document.css';
+import { storyView, changeStory, importedLinks, storyTrack } from './story-tracks.js';
+import { storyDocument, storyFromDocument, copyStoryDocument } from './story-document.js';
 import Collaboration from './Collaboration.jsx';
 import useCollaboration, { sharedTarget } from './use-collaboration.js';
 import { sharedDocument } from './collaboration-core.js';
@@ -9,6 +14,7 @@ import YouTubePlayer from './YouTubePlayer.jsx';
 import YouTubeLibrary from './YouTubeLibrary.jsx';
 import BatchTranscribe, {saveTranscript} from './BatchTranscribe.jsx';
 import ReferenceVideo from './ReferenceVideo.jsx';
+import ReferenceScript from './ReferenceScript.jsx';
 import { storyFamilies, storyRole, storyLabelText, isPicture, isSound, canLinkDialogue, changeColumn, continuedDialogue, createStoryCard, isSourceCard, labelPatch, storyLabels } from './story-cards.js';
 import { assembleStory, cardSubtitles } from './story-sequence.js';
 import {serialScheduler,transcribeQueue,cacheAudio} from './media-queue.js';
@@ -18,15 +24,17 @@ import { replaceVetCue, vetPolicy } from './subtitle-vet.js';
 import { transcriptText, copyText } from './transcript-copy.js';
 import SubtitleVet, { VetIssues } from './SubtitleVet.jsx';
 import { emptyVet, vetState, validVet, scanVet, applyVet, dismissVet, subtitleFileText } from './subtitle-vet.js';
-import { transcriptWordsFromSegments, captionsFromSegments, sanitiseCaptionTimes, reviewCaptionQuality, appendSpeechChunk, audioActivity, missingAudioRanges, acceptableRepair, buildSpeechPrompt, correctGlossary } from './subtitle-quality.js';
+import { screenQuietOutro, transcriptWordsFromSegments, captionsFromSegments, sanitiseCaptionTimes, reviewCaptionQuality, appendSpeechChunk, audioActivity, missingAudioRanges, acceptableRepair, buildSpeechPrompt, correctGlossary } from './subtitle-quality.js';
 import { createAudioTasks, waitForAudio, runWhisperJob } from './audio-task.js';
 import { readMedia, serverSamples } from './media-ingest.js';
 import { ANTHROPIC_MODELS, OPENAI_MODELS, TRANSCRIPTION_MODELS } from './models.js';
 import { alignTranscript } from './transcript-timing.js';
-import { alignScriptLines } from './script-alignment.js';
+import { alignScriptLines, alignmentLines, englishScript, recognitionWords } from './script-alignment.js';
 import { textMatches, replaceText, timedText, replaceTimedWords } from './text-replace.js';
 import { useDocumentHistory } from './document-history.js';
 import { splitCueText, caretText, storySplitPoint } from './cue-split.js';
+import { cleanChineseCaption, segmentWords as segment } from './subtitle-quality.js';
+import { translationPlan, translateSubtitles } from './subtitle-translation.js';
 import { AI_PRESETS, reviewTargets, reviewBatches, parseReview } from './ai-review.js';
 import { findSourceQuotes } from './clip-search.js';
 import { assemblySources, assemblyBatches, readAssemblyJSON, parseQuotePicks, parseStoryPlan } from './ai-assembly.js';
@@ -92,7 +100,7 @@ function joinWords(list) {
     if (!t) continue;
     if (!out) { out = t; continue; }
     const a = out[out.length - 1], b = t[0];
-    out += (CJK.test(a) && CJK.test(b)) || /[，。！？、；：]/.test(b) ? t : ` ${t}`;
+    out += (CJK.test(a) && CJK.test(b)) || /[，。！？、；：%％‰°]/.test(b) || (/\d/.test(a) && /^[-–—]\d/.test(t)) ? t : ` ${t}`;
   }
   return out;
 }
@@ -120,79 +128,6 @@ const isDirty = (c) => textDirty(c) || timeDirty(c);
 function cps(c, words) {
   const { start, end } = cueTime(c, words);
   return cueText(c, words).replace(/\s/g, "").length / Math.max(end - start, 0.001);
-}
-
-/**
- * Segment the word stream into cues.
- *
- * Two things matter for CJK that don't for Latin. Length must be measured in
- * CHARACTERS, not tokens — Whisper may return "马来西亚" as four tokens, and
- * counting tokens makes a 16-character limit fire after four words. And a hard
- * break at the limit lands mid-word; instead we look back over the recent
- * tokens for a real boundary — punctuation first, then the largest pause —
- * and only cut blind if there isn't one.
- */
-function segment(words, rules) {
-  const { maxChars, maxDur, gapBreak } = rules;
-  const out = [];
-  const push = (a, b) => { if (b >= a) out.push({ id: `c${out.length}_${a}`, ws: a, we: b, textOverride: null, startOverride: null, endOverride: null }); };
-
-  let ws = 0, chars = 0;
-  const len = (t) => String(t || "").replace(/\s/g, "").length;
-
-  for (let i = 0; i < words.length; i++) {
-    const w = words[i], next = words[i + 1];
-    chars += len(w.t);
-    const turn = next && next.sp !== w.sp;
-    const gap = next ? next.s - w.e : Infinity;
-    const punct = /[.!?,;:，。！？、；：]$/.test(w.t);
-    const tooLong = chars >= maxChars || w.e - words[ws].s >= maxDur;
-
-    if (!next || turn || gap >= gapBreak) { push(ws, i); ws = i + 1; chars = 0; continue; }
-    if (punct && chars >= maxChars * 0.5) { push(ws, i); ws = i + 1; chars = 0; continue; }
-
-    if (tooLong) {
-      // Prefer a real boundary within the last few tokens over a blind cut.
-      let cut = i, best = -1, bestGap = 0;
-      for (let k = i; k > ws && i - k < 5; k--) {
-        if (/[.!?,;:，。！？、；：]$/.test(words[k].t)) { best = k; break; }
-        const g = (words[k + 1]?.s ?? words[k].e) - words[k].e;
-        if (g > bestGap) { bestGap = g; best = k; }
-      }
-      if (best > ws && (bestGap > 0.06 || /[.!?,;:，。！？、；：]$/.test(words[best].t))) cut = best;
-      push(ws, cut);
-      ws = cut + 1;
-      chars = 0;
-      for (let k = ws; k <= i; k++) chars += len(words[k].t);
-    }
-  }
-  if (ws < words.length) push(ws, words.length - 1);
-  return out;
-}
-
-/**
- * Fold orphan fragments back into their neighbour. Choosing a break point by
- * looking backwards can leave a two-character tail on its own; a cue that
- * short is a flicker, not a subtitle.
- */
-function mergeOrphans(cues, words, minChars = 4, minDur = 0.6, maxChars = 16) {
-  const out = [];
-  for (const c of cues) {
-    const t = cueTime(c, words);
-    const txt = cueText(c, words).replace(/\s/g, "");
-    const orphan = txt.length < minChars || t.end - t.start < minDur;
-    const prev = out[out.length - 1];
-    if (orphan && prev && prev.we != null && c.ws === prev.we + 1) {
-      const merged = cueText({ ...prev, we: c.we }, words).replace(/\s/g, "");
-      const span = cueTime(c, words).end - cueTime(prev, words).start;
-      if (merged.length <= maxChars * 1.4 && span <= 6.5) {
-        out[out.length - 1] = { ...prev, we: c.we, endOverride: null };
-        continue;
-      }
-    }
-    out.push(c);
-  }
-  return out;
 }
 
 // Shared caption quality pipeline for hosted and browser-local recognition.
@@ -469,15 +404,8 @@ const DEFAULT_RULES = { maxChars: 42, maxDur: 5.5, gapBreak: 0.7, targetCps: 17 
 const KIND_COLOR = { cue: "#35A7B8", clip: "#7A5CB8", caption: "#C9973F", generic: "#828B98", vo:"#a14920", music:"#9e4264", sfx:"#45693e" };
 const MIN_CLIP = 0.4;
 
-/**
- * CUE REFERENCES ARE TRACK-AGNOSTIC.
- *
- * Sub B is scaffolded from Sub A, so its cues carry the same identity with a
- * "_B" suffix — they are the same moment in the same footage, said in another
- * language. Story cards therefore reference the cue, not the track: switching
- * the displayed track must re-render a card in the other language, never
- * orphan its references and empty it.
- */
+// Linked translations share an ID stem. Independently loaded tracks are
+// resolved by source timing in story-tracks.js before these local lookups.
 const canonRef = (id) => String(id ?? "").replace(/_B$/, "");
 const findRef = (list, id) => {
   const k = canonRef(id);
@@ -1004,7 +932,7 @@ const CSS = `
 .vnone{display:flex;flex-direction:column;align-items:center;gap:8px;color:#3A3F45}
 .vnone span{font-family:var(--mono);font-size:9px;letter-spacing:.12em}
 .vcc{position:absolute;left:0;right:0;bottom:10px;text-align:center;padding:0 14px;pointer-events:none}
-.vcc span{display:inline-block;background:rgba(0,0,0,.74);color:#fff;font-family:var(--doc);font-size:calc(var(--doc-size,17px) - 2px);line-height:1.4;padding:3px 9px;border-radius:4px}
+.vcc span{white-space:pre-wrap;display:inline-block;background:rgba(0,0,0,.74);color:#fff;font-family:var(--doc);font-size:calc(var(--doc-size,17px) - 2px);line-height:1.4;padding:3px 9px;border-radius:4px}
 .vbar{display:flex;align-items:center;gap:9px;padding:8px 11px;flex:0 0 auto;background:#fff;border:1px solid var(--rule);border-top:none}
 .vbar2{gap:10px;flex-wrap:wrap;border-radius:0 0 10px 10px}
 .vtcbar{display:flex;align-items:baseline;gap:8px;padding:6px 11px;background:#fff;border-left:1px solid var(--rule);border-right:1px solid var(--rule)}
@@ -1120,12 +1048,12 @@ export default function Transcriber() {
             words: w2, cues: segment(w2, DEFAULT_RULES), cuesB: [], clips: [] },
     }};
   });
-  const { media, rows, mtl, rules, reviews, vet } = documentState;
+  const { media, rows:storedRows, mtl, rules, reviews, vet } = documentState;
   const setVet = useCallback(change => updateDocument('vet', change), [updateDocument]);
   const [vetOpen,setVetOpen] = useState(false), [vetOnly,setVetOnly] = useState(false), [vetCategory,setVetCategory] = useState('all');
   const setReviews = useCallback(change => updateDocument('reviews', change), [updateDocument]);
   const setMedia = useCallback(change => updateDocument('media', change), [updateDocument]);
-  const setRows = useCallback(change => updateDocument('rows', change), [updateDocument]);
+
   const setMtl = useCallback(change => updateDocument('mtl', change), [updateDocument]);
   const setRules = useCallback(change => updateDocument('rules', change), [updateDocument]);
   const [activeAsset, setActiveAsset] = useState("a1");
@@ -1143,7 +1071,16 @@ export default function Transcriber() {
   const [overlayTrack, setOverlayTrack] = useState("A");
   // Current overlay track is also used by playback and search navigation.
   const overlayTrackRef = useRef("A");
-  const cuesA = cur.cues, cuesB = cur.cuesB || [];
+  const [timingReview,setTimingReview]=useState(null);
+  const reviewing=timingReview?.key===activeAsset && ws==="subtitle" ? timingReview : null;
+  const previewCues=useMemo(()=>{
+    if(!reviewing)return null;
+    return (cur[reviewing.field]||[]).map(c=>{
+      const proposal=reviewing.changes.get(c.id);
+      return proposal?retimeCue(c,proposal):c;
+    });
+  },[reviewing,cur.cues,cur.cuesB]);
+  const cuesA=reviewing?.target==="A"?previewCues:cur.cues, cuesB=reviewing?.target==="B"?previewCues:cur.cuesB||[];
   /**
    * Which track edits land on. In Dual that is the column last touched —
    * otherwise right-clicking a Sub B caption silently edited Sub A.
@@ -1162,34 +1099,22 @@ export default function Transcriber() {
       return { [k]: typeof fn === "function" ? fn(a[k] || []) : fn };
     }), [activeAsset, patchAsset]);
   const setCues = useCallback((fn) => setCuesOn(editTrack, fn), [setCuesOn, editTrack]);
-  /**
-   * Transcribe, Align-To-Audio and Align-To-SRT always write Sub A, whatever
-   * the SUBS selector shows. Only translation writes Sub B. This mirrors the
-   * original: A is the original, B is the translation.
-   */
   const setCuesA = useCallback((fn) => setCuesOn("A", fn), [setCuesOn]);
-  /** Sub B is scaffolded as an empty shell on A's timings, as the original does. */
-  const scaffoldB = (a) =>
-    (a.cuesB || []).length ? a.cuesB
-      : a.cues.map((c) => ({ ...c, id: `${c.id}_B`, textOverride: "",
-          orig: { start: cueTime(c, a.words).start, end: cueTime(c, a.words).end, text: "" } }));
+  const translation = useMemo(() => translationPlan(cur, cueText, cueTime), [cuesA, cur.cuesB, words]);
+  const translationController = useRef(null);
   const setClips = useCallback((fn) =>
     patchAsset(activeAsset, (a) => ({ clips: typeof fn === "function" ? fn(a.clips) : fn })), [activeAsset, patchAsset]);
 
   // Cross-asset resolvers — Story and Multi-Timeline need a card's OWN cues,
   // not whatever happens to be mounted.
   const cuesOf = useCallback((k, tk) => (tk === "B" ? media[k]?.cuesB : media[k]?.cues) || [], [media]);
-  /**
-   * Story reads whichever track is on display, falling back to Sub A when the
-   * asset has no Sub B. Cards keep their references either way — the two
-   * tracks are the same cues in different languages, so switching the toggle
-   * should re-render the script, never empty it.
-   */
-  const storyCuesOf = useCallback((k) => {
-    const b = media[k]?.cuesB;
-    const want = editTrack === "B" && b?.some(c => cueText(c, media[k]?.words || []).trim()) ? b : media[k]?.cues;
-    return (want && want.length ? want : media[k]?.cues) || [];
-  }, [media, editTrack]);
+  const storyCuesOf = useCallback(k=>cuesOf(k,storyTrack(media[k],editTrack,cueText)),[media,editTrack,cuesOf]);
+  const rows = useMemo(()=>storyView(storedRows,media,editTrack,cueText,cueTime),[storedRows,media,editTrack]);
+  const setRows = useCallback(change=>{
+    if (typeof change!=="function") return updateDocument("rows",change);
+    updateDocument("rows",saved=>changeStory(saved,
+      saved===storedRows ? rows : storyView(saved,media,editTrack,cueText,cueTime),change));
+  },[updateDocument,storedRows,rows,media,editTrack]);
   const wordsOf = useCallback((k) => media[k]?.words || [], [media]);
   const assets = useMemo(() =>
     Object.entries(media).map(([key, v]) => ({ key, type: v.type, name: v.name, startTc:v.startTc })), [media]);
@@ -1235,10 +1160,14 @@ export default function Transcriber() {
     if(batchController.current){batchController.current.abort();}
     if (!task) return;
     task.cancel();
-    setToast(task.kind === 'align' ? 'Alignment cancelled. Existing subtitles kept.' : 'Transcription cancelled. Existing subtitles kept.');
+    setToast(task.kind==="story-align" ? "Story alignment cancelled. Timings kept." : task.kind === 'align' ? 'Alignment cancelled. Existing subtitles kept.' : 'Transcription cancelled. Existing subtitles kept.');
   };
   const [findOpen,setFindOpen]=useState(false), [replaceOpen,setReplaceOpen]=useState(false);
   const [findState, setFindState] = useState({ query: "", replacement: "", matchCase: false, index: -1, dualTrack: "A" });
+  const [alignProblem,setAlignProblem]=useState("");
+  const [alignTarget,setAlignTarget]=useState("A");
+  const alignCues=alignTarget==="B" ? cuesB : cuesA;
+  const [storyStatus,setStoryStatus]=useState(null);
   const [alignText, setAlignText] = useState("");
   const [ai, setAi] = useState({ task: "freeform", ctx: "A", input: "", out: "", busy: false, status: "" });
   const [reviewFocus, setReviewFocus] = useState(null);
@@ -1382,6 +1311,7 @@ export default function Transcriber() {
   });
   useEffect(() => {
     if (!sharedReadOnly) return;
+    translationController.current?.abort();
     const block = event => { if (event.target.isContentEditable) { event.preventDefault(); setToast('This project is view only. Ask for an editor link to make changes.'); } };
     document.addEventListener('beforeinput', block, true);
     return () => document.removeEventListener('beforeinput', block, true);
@@ -1511,7 +1441,7 @@ export default function Transcriber() {
     }
   }, [activeAsset]);
   const duration = useMemo(() => {
-    const fromCues = cues.length ? Math.max(...cues.map((c) => cueTime(c, words).end)) : 0;
+    const fromCues = cues.reduce((d,c)=>Math.max(d,cueTime(c,words).end),0);
     const fromWords = words.length ? words[words.length - 1].e : 0;
     return Math.max(mediaDur, cur.duration || 0, fromCues, fromWords, 1);
   }, [mediaDur, cur.duration, words, cues]);
@@ -1562,7 +1492,7 @@ export default function Transcriber() {
     setSaved("saving");
     const t = setTimeout(() => {
       if (importingProject.current) return;
-      saveProject({ media: serialisable(media), rows, mtl, rules, reviews, vet, activeAsset, discussion: collaboration.discussion,
+      saveProject({ media: serialisable(media), rows:storedRows, mtl, rules, reviews, vet, activeAsset, discussion: collaboration.discussion,
         ui: { storyAudio, docSize, uiZoom, projectName, ws, track, mtlZoom, mtlSnap, dictionary: dict, priming: prime },
         ...(collaboration.target ? { collaboration: collaboration.checkpoint() } : {}), v: 1 })
         .then(() => setSaved("saved"))
@@ -1775,7 +1705,17 @@ export default function Transcriber() {
 
   /* ── subtitle operations, semantics preserved from the original build ── */
 
-  const patchCue = (id, p) => setCues((cs) => cs.map((c) => (c.id === id ? { ...c, ...p } : c)));
+  const patchCue = (id,p,tk=editTrack) => {
+    if(reviewing?.target===tk && reviewing.changes.has(id) && ("startOverride" in p || "endOverride" in p)){
+      setTimingReview(prev=>{
+        const changes=new Map(prev.changes);
+        changes.set(id,{...changes.get(id),...p});
+        return {...prev,changes};
+      });
+      return;
+    }
+    setCuesOn(tk,cs=>cs.map(c=>c.id===id?{...c,...p}:c));
+  };
 
   const deleteCue = (i) => { setCues((cs) => cs.filter((_, x) => x !== i)); setSelCue(null); };
 
@@ -1838,28 +1778,6 @@ export default function Transcriber() {
           ? { ...c, startOverride: Math.max(0, Math.min(t.start + d, t.end - frame)) }
           : { ...c, endOverride: Math.max(t.start + frame, t.end + d) };
       }));
-    },
-    reset: (card, cueId) => {
-      const key = card.assetKey ?? activeAsset;
-      setCuesOn2(key, (cs) => cs.map((c) => (c.id !== cueId ? c
-        : c.orig ? { ...c, textOverride: c.orig.text, startOverride: c.orig.start, endOverride: c.orig.end }
-        : { ...c, textOverride: null, startOverride: null, endOverride: null })));
-    },
-    merge: (card, cueId) => {
-      const key = card.assetKey ?? activeAsset;
-      const w = wordsOf(key);
-      setCuesOn2(key, (cs) => {
-        const i = cs.findIndex((c) => c.id === cueId);
-        if (i < 0 || i >= cs.length - 1) return cs;
-        const a = cs[i], b = cs[i + 1];
-        const ta = cueTime(a, w), tb = cueTime(b, w);
-        const sa = cueText(a, w).trim(), sb = cueText(b, w).trim();
-        const glue = sa && sb && !(CJK.test(sa[sa.length - 1]) && CJK.test(sb[0])) ? " " : "";
-        const merged = { ...a, textOverride: `${sa}${glue}${sb}`.trim(),
-          startOverride: Math.min(ta.start, tb.start), endOverride: Math.max(ta.end, tb.end) };
-        if (a.ws != null && b.we != null) { merged.ws = a.ws; merged.we = b.we; }
-        return [...cs.slice(0, i), merged, ...cs.slice(i + 2)];
-      });
     },
   };
   const nudgeCardCue = (card, cueId, edge, d) => cardCueOps.nudge(card, cueId, edge, d);
@@ -1947,23 +1865,134 @@ export default function Transcriber() {
       });
     } else setToast('Split needs text on both sides and at least two frames.');
   };
-  const splitStoryCue = (card, cueId, editor) => {
-    const selection = window.getSelection();
-    if (!editor || !selection?.isCollapsed || !editor.contains(selection.anchorNode)) {
-      setToast('Place the cursor inside a cue before splitting it.');
-      return;
+  const pendingStoryFocus=useRef(null);
+  React.useLayoutEffect(()=>{
+      if(!pendingStoryFocus.current)return;
+      const {cardId,id,mini}=pendingStoryFocus.current;
+      pendingStoryFocus.current=null;
+      const card=document.querySelector('[data-card-id="'+window.CSS.escape(cardId)+'"]');
+      const line=card?.querySelector(mini?'.mline[data-collab-id="'+window.CSS.escape(id)+'"] .mtxt':'[data-story-cue="'+window.CSS.escape(id)+'"]');
+      if(!line)return;
+      const editor=mini?line:line.closest('.dbody');
+      editor?.focus({preventScroll:true});
+      window.getSelection()?.collapse(line.firstChild || line,0);
+      line.scrollIntoView({block:"nearest"});
+  },[rows,media]);
+  const storyCommand=(action,info)=>{
+    if(sharedReadOnly)return;
+    const {card, cueId, position}=info;
+    const key=card.assetKey, asset=history.current.media[key];
+    const field=info.field || (storyCuesOf(key)===media[key]?.cuesB?"cuesB":"cues");
+    const list=asset?.[field]||[], own=asset?.words||[];
+    const index=list.findIndex(c=>c.id===cueId);
+    const current=storyView(history.current.rows,history.current.media,field==="cuesB"?"B":"A",cueText,cueTime).flatMap(r=>r.cards).find(c=>c.id===card.id);
+    if(index<0 || !current || current.assetKey!==key || !current.cueRefs?.includes(canonRef(cueId))){
+      setToast("The linked cue is no longer available.");return;
     }
-    const {text, caret} = caretText(editor);
-    const source = card.assetKey;
-    const list = storyCuesOf(source);
-    const i = list.findIndex(c=>c.id===cueId);
-    if (i<0) return;
-    const track = list===media[source].cuesB ? 'B' : 'A';
-    if (splitAtCaret(i, caret, text, track, source, true)) {
-      editor.dataset.dirty = '';
-      editor.blur();
+    const refs=current.cueRefs.map(canonRef);
+    const line=refs.indexOf(canonRef(cueId));
+    const cue=list[index], t=cueTime(cue,own);
+    const cs=list.slice();
+    const uid=()=> "story_"+crypto.randomUUID()+(field==="cuesB"?"_B":"");
+    let insert,remove,replace,focus;
+    const blankAfter=(i,forceInside=false)=>{
+      const c=cs[i], {start,end}=cueTime(c,own);
+      const limit=Math.min(cs[i+1]?cueTime(cs[i+1],own).start:Infinity,
+        manualStoryRange(current)?current.sout:Infinity,asset.duration || Infinity);
+      let from=end, to=Math.min(limit,end+1);
+      if(forceInside || to-from<frame-.0001){
+        if(end-start<2*frame-.0001)return null;
+        from=(start+end)/2;to=end;
+        cs[i]={...c,endOverride:from,timingEstimated:true};
+      }
+      const added={id:uid(),ws:null,we:null,startOverride:from,endOverride:to,textOverride:"",timingEstimated:true};
+      cs.splice(i+1,0,added);
+      insert={after:canonRef(c.id),id:added.id};
+      return added;
+    };
+    const empty=()=>setToast("This cue needs at least two frames. Extend its timing first.");
+    if(action==="split" || action==="paragraph"){
+      const full=position?.text ?? cueText(cue,own);
+      let caret=position?.caret;
+      if(action==="split" && (!caret || caret>=full.length)){
+        const points=[...full.matchAll(/\s+/g)].map(m=>m.index+m[0].length).filter(i=>i>0 && i<full.length);
+        caret=points.sort((a,b)=>Math.abs(a-full.length/2)-Math.abs(b-full.length/2))[0] ?? Math.ceil(full.length/2);
+      }
+      const left=full.slice(0,caret),right=full.slice(caret);
+      if(action==="paragraph" && (!left.trim() || !right.trim())){
+        const added=blankAfter(index,true);
+        if(!added)return empty();
+        cs[index]={...cs[index],textOverride:left.trimEnd()};
+        added.textOverride=right.trimStart();
+      }else{
+        const halves=splitCueText(cue,full,caret,t.start,t.end,storySplitPoint(cue,full,caret,own),own,uid(),FPS);
+        if(!halves){setToast("Place the cursor between two words or characters to split.");return;}
+        halves[0].textOverride=left.trimEnd();
+        halves[1].textOverride=right.trimStart();
+        for(const h of halves)h.timingEstimated=true;
+        cs.splice(index,1,...halves);
+        insert={after:canonRef(cueId),id:halves[1].id};
+      }
+      focus=insert.id;
+    }else if(action==="add"){
+      const added=blankAfter(index);
+      if(!added)return empty();
+      focus=added.id;
+    }else if(action==="delete"){
+      cs.splice(index,1);
+      remove=canonRef(cueId);
+    }else if(action==="reset"){
+      cs[index]=cue.orig?{...cue,textOverride:cue.orig.text,startOverride:cue.orig.start,endOverride:cue.orig.end}
+        :cue.ws==null?{...cue,textOverride:""}:{...cue,textOverride:null,startOverride:null,endOverride:null};
+    }else if(action==="merge"){
+      const next=cs[index+1];
+      if(!next || refs[line+1]!==canonRef(next.id)){setToast("No following cue in this card.");return;}
+      const a=cueText(cue,own).trim(),b=cueText(next,own).trim();
+      const glue=CJK.test(a.slice(-1))&&CJK.test(b[0]||"")?"":" ";
+      cs.splice(index,2,{...cue,textOverride:(a+glue+b).trim(),startOverride:t.start,
+        endOverride:Math.max(t.end,cueTime(next,own).end),we:next.we??cue.we});
+      remove=canonRef(next.id);replace=canonRef(cueId);
+    }else if(action==="up" || action==="down"){
+      // Stop at the edge of the card. Other shots may use the next source cue.
+      const up=action==="up";
+      if(up && !line){setToast("This is the first cue in the card.");return;}
+      const run=refs.slice(up?line-1:line).map(id=>list.findIndex(c=>canonRef(c.id)===id));
+      if(run.some(i=>i<0)){setToast("Relink missing cues first.");return;}
+      const values=run.map(i=>cueText(list[i],own));
+      run.forEach((i,k)=>{cs[i]={...cs[i],textOverride:values[up?k+1:k-1]??""};});
+      if(!up && values.at(-1).trim()){
+        const tail=blankAfter(run.at(-1));
+        if(!tail)return empty();
+        tail.textOverride=values.at(-1);
+      }
+    }else return;
+    patchAsset(key,{[field]:cs});
+    if(insert || remove){
+      const update=ids=>ids && [...new Set(ids.flatMap(id=>{
+        if(canonRef(id)===remove)return replace?[replace]:[];
+        return canonRef(id)===insert?.after?[id,canonRef(insert.id)]:[id];
+      }))];
+      setRows(rows=>rows.map(row=>({...row,cards:row.cards.map(c=>{
+        if(c.assetKey!==key || !(c.cueRefs||[]).some(id=>[insert?.after,remove].includes(canonRef(id))))return c;
+        const cueRefs=update(c.cueRefs);
+        return {...c,cueRefs,sourceCueRefs:update(c.sourceCueRefs),
+          ...(!cueRefs.length?{editMode:false,body:"",bodyManual:true}:{})};
+      })})));
     }
+    if(focus)pendingStoryFocus.current={cardId:current.id,id:focus,mini:current.editMode};
   };
+  const splitStoryCue=(card,cueId,editor,paragraph=false,position)=>{
+    if(!position){
+      const sel=window.getSelection();
+      if(!editor || !sel?.isCollapsed || !editor.contains(sel.anchorNode)){
+        setToast("Place the cursor inside a cue before splitting it.");return;
+      }
+      position=caretText(editor);
+    }
+    if(editor){editor.dataset.dirty="";editor.blur();}
+    storyCommand(paragraph?"paragraph":"split",{card,cueId,position});
+  };
+
   const splitCue = i => {
     const scope = track === 'DUAL' ? document.querySelector('[data-sub-track="' + editTrack + '"]') : document;
     const editor = scope?.querySelector('[data-cue="' + i + '"] .ctext');
@@ -2055,10 +2084,13 @@ export default function Transcriber() {
 
   /* ── story ────────────────────────────────────────────────────────────── */
 
-  const makeCard = input => createStoryCard(input, activeAsset);
+  const makeCard = input => createStoryCard({
+    ...(input.cueRefs?.some(id=>String(id).endsWith("_B")) ? {cueTrack:"B"} : {}), ...input
+  }, activeAsset);
   const patchCard = (rowId, cardId, p) =>
     setRows((rs) => rs.map((r) => (r.id !== rowId ? r
-      : { ...r, cards: r.cards.map((c) => (c.id === cardId ? { ...c, ...p } : c)) })));
+      : { ...r, cards: r.cards.map((c) => (c.id === cardId ? { ...c, ...p,
+        ...(p.cueRefs ? {cueTrack:storyTrack(media[p.assetKey || c.assetKey],editTrack,cueText)} : {}) } : c)) })));
   const addCards = (rowId, list) => {
     if (!list.length) return;
     setRows((rs) => rs.map((r) => (r.id === rowId ? { ...r, cards: [...r.cards, ...list] } : r)));
@@ -2075,7 +2107,7 @@ export default function Transcriber() {
       const end = Math.max(...list.map((c) => cueTime(c, words).end));
       const body = list.map((c) => cueText(c, words)).join(" ");
       return makeCard({
-        kind: "cue", col, title: body.split(/\s+/).slice(0, 5).join(" ") + "…",
+        kind: "cue", col, cueTrack:editTrack, title: body.split(/\s+/).slice(0, 5).join(" ") + "…",
         cueRefs: g, sourceCueRefs: g, body, sin: start, sout: end,
         speaker: words[list[0].ws]?.sp || null,
       });
@@ -2231,7 +2263,7 @@ export default function Transcriber() {
     const asset = media[card.assetKey];
     const cues = storyCuesOf(card.assetKey);
     const words = wordsOf(card.assetKey);
-    if (!asset?.cues || cues !== asset.cuesB) return {cues,words,cueTime,cueText};
+    if (!asset?.cues || cues !== asset.cuesB || card.cueTrack==="B") return {cues,words,cueTime,cueText};
     // A partially translated track can lack individual lines from Sub A.
     const byId = new Map(cues.map(c=>[canonRef(c.id),c]));
     const merged = asset.cues.map(c=>{
@@ -2512,7 +2544,7 @@ export default function Transcriber() {
         const mins = (samples.length / 16000 / 60).toFixed(1);
         const out = await runLocalWhisper(samples, (phase, pct) => task.report({ phase, pct }), task.signal);
         task.assert();
-        const { words: w0, segments } = localToProject(out);
+        let { words: w0, segments } = localToProject(out);
         const activity = audioActivity(samples);
         const holes = missingAudioRanges(activity, segments.map(s => [s.start,s.end]));
         let repaired = 0;
@@ -2529,6 +2561,8 @@ export default function Transcriber() {
             if(accepted.segments.length) { segments.push(...accepted.segments); w0.push(...accepted.words); repaired++; }
           } catch { task.assert(); }
         }
+        const screened=screenQuietOutro(segments,w0,activity);
+        ({words:w0,segments}=screened);
         w0.sort((a,b)=>a.s-b.s);
         task.report({ phase: "Segmenting", pct: 95 });
         if (!w0.length) throw new Error("The local model returned no words.");
@@ -2543,8 +2577,8 @@ export default function Transcriber() {
         assertUnchanged();
         applyTranscript(key, w, clean.cues, { transcriptionModel: localModel,
           timingEstimated: clean.cues.some(c => c.timingEstimated) || w.some(w=>w.timingEstimated),
-          transcriptionSource: { segments, words: w0, languages: [], repairCandidates: holes, repaired, repairLimit: 12, unresolved: Math.max(0,holes.length-repaired) } });
-        setToast(`${mins} min → ${clean.cues.length} cues, transcribed on this machine · ${repaired} gaps filled · ${clean.cues.filter(c=>c.suspect).length} cues flagged for review.`);
+          transcriptionSource: { segments, suppressed:screened.suppressed, words: w0, languages: [], repairCandidates: holes, repaired, repairLimit: 12, unresolved: Math.max(0,holes.length-repaired) } });
+        setToast(`${mins} min → ${clean.cues.length} cues, transcribed on this machine ${screened.suppressed.length ? "· Quiet sign-off omitted " : ""}· ${repaired} gaps filled · ${clean.cues.filter(c=>c.suspect).length} cues flagged for review.`);
         return {state:'completed',text:options.batch ? transcriptText(w) : undefined};
     } catch (err) {
         if (task.signal.aborted) return {state:'cancelled'};
@@ -2581,8 +2615,8 @@ export default function Transcriber() {
       const plan = planChunks(samples, 16000, multi || (provider === "openai" && speechModel !== "whisper-1") ? 75 : 90, 2);
       const detected = new Set();
 
-      const words = [];
-      const segs = [];
+      let words = [];
+      let segs = [];
       const ingest = (data, offset, cut) => appendSpeechChunk({ words, segments: segs }, data, offset, cut);
 
       // Pass 1 — sequential chunks, each primed with the tail of the last so
@@ -2635,6 +2669,8 @@ export default function Transcriber() {
       }
 
       task.assert();
+      const screened=screenQuietOutro(segs,words,activity);
+      ({words,segments:segs}=screened);
       const degraded = strideRuns([...segs].sort((a,b)=>a.start-b.start));
       for(const s of segs) if(degraded.some(r=>s.start>=r.from && s.end<=r.to))
         s.qualityReasons = [...(s.qualityReasons || []),'Repeated fixed-duration segments; review acoustic timing.'];
@@ -2661,7 +2697,7 @@ export default function Transcriber() {
         unreconciled = built.unreconciled;
       } else {
         // No segments at all — fall back to the word stream and accept the risk.
-        cs = baselineCues(sanitiseCues(mergeOrphans(segment(w, prof), w, 4, 0.6, prof.maxChars), w), w);
+        cs = baselineCues(sanitiseCues(segment(w, prof), w), w);
       }
 
       const clean = filterHallucinations(cs, w);
@@ -2670,9 +2706,10 @@ export default function Transcriber() {
       assertUnchanged();
       applyTranscript(key, w, cs, { transcriptionModel: provider === 'openai' ? speechModel : provider,
         timingEstimated: cs.some(c=>c.timingEstimated) || w.some(w=>w.timingEstimated),
-        transcriptionSource: { segments: segs, words, languages: [...detected], repairCandidates: holes, repaired, repairLimit,
+        transcriptionSource: { segments: segs, suppressed:screened.suppressed, words, languages: [...detected], repairCandidates: holes, repaired, repairLimit,
           unresolved: Math.max(0,holes.length-repaired), repairFailed, degraded } });
       setToast(`${mins} min → ${cs.length} cues` +
+        (screened.suppressed.length ? " · Quiet sign-off omitted" : "") +
         `${detected.size > 1 ? ` · languages: ${[...detected].join(", ")}` : ""}` +
 
         `${plan.length > 1 ? `, ${plan.length} chunks` : ""}` +
@@ -2692,7 +2729,7 @@ export default function Transcriber() {
   };
 
   /**
-   * ALIGN-TO-AUDIO — real forced alignment against the media.
+   * ALIGN-TO-AUDIO — match script lines to recognized words.
    *
    * The previous version only re-timed the EXISTING transcript against your
    * text, so it could not help when the transcript was wrong or missing: it
@@ -2702,16 +2739,198 @@ export default function Transcriber() {
    *
    * Words of yours that match the audio take its exact timestamps; words that
    * don't (spelling you prefer, punctuation, corrections) interpolate between
-   * their matched neighbours. Writes Sub A.
+   * their matched neighbours. Writes the selected subtitle track.
    */
-  const runAlign = async () => {
+  const matchAudio = async (task,recording,lines,srcName,range,progress,missingParts=[]) => {
+      const provider=engine;
+      const hint=lang==="auto" && englishScript(lines) ? "en" : undefined;
+      const offset=range ? Math.round(range.from*16000) : 0;
+      const samples=range ? recording.subarray(offset,Math.round(range.to*16000)) : recording;
+      if(!samples.length) throw new Error("This range is outside the recording.");
+      const heard = [];
+      const plan = planChunks(samples,16000,45,2,6);
+      for(let i=0;i<plan.length;i++){
+        task.assert();
+        const p=plan[i];
+        const report=(phase,pct=0)=>progress(phase, (i+pct/100)/plan.length);
+        report(`Listening · part ${i+1} of ${plan.length}`);
+        let tokens;
+        if(provider==="local"){
+          const part=samples.slice(Math.round(p.from*16000),Math.round(p.to*16000));
+          tokens=localToProject(await runLocalWhisper(part,report,task.signal)).words;
+        } else {
+          const data=await transcribeChunk(sliceWav(samples,p.from,p.to),
+            `${srcName}.al${i}.wav`,provider,{noPrompt:true,noLang:lang==="multi",altLang:hint,
+              model:provider==="openai"?"whisper-1":undefined,signal:task.signal});
+          tokens=recognitionWords(data);
+        }
+        // Split the overlap at its midpoint, giving both decodes context.
+        const before=heard.length;
+        const low=p.from+p.overlap/2, high=p.to-(plan[i+1]?.overlap||0)/2;
+        for(const token of tokens){
+          const s=Math.max(p.from,p.from+token.s), e=Math.min(p.to,p.from+token.e);
+          const mid=(s+e)/2;
+          if(token.t && e>s && mid>=low && mid<high) heard.push({...token,s,e});
+        }
+        if (heard.length===before) missingParts.push(i+1);
+      }
+      if (!heard.length) throw new Error("Could not get word timings from the audio.");
+      heard.sort((x, y) => x.s - y.s);
+
+      progress("Matching dialogue",.98);
+      const result = alignScriptLines(lines, heard, { normalizeText: toSimplified, frame, activity:audioActivity(samples) });
+      task.assert();
+      return shiftAlignment(result,offset/16000);
+  };
+  const alignmentSignature = a => JSON.stringify(a && [a.words,a.cues,a.cuesB]);
+  const showProposal=(draft,position)=>{
+    const {key,field,target,changes,ids}=draft;
+    const id=ids[position];
+    const index=history.current.media[key]?.[field]?.findIndex(c=>c.id===id);
+    if(!(index>=0)){setToast("This cue has changed. Revert the preview and re-align.");return;}
+    setTimingReview({...draft,position});
+    setWs("subtitle");setTrack(target);setOverlayTrack(target);
+    setVetOnly(false);setSelCue(index);hold(5000);
+    storySeek(changes.get(id).startOverride,key);
+    setFollowTarget(null);
+    requestAnimationFrame(()=>setFollowTarget(index));
+  };
+  const finishTimingReview=apply=>{
+    const {key,field,changes,originals,target}=timingReview;
+    if(apply){
+      const asset=history.current.media[key];
+      if(!asset || originals.some(({index,id,start,end})=>{
+        const cue=asset[field]?.[index];
+        if(!cue || cue.id!==id)return true;
+        const t=cueTime(cue,asset.words);
+        return t.start!==start || t.end!==end;
+      })){
+        setTimingReview(null);
+        setToast("The source timings changed. Preview discarded. Your edits were kept.");return;
+      }
+      patchAsset(key,a=>{
+        const cues=a[field].map(c=>changes.has(c.id)?retimeCue(c,changes.get(c.id)):c);
+        return {[field]:cues,...(target==="A"?{alignmentEstimatedLines:cues.filter(c=>c.timingEstimated).length}:{})};
+      });
+    }
+    setTimingReview(null);
+    setToast(apply?"Re-aligned timings applied. Undo available.":"Original timings restored.");
+  };
+  const commitAlignment = draft => {
+    const {key, signature, result, range, raw, target} = draft;
+    const field=target==="B" ? "cuesB" : "cues";
+    if (document.activeElement?.isContentEditable) document.activeElement.blur();
+    if (alignmentSignature(history.current.media[key]) !== signature) {
+      setToast("The transcript or subtitles changed. Your edits were kept. Run alignment again.");
+      return;
+    }
+    if (range) {
+      const changes=new Map(),originals=[];
+      const asset=history.current.media[key];
+      for(const part of range)part.result.cues.forEach((c,i)=>{
+        const index=part.first+i, cue=asset[field][index];
+        changes.set(cue.id,c);
+        originals.push({index,id:cue.id,...cueTime(cue,asset.words)});
+      });
+      const preview={key,field,target,changes,originals,ids:[...changes.keys()],position:0};
+      setToast("");
+      if(activeAssetRef.current===key)showProposal(preview,0);
+      else setTimingReview(preview);
+      return;
+    } else if (target==="B") {
+      // Both tracks share transcript word indices. B must never replace the
+      // source transcript or point into the alignment's temporary word list.
+      patchAsset(key, asset => {
+        const mapped=asset.words?.length ? remapCues(result.cues,result.words,asset.words)
+          : result.cues.map(c=>({...c,ws:null,we:null}));
+        return {cuesB:importedLinks(mapped,asset,"B",cueTime)};
+      });
+    } else {
+      applyTranscript(key, result.words, result.cues, { alignmentEstimatedLines: result.estimatedLines });
+      if(activeAssetRef.current===key) setAlignText(raw);
+    }
+    if(activeAssetRef.current===key) setTrack(target);
+    setToast(result.cues.length + " lines aligned to Sub " + target +
+      (result.reviewLines ? " · " + result.reviewLines + " to check" : "") + " · Undo available");
+  };
+  const alignStory = async only => {
+    if(sharedReadOnly || audioTasks.current.current || batchController.current)return;
+    document.activeElement?.blur();
+    const doc=history.current, target=editTrack;
+    const {jobs,skips}=storyQueue(doc.rows,doc.media,target,cueText,cueTime,only);
+    const eligible=jobs.filter(item=>{
+      const asset=doc.media[item.key];
+      if(!asset?.pcm && !asset?.iconik && !fileStore.current.has(item.key) && !pcmStore.current.has(item.key)){
+        skips.push("Row "+item.row+" · relink the source media");return false;
+      }
+      item.file=fileStore.current.get(item.key);
+      item.audio=asset.pcm;
+      item.providerId=asset.iconik?.assetId;
+      return true;
+    });
+    if(!eligible.length){setToast(skips[0]||"Choose a dialogue card with source media and In / Out timing.");return;}
+    if(engine!=="local" && !envKeys[engine] && !keys[engine]){setKeyModal({provider:engine});return;}
+    const task=audioTasks.current.start({kind:"story-align",assetKey:eligible[0].key,name:"Story dialogue"});
+    if(!task)return;
+    const completed=[];
+    const changedSource=item=>{
+      const a=history.current.media[item.key];
+      return !a || fileStore.current.get(item.key)!==item.file || (item.audio && a.pcm!==item.audio) || a.iconik?.assetId!==item.providerId;
+    };
+    setStoryStatus(null);
+    try{
+      for(const [i,item] of eligible.entries()){
+        task.assert();
+        task.assetKey=item.key;
+        const name="Card "+(i+1)+" of "+eligible.length;
+        const report=(phase,f=0)=>task.report({phase:name+" · "+phase,pct:100*(i+f)/eligible.length});
+        report("Preparing");
+        try{
+          if(changedSource(item))throw new Error("Source changed");
+          const samples=await waitForAudio(getSamples(item.key),task.signal);
+          task.assert();
+          if(changedSource(item))throw new Error("Source changed");
+          const result=await matchAudio(task,samples,item.lines,doc.media[item.key].name||"story",
+            {from:item.start,to:item.end},report);
+          if(result.matched < result.words.length*.5)throw new Error("Too few matching words");
+          completed.push({item,result});
+        }catch(error){
+          task.assert();
+          skips.push("Row "+item.row+" · "+error.message);
+        }
+      }
+      task.assert();
+      // Leave active contenteditable fields alone, including uncommitted edits.
+      const blocked=new Set(completed.filter(({item})=>changedSource(item)).map(({item})=>item.id));
+      const focus=document.activeElement;
+      const editing=focus?.closest?.('[data-card-id]');
+      if(editing && (focus.isContentEditable || focus.matches('textarea,input'))) blocked.add(editing.dataset.cardId);
+      const current=history.current;
+      const next=applyStoryResults(current,target,completed,cueText,cueTime,blocked);
+      if(next.applied){
+        setMedia(next.media);
+        if(next.rows!==current.rows)setRows(next.rows);
+      }
+      const problems=[...skips,...next.skipped];
+      const summary=next.applied+" aligned"+(problems.length?" · "+problems.length+" skipped":"");
+      setStoryStatus(problems.length ? {summary,problems} : null);
+      setToast(only && !next.applied && problems.length ? problems[0] : "Story · "+summary+(next.applied?" · Undo available":""));
+    }catch(error){
+      if(!task.signal.aborted)setToast(error.message);
+    }finally{task.finish();}
+  };
+
+  const runAlign = async (windows=null) => {
+    if(timingReview){setToast("Apply or revert your timing preview first.");return;}
     if (audioTasks.current.current || batchController.current) return;
     const raw = alignText.replace(/\r/g, "");
-    if (!raw.trim()) { setToast("Paste the script or subtitle text first."); return; }
-
-    // ONE LINE = ONE CUE. The user's text is the deliverable; alignment finds
-    // where each line is spoken, it does not get to re-word or re-break it.
-    const lines = raw.split("\n").filter(l => l.trim());
+    setAlignProblem("");
+    let lines;
+    const ranges=windows?.map(win=>({...win,lines:alignCues.slice(win.first,win.last+1).map(c=>cueText(c,words))}));
+    try { lines=ranges ? ranges.flatMap(part=>part.lines) : alignmentLines(raw); }
+    catch (err) { setAlignProblem(err.message); return; }
+    if (!lines.length || lines.some(l=>!l.trim())) { setToast("Each line needs spoken text."); return; }
+    const signature=alignmentSignature(history.current.media[activeAsset]);
     const file = fileStore.current.get(activeAsset);
     const hasAudio = !!file || pcmStore.current.has(activeAsset) || !!cur.pcm || !!cur.iconik;
 
@@ -2726,54 +2945,29 @@ export default function Transcriber() {
       setKeyModal({ provider }); return;
     }
 
+    const missingParts=[];
     const task = audioTasks.current.start({ kind: 'align', assetKey: activeAsset, name: cur.name || 'Audio' });
     if (!task) return;
     try {
       task.report({ phase: "Preparing audio", pct: 4, steps: ["Audio", "Listening", "Matching", "Building cues"], step: 0 });
       const srcName = file?.name || cur.name || "audio";
-      const samples = await waitForAudio(getSamples(activeAsset,
+      const recording = await waitForAudio(getSamples(activeAsset,
         (phase, pct) => task.report({ phase, pct: Math.min(18, pct), steps: ["Audio", "Listening", "Matching", "Building cues"], step: 0 })), task.signal);
 
-      /* 1 ── What the audio actually says, and when. */
-      const heard = [];
-      if (provider === "local") {
-        const out = await runLocalWhisper(samples, (phase, pct) =>
-          task.report({ phase, pct: 18 + pct * 0.5, steps: ["Audio", "Listening", "Matching", "Building cues"], step: 1 }), task.signal);
-        heard.push(...localToProject(out).words);
-      } else {
-        const plan = planChunks(samples, 16000, 120, 2);
-        for (let i = 0; i < plan.length; i++) {
-          const p = plan[i];
-          task.report({ phase: `Listening to the recording · part ${i + 1} of ${plan.length}`,
-            pct: 18 + (i / plan.length) * 52, steps: ["Audio", "Listening", "Matching", "Building cues"], step: 1 });
-          const data = await transcribeChunk(sliceWav(samples, p.from, p.to),
-            `${srcName}.al${i}.wav`, provider, { noPrompt: true, noLang: lang === "multi", model: provider === "openai" ? "whisper-1" : undefined, signal: task.signal });
-          (data.words || []).forEach((x) => {
-            const st = Number(x.start) || 0;
-            if (st < p.overlap) return;
-            const t = String(x.word ?? x.text ?? "").trim();
-            if (t) heard.push({ s: st + p.offset, e: (Number(x.end) || 0) + p.offset, t, sp: "S1", edited: false });
-          });
-        }
+      const parts=ranges || [{lines}];
+      for(const [i,part] of parts.entries()){
+        part.result=await matchAudio(task,recording,part.lines,srcName,ranges?part:null,
+          (phase,fraction)=>task.report({phase,pct:18+79*(i+fraction)/parts.length,
+            steps:["Audio","Listening","Matching","Building cues"],step:fraction>=.98?2:1}),missingParts);
       }
-      if (!heard.length) throw new Error("Could not get word timings from the audio.");
-      heard.sort((x, y) => x.s - y.s);
-
-      /* 2 ── Match the script to the recording, word for word. */
-      task.report({ phase: "Matching your text to the recording", pct: 76,
-        steps: ["Audio", "Listening", "Matching", "Building cues"], step: 2 });
-
-      const result = alignScriptLines(lines, heard, { normalizeText: toSimplified, frame });
-      task.report({ phase: "Building cues", pct: 92,
-        steps: ["Audio", "Listening", "Matching", "Building cues"], step: 3 });
       task.assert();
-      applyTranscript(task.assetKey, result.words, result.cues, { alignmentEstimatedLines: result.estimatedLines });
-      setAlignText(raw);
-      setToast(result.cues.length + " lines aligned · " + result.matched + " words matched" +
-        (result.estimatedLines ? "; " + result.estimatedLines + " line(s) include estimated timing — review flagged cues." : ". Text kept exactly."));
+      const result=ranges?{cues:parts.flatMap(p=>p.result.cues),reviewLines:parts.reduce((n,p)=>n+p.result.reviewLines,0)}:parts[0].result;
+      commitAlignment({key:task.assetKey,signature,result,range:ranges,raw,target:alignTarget});
     } catch (err) {
       if (task.signal.aborted) return;
-      setToast(`Align failed: ${err?.message || err}`);
+      const detail=(err?.message || String(err))+(missingParts.length ? " No timed words in audio sections "+missingParts.join(", ")+"." : "");
+      setAlignProblem(detail);
+      setToast("Align failed. See the Align panel for details.");
     } finally {
       task.finish();
     }
@@ -3028,7 +3222,7 @@ export default function Transcriber() {
     }
     const data = await response.json();
     if (!response.ok || data.error) throw Error(data.error?.message || 'AI request failed.');
-    if (data.incomplete) throw Object.assign(Error('The model returned an incomplete clip list.'), { incomplete:true });
+    if (data.incomplete) throw Object.assign(Error('The model returned an incomplete response. Try a smaller section.'), { incomplete:true });
     return (data.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
   };
   useEffect(() => {
@@ -3082,28 +3276,54 @@ export default function Transcriber() {
     setToast(`Added ${chosen.length} clip${chosen.length === 1 ? "" : "s"}${alsoStory ? " and story cards" : ""}.`);
   };
 
-  /** Ask the model for a JSON array of translations, one per cue. */
-  const runTranslate = async () => {
-    const list = cuesA.map((c, i) => ({ i, text: cueText(c, words) })).filter((x) => x.text.trim());
-    if (!list.length) return;
+  const cleanSubtitlePunctuation = () => {
+    let count = 0;
+    const cleaned = cues.map(cue => {
+      const original = cueText(cue, words);
+      const text = cleanChineseCaption(original);
+      if (text === original) return cue;
+      count++;
+      return {...cue, textOverride:text};
+    });
+    if (count) setCues(cleaned);
+    setToast(count ? 'Sub ' + editTrack + ' · Cleaned punctuation in ' + count + ' cues. Undo with Ctrl+Z.'
+      : 'Sub ' + editTrack + ' · No punctuation to clean.');
+  };
+
+  const runTranslate = async (replaceAll = false) => {
+    const {list, missing, targets, conflict} = translation;
+    const pending = replaceAll ? list : missing;
+    if (!pending.length || conflict || sharedReadOnly || translationController.current) return;
     if (TRANSCRIBE_URL && !envKeys[aiKeyName] && !keys[aiKeyName]) {
       setKeyModal({ provider: aiKeyName }); return;
     }
-    setTr((t) => ({ ...t, busy: true, done: 0 }));
+    if (replaceAll && !window.confirm('Translate all of Sub A again? This replaces existing Sub B wording, including manual edits.')) return;
+    const controller = new AbortController();
+    translationController.current = controller;
+    const {signal} = controller;
+    const assetKey = activeAsset;
+    let expectedB = cur.cuesB;
+    let nextB = targets;
+    let done = 0;
+    const status = (message, saved = done) => setTr(t => ({...t, message, done:saved}));
+    const checkSource = () => {
+      const current = history.current.media[assetKey];
+      if (!current || current.cues !== cuesA || current.words !== words || current.cuesB !== expectedB)
+        throw new Error('The subtitle tracks changed during translation. Review them and resume.');
+    };
+    setTr(t => ({...t, assetKey, busy:true, done:0, total:pending.length, message:''}));
     try {
-      const batches = [];
-      const batchSize=aiProvider==='deepseek'&&deepseekThinking!=='off'?8:25;
-      for (let i = 0; i < list.length; i += batchSize) batches.push(list.slice(i, i + batchSize));
-      for (const batch of batches) {
+      const request = async batch => {
+        checkSource();
         const res = await aiFetch(AI_URL, {
-          method: "POST",
+          method: "POST", signal,
           headers: { "Content-Type": "application/json", "x-ai-provider": aiProvider,
             "x-ai-model": aiModel,
             ...(keys[aiKeyName] ? { "x-user-key": keys[aiKeyName] } : {}) },
           body: JSON.stringify({
             model: aiModel, max_tokens: aiProvider === "openai" && aiModel === "gpt-3.5-turbo" ? 4096 : 8192,
             messages: [{ role: "user", content:
-              `Translate each subtitle line into ${tr.to}. Style: ${tr.style}. ` +
+              `Translate each subtitle line from ${tr.from === 'auto' ? 'its detected language' : tr.from} into ${tr.to}. Style: ${tr.style}. ` +
               ((dict.tr || []).filter((r) => r.from && r.to).length
                 ? `Use these terms exactly: ${(dict.tr || []).filter((r) => r.from && r.to)
                     .map((r) => `${r.from} → ${r.to}`).join("; ")}. ` : "") +
@@ -3112,30 +3332,54 @@ export default function Transcriber() {
               JSON.stringify(batch) }],
           }),
         });
-        if (res.status === 501) { setKeyModal({ provider: aiKeyName }); throw new Error("Provider key required."); }
+        if (res.status === 501) setKeyModal({ provider: aiKeyName });
         const data = await res.json();
-        if (data?.error) throw new Error(modelHint(res.status, data.error.message));
-        if (data.incomplete) throw new Error("The reply is incomplete. Request fewer lines or clips before applying it.");
-      const raw = data.content.filter((b) => b.type === "text").map((b) => b.text).join("");
-        const decoded=extractJson(raw),parsed=Array.isArray(decoded)?decoded:decoded.translations;
-        if(!Array.isArray(parsed)||parsed.some(x=>!Number.isInteger(x.i)||(typeof x.text!=='string'||!x.text.trim()))||new Set(parsed.map(x=>x.i)).size!==parsed.length||parsed.length!==batch.length||parsed.some(x=>!batch.some(c=>c.i===x.i)))throw new Error('Translation returned missing, duplicate or unknown cue IDs. No changes from this batch were applied.');
-        // Sub B inherits Sub A's timecodes; only the text differs.
-        patchAsset(activeAsset, (a) => {
-          const base = (a.cuesB || []).length === a.cues.length ? a.cuesB : scaffoldB(a);
-          return { cuesB: base.map((c, idx) => {
-            const hit = parsed.find((x) => x.i === idx);
-            return hit ? { ...c, textOverride: hit.text,
-              orig: { ...(c.orig || {}), text: hit.text } } : c;
-          }) };
-        });
-        setTr((t) => ({ ...t, done: Math.min(list.length, t.done + batch.length) }));
-      }
-      setTrack("DUAL");
-      setToast(`Translated into ${tr.to} — Sub B built, showing Dual.`);
+        if (!res.ok || data.error) {
+          const message = modelHint(res.status, data.error?.message || data.error || 'HTTP ' + res.status);
+          throw Object.assign(new Error(message), {
+            status:res.status, transient:[408,429,500,502,503,504].includes(res.status),
+            splitBatch:/output limit|smaller batch|context length/i.test(message),
+          });
+        }
+        if (data.incomplete || data.stop_reason === 'max_tokens')
+          throw Object.assign(new Error('The model reached its output limit'), {splitBatch:true});
+        const raw = Array.isArray(data.content) ? data.content.filter(b => b?.type === 'text').map(b => b.text).join('') : '';
+        try { return extractJson(raw); }
+        catch { throw Object.assign(new Error('Unreadable translation reply'), {splitBatch:true}); }
+      };
+      const result = await translateSubtitles(pending, {
+        batchSize:aiProvider === 'deepseek' && deepseekThinking !== 'off' ? 8 : 25,
+        request, signal,
+        progress(count, batch, phase) {
+          done = count;
+          status(phase + ' · Sub A ' + (batch[0].i + 1) + '–' + (batch.at(-1).i + 1));
+        },
+        apply(accepted) {
+          checkSource();
+          nextB = nextB.map((cue, index) => {
+            if (!accepted.has(index)) return cue;
+            const text = accepted.get(index);
+            return {...cue, textOverride:text, orig:{...cue.orig, text}};
+          });
+          patchAsset(assetKey, {cuesB:nextB});
+          expectedB = nextB;
+          done += accepted.size;
+        },
+      });
+      const message = result.failed.length
+        ? 'Incomplete replies for Sub A ' + result.failed.slice(0, 8).join(', ') + (result.failed.length > 8 ? '…' : '') + '. Review and retry.'
+        : 'Translated ' + result.done + ' cues into ' + tr.to + '.';
+      status(message);
+      if (activeAssetRef.current === assetKey) setTrack('DUAL');
+      setToast(message);
     } catch (err) {
-      setToast(`Translation failed: ${err?.message || err}`);
+      const reason = signal.aborted ? 'Stopped' : err.message;
+      const message = reason + ' · Saved ' + done + ' of ' + pending.length + ' requested cues.';
+      status(message);
+      setToast(message);
     } finally {
-      setTr((t) => ({ ...t, busy: false }));
+      translationController.current = null;
+      setTr(t => ({...t, busy:false}));
     }
   };
 
@@ -3656,32 +3900,63 @@ export default function Transcriber() {
     });
     return recordings[0][0];
   };
-  const onSrt = async (e, tk = "A") => {
-    const f = e.target.files?.[0];
-    if (!f) return;
-    let content;
-    try { content = await subtitleFileText(f); }
-    catch { setToast('Subtitle import failed: use a UTF-8 or UTF-16 subtitle file. Your current subtitles were kept.'); e.target.value=''; return; }
-    const { words: w, cues: cs } = srtToProject(content);
-    e.target.value = "";
-    if (!cs.length) { setToast("No cues found in that file."); return; }
-    // Verbatim: the user's line breaks and timings survive import untouched.
-    // Scoped to this asset only — Story and Multi-Timeline are unaffected.
-    if (tk === "B") {
-      if (!cur.words.length) { setToast("Import Sub A first — Sub B hangs off A's word stream."); return; }
-      patchAsset(activeAsset, { cuesB: cs });
-      setTrack("DUAL");
-      setToast(`Imported ${cs.length} cues into Sub B.`);
-    } else {
-      patchAsset(activeAsset, (a) => ({
-        words: w, cues: cs,
-        cuesB: (a.cuesB || []).length ? a.cuesB : [],
-      }));
-      setTrack("A");
-      setToast(`Imported ${cs.length} cues into Sub A — unchanged.`);
-    }
-    setSel(null); setSelCue(null);
+  const clearColumn = tk => {
+    if(sharedReadOnly || !window.confirm("Clear Sub "+tk+" for this media? You can undo this change."))return;
+    const list=tk==="B"?cuesB:cuesA;
+    // Keep a readable fallback for linked dialogue if its source column goes away.
+    if(storyCuesOf(activeAsset)===list) setRows(rs=>rs.map(r=>({...r,cards:r.cards.map(c=>{
+      if(c.assetKey!==activeAsset || !isSourceCard(c) || !c.cueRefs?.length)return c;
+      const body=bodyFromCues(c.cueRefs,list,words);
+      if(!body.trim())return c;
+      const {start,end}=cardRange(c,list,words);
+      return {...c,body,sin:start,sout:end};
+    })})));
+    patchAsset(activeAsset,tk==="B"?{cuesB:[]}:{cues:[],alignmentEstimatedLines:0});
+    setEditCue(null);setSelCue(null);setSel(null);
+    setToast("Sub "+tk+" cleared. Undo available.");
   };
+  const onSrt = async (e, tk = "A", column=false) => {
+    const f=e.target.files?.[0];
+    if(!f || sharedReadOnly)return;
+    e.target.value="";
+    const field=tk==="B"?"cuesB":"cues";
+    const key=activeAsset, before=history.current.media[key];
+    if(!before)return;
+    let content;
+    try { content=await subtitleFileText(f); }
+    catch { setToast("Subtitle import failed. Choose a UTF-8 or UTF-16 subtitle file."); return; }
+    const {words:w,cues:cs}=srtToProject(content);
+    if (!cs.length || cs.some(c=>c.startOverride<0 || !(c.endOverride>c.startOverride))) {setToast("No valid subtitles found. Existing cues kept.");return;}
+    const asset=history.current.media[key];
+    if(!asset || asset[field]!==before[field] || asset.words!==before.words){setToast("Subtitles changed during import. Your edits were kept.");return;}
+    if(column && asset[field]?.some(c=>cueText(c,asset.words).trim()) &&
+        !window.confirm("Replace Sub "+tk+" with "+f.name+"? You can undo this change."))return;
+    const other=asset[tk==="B"?"cues":"cuesB"]||[];
+    const imported=importedLinks(cs,asset,tk,cueTime);
+    // Column imports keep the shared transcript. Only initialise it from
+    // Sub A when it is empty, or on the original media import path.
+    if(tk==="A" && (!column || !asset.words?.length)){
+      const cuesB=other.map(c=>({...c,textOverride:cueText(c,asset.words),startOverride:cueTime(c,asset.words).start,endOverride:cueTime(c,asset.words).end}));
+      patchAsset(key,{words:w,cues:imported,cuesB:remapCues(cuesB,asset.words,w),alignmentEstimatedLines:0});
+    }else{
+      const list=asset.words?.length ? remapCues(imported,w,asset.words) : imported.map(c=>({...c,ws:null,we:null}));
+      patchAsset(key,{[field]:list,...(tk==="A"?{alignmentEstimatedLines:0}:{})});
+    }
+    if(activeAssetRef.current===key){
+      if(!column)setTrack(tk==="B"?"DUAL":"A");
+      setOverlayTrack(tk);setSel(null);setSelCue(null);setEditCue(null);
+    }
+    setToast("Imported "+cs.length+" cues into Sub "+tk+".");
+  };
+  const subHeader=(tk,list,dual=false)=><div className="dualhead sub-tools">
+    <span>Sub {tk} · {list.length}</span>
+    {dual && overlayTrack===tk && <em>driving playback</em>}
+    <span className="sub-actions">
+      <button aria-label={"Load Sub "+tk} disabled={sharedReadOnly} onClick={e=>e.currentTarget.nextElementSibling.click()}>Load</button>
+      <input type="file" hidden aria-label={"Subtitle file for Sub "+tk} accept=".srt,.vtt" onChange={e=>onSrt(e,tk,true)}/>
+      <button aria-label={"Clear Sub "+tk} disabled={sharedReadOnly || !list.length} onClick={()=>clearColumn(tk)}>Clear</button>
+    </span>
+  </div>;
   /**
    * Export follows the SUBS selector, and A and B export independently.
    * In Dual, both files are written — a bilingual single file is a different
@@ -3784,7 +4059,7 @@ export default function Transcriber() {
       const typing = e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
       if (menu && e.key === 'Escape') { setMenu(null); return; }
       if (keyModal) { if (e.key === "Escape") setKeyModal(null); return; }
-      if (modal?.kind === "reference") return;
+      if (modal?.kind === "reference" || modal?.kind === "reference-script") return;
       if (modal) { if (e.key === "Escape") setModal(null); return; }
       if (mtlCtx && e.key === "Escape") { setMtlCtx(null); return; }
       if (ctx && e.key === "Escape") { setCtx(null); return; }
@@ -4070,6 +4345,11 @@ export default function Transcriber() {
               <button className="tb" onClick={() => setDrawer(drawer === "settings" ? null : "settings")} title="Segmentation">
                 <Sliders size={15} /> Cue rules
               </button>
+              <button className="tb" disabled={sharedReadOnly || tr.busy || !cues.length}
+                title={'Sub ' + editTrack + ' · Replace Chinese and English commas with two spaces and remove other punctuation across this track'}
+                onClick={cleanSubtitlePunctuation}>
+                中文去标点 · Sub {editTrack}
+              </button>
             </>
           )}
 
@@ -4084,8 +4364,12 @@ export default function Transcriber() {
             </>
           )}
 
+          {job?.kind==="story-align" && <button className="tb" title={job.phase} onClick={cancelAudioTask}>
+            Aligning Story · {Math.round(job.pct)}% · Cancel</button>}
           {ws === "story" && (
             <>
+              {storyStatus && <button className="tb" title={storyStatus.problems.join("\n") || "Dismiss"}
+                onClick={()=>{if(storyStatus.problems.length)window.alert(storyStatus.problems.join("\n"));setStoryStatus(null);}}>{storyStatus.summary} ×</button>}
               <button className="tb" onClick={() =>
                 setRows((r) => [...r, { id: `r${Date.now()}`, label: `Section ${r.length + 1}`, cards: [] }])}>
                 <Plus size={15} /> Row
@@ -4098,6 +4382,9 @@ export default function Transcriber() {
               <button className="tb" onClick={() => setModal({ kind: "storydoc" })}>
                 <FileText size={15} /> Google Docs
               </button>
+              <button className="tb" disabled={sharedReadOnly || !!job || !rows.some(r=>r.cards.length)}
+                title="Align dialogue on each card using its source In and Out. Hosted engines may charge for each clip."
+                onClick={()=>alignStory()}>Align Story</button>
               <button className="tb" disabled={sharedReadOnly || !rows.some(r=>r.cards.length || r.isSection || r.label) && rows.length<=1}
                 onClick={()=>{
                   if (!window.confirm('Clear all Story cards and sections? You can undo this change.')) return;
@@ -4295,10 +4582,7 @@ export default function Transcriber() {
                 {[["A", cuesA], ["B", cuesB]].map(([tk, list]) => (
                   <div className={`dualcol${overlayTrack === tk ? " active" : ""}`} key={tk} data-sub-track={tk}
                     onMouseDown={() => setOverlayTrack(tk)}>
-                    <div className="dualhead">
-                      Sub {tk}{tk === "B" && !list.length ? " — empty" : ""}
-                      {overlayTrack === tk && <em>driving playback</em>}
-                    </div>
+                    {subHeader(tk,list,true)}
                     {list.length ? (
                       <VirtualList count={list.length} estimate={62}
                         always={[selCue, editCue].filter((x) => x != null)}
@@ -4318,8 +4602,8 @@ export default function Transcriber() {
                                 onSeek={(t) => { setOverlayTrack(tk); hold(); seek(t); }}
                                 onFocusRow={() => { setOverlayTrack(tk); setEditCue(i); }}
                                 onBlurRow={() => setEditCue(null)}
-                                onPatch={(pp) => setCuesOn(tk, (cs) => cs.map((x) => (x.id === c.id ? { ...x, ...pp } : x)))}
-                                reviewTrack={tk}
+                                onPatch={pp=>patchCue(c.id,pp,tk)}
+                                proposed={reviewing?.target===tk && reviewing.changes.has(c.id)} reviewTrack={tk}
                                 onSplitAtCaret={(caret, full) => { setOverlayTrack(tk); splitAtCaret(i, caret, full, tk); }}
                                 onCtx={(x, y) => { setOverlayTrack(tk); setSelCue(i); setCtx({ x: x / uiZoom, y: y / uiZoom, i }); }} />
                             </div>
@@ -4340,10 +4624,11 @@ export default function Transcriber() {
 
           {!vetOnlyView && ws === "subtitle" && track !== "DUAL" && (
             <>
-              {track === "B" && !cues.length ? (
+              {subHeader(track,cues)}
+              {!cues.length ? (
                 <div className="paper">
                   <div className="hint" style={{ padding: 60 }}>
-                    Sub B is empty. Run Translate from the drawer, or switch back to Sub A.
+                    Sub {track} is empty. Load a subtitle file to get started.
                   </div>
                 </div>
               ) : (
@@ -4357,7 +4642,7 @@ export default function Transcriber() {
                     return (
                       <div className="cues" style={{ padding: "0 24px" }}>
                         <CueRow c={c} i={i} words={words} rules={rules}
-                          reviewTrack={editTrack}
+                          proposed={reviewing?.target===editTrack && reviewing.changes.has(c.id)} reviewTrack={editTrack}
                           now={i === activeCue} selected={selCue === i} used={used.get(canonRef(c.id))}
                           inRange={rowSel.has(i)}
                           onRowDown={(e) => rowMouseDown(i, e)}
@@ -4423,7 +4708,7 @@ export default function Transcriber() {
                     <Volume2 size={14}/> Instructions {storyAudioCount>0&&<span className="count">{storyAudioCount}</span>}
                   </button>
                 </div>
-                <p className="docsub">Click dialogue to seek. Enter saves a linked edit. Use Edit cues to split a subtitle.</p>
+                <p className="docsub">Click dialogue to seek. Enter starts a new paragraph and splits the linked cue.</p>
                 <div className={'tbl'+(storyAudioVisible?' with-audio':'')} aria-label="Story assembly document" data-audio-visible={storyAudioVisible}>
                   <div className="thead"><div>No.</div><div>Script / 画面</div>{storyAudioVisible&&<div className="audio-heading">Instructions</div>}</div>
                   {rows.map((row, ri) => (
@@ -4443,6 +4728,7 @@ export default function Transcriber() {
                         });
                         setDragRow(null); setOverRow(null);
                       }}
+                      onAlignCard={!job && !sharedReadOnly ? id=>alignStory(id) : null}
                       onSplitCue={splitStoryCue}
                       onSelectCard={(cardId, cueStart) => {
                         setActiveCard({ rowId: row.id, cardId });
@@ -4453,8 +4739,8 @@ export default function Transcriber() {
                       onCommitBody={(card, v, lines) => commitCardBody(row.id, card, v, lines)}
                       onCommitCue={(card, cueId, v) => commitCueLine(row.id, card, cueId, v)}
                       onDropCue={(card, cueId) => dropCueRef(row.id, card, cueId)}
-                      onCueCtx={(card, x, y, cueId) =>
-                        setCtx({ x: x / uiZoom, y: y / uiZoom, cardCue: { card, cueId, rowId: row.id } })}
+                      onCueCtx={(card, x, y, cueId, position) =>
+                        setCtx({ x: x / uiZoom, y: y / uiZoom, cardCue: {card,cueId,position,field:storyCuesOf(card.assetKey)===media[card.assetKey]?.cuesB?"cuesB":"cues"} })}
                       onNudge={(card, cueId, edge, d) => nudgeCardCue(card, cueId, edge, d)}
                       onMoveCard={(cardId, d) => moveCardInRow(row.id, cardId, d)}
                       cardDrag={cardDrag}
@@ -4693,22 +4979,36 @@ export default function Transcriber() {
                 <>
                   <div className="ttl">Align to existing text</div>
                   <div className="fld">
-                    <textarea style={{ minHeight: 150 }} value={alignText}
+                    <textarea style={{ minHeight: 150 }} value={alignText} readOnly={job?.kind==="align"}
                       onChange={(e) => setAlignText(e.target.value)}
-                      placeholder="Paste subtitle lines here (one line per cue)…" />
+                      placeholder="Paste subtitle lines here, or paste SRT / WebVTT…" />
                   </div>
                   <div className="fld" style={{ display: "grid", gap: 6 }}>
+                    <label style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10}}>
+                      Destination
+                      <select aria-label="Audio alignment track" style={{width:"auto",minWidth:90}}
+                        value={alignTarget} disabled={!!job} onChange={e=>{
+                          setAlignTarget(e.target.value);
+                          setAlignProblem("");
+                        }}>
+                        <option value="A">Sub A</option>
+                        <option value="B">Sub B</option>
+                      </select>
+                    </label>
                     <button className="btn pri" style={{ justifyContent: "center" }}
-                      disabled={!!job || !alignText.trim() ||
+                      title="Replace the selected subtitle track. Hosted engines may charge for audio." disabled={sharedReadOnly || !!job || !alignText.trim() ||
         (!words.length && !fileStore.current.get(activeAsset) && !pcmStore.current.has(activeAsset) && !cur.pcm && !cur.iconik)}
-                      onClick={runAlign}>
-                      Align-To-Audio → Sub A
+                      onClick={()=>runAlign()}>
+                      Align-To-Audio → Sub {alignTarget}
                     </button>
-                    <button className="btn" style={{ justifyContent: "center" }}
-                      disabled={!!job || !alignText.trim() || !cuesA.length} onClick={runAlignSrt}>
+                    <button className="btn" title="Map text to Sub B using Sub A timings" style={{ justifyContent: "center" }}
+                      disabled={sharedReadOnly || !!job || !alignText.trim() || !cuesA.length} onClick={runAlignSrt}>
                       Align-To-SRT → Sub B
                     </button>
                   </div>
+                  <button className="btn" style={{width:"100%",justifyContent:"center",border:"1px solid var(--rule)"}} disabled={!!job || !alignCues.length || sharedReadOnly}
+                    onClick={()=>{setPlaying(false);videoRef.current?.pause();setModal({kind:"realign",key:activeAsset});}}>Re-align a Sub {alignTarget} range…</button>
+                  {alignProblem && <div role="alert" className="fld" style={{fontSize:13,overflowWrap:"anywhere"}}>{alignProblem}</div>}
                   {job?.kind === "align" && job.steps && (
                     <div className="fld">
                       <div className="prog" role="progressbar" aria-label="Alignment progress" aria-valuemin={0} aria-valuemax={100} aria-valuenow={Math.round(job.pct)}><i style={{ width: `${job.pct}%` }} /></div>
@@ -4721,13 +5021,6 @@ export default function Transcriber() {
                   )}
                   {job?.kind === "align" && <button className="btn sm" onClick={cancelAudioTask}>Cancel alignment</button>}
                   {job?.kind === "transcribe" && <div className="note operation-status">Transcription running for {job.name}. Open Transcribe to see progress.</div>}
-                  <div className="note">
-                    <b>Align-To-Audio</b> keeps your text exactly as written: <b>one line becomes one
-                    subtitle</b>, timed by where that line is actually spoken. Nothing is re-worded
-                    or re-broken.<br /><br />
-                    <b>Align-To-SRT</b> leaves Sub A untouched and maps your lines into Sub B by
-                    index, inheriting A's timings row for row.
-                  </div>
                 </>
               )}
 
@@ -4759,34 +5052,43 @@ export default function Transcriber() {
                     </div>
                   )}
                   <div className="fld"><label>From</label>
-                    <select value={tr.from} onChange={(e) => setTr({ ...tr, from: e.target.value })}>
+                    <select disabled={tr.busy} value={tr.from} onChange={(e) => setTr({ ...tr, from: e.target.value })}>
                       <option value="auto">auto detect (drifts — pin it)</option><option>English</option><option>Chinese</option>
                     </select></div>
                   <div className="fld"><label>To</label>
-                    <select value={tr.to} onChange={(e) => setTr({ ...tr, to: e.target.value })}>
+                    <select disabled={tr.busy} value={tr.to} onChange={(e) => setTr({ ...tr, to: e.target.value })}>
                       <option>Chinese (Simplified)</option><option>Chinese (Traditional)</option>
                       <option>English</option><option>Malay</option><option>Japanese</option>
                     </select></div>
                   <div className="fld"><label>Style</label>
-                    <select value={tr.style} onChange={(e) => setTr({ ...tr, style: e.target.value })}>
+                    <select disabled={tr.busy} value={tr.style} onChange={(e) => setTr({ ...tr, style: e.target.value })}>
                       <option value="broadcast">Broadcast subtitle</option>
                       <option value="literal">Literal</option>
                       <option value="colloquial">Colloquial</option>
                     </select></div>
-                  <div className="fld">
-                    <button className="btn pri" style={{ width: "100%", justifyContent: "center" }}
-                      disabled={tr.busy || !cuesA.length} onClick={runTranslate}>
-                      {tr.busy ? `Translating ${tr.done}/${cuesA.length}…` : `Sub A → Sub B · ${cuesA.length} cues`}
+                  <div className="kv"><span>Sub B filled</span><b>{translation.list.length - translation.missing.length} / {translation.list.length}</b></div>
+                  {translation.conflict && <div className="note">Sub B contains unmatched cues. Export it before clearing Sub B to translate this version of Sub A.</div>}
+                  {tr.busy ? <div className="fld">
+                    <div className="kv"><span>{media[tr.assetKey]?.name}</span><b>{tr.done} / {tr.total}</b></div>
+                    <div className="prog"><i style={{width:(tr.done / tr.total * 100) + '%'}} /></div>
+                    <button className="btn sm" onClick={()=>translationController.current?.abort()}>Stop translation</button>
+                  </div> : <div className="fld">
+                    <button className="btn pri" disabled={sharedReadOnly || !translation.list.length || translation.conflict}
+                      onClick={()=>runTranslate(!translation.missing.length)}>
+                      {!translation.missing.length && translation.list.length ? 'Translate all again'
+                        : translation.missing.length < translation.list.length ? 'Translate missing · ' + translation.missing.length
+                        : 'Sub A → Sub B · ' + translation.list.length + ' cues'}
                     </button>
-                  </div>
-                  {tr.busy && <div className="fld"><div className="prog"><i style={{ width: `${(tr.done / Math.max(1, cuesA.length)) * 100}%` }} /></div></div>}
-                  <div className="kv"><span>Sub B cues</span><b>{cuesB.length} / {cuesA.length}</b></div>
-                  {cuesB.length > 0 && (
-                    <div className="fld">
-                      <button className="btn sm" style={{ width: "100%", justifyContent: "center" }}
-                        onClick={() => patchAsset(activeAsset, { cuesB: [] })}>Clear Sub B</button>
-                    </div>
-                  )}
+                    {translation.missing.length > 0 && translation.missing.length < translation.list.length &&
+                      <button className="btn sm" disabled={sharedReadOnly || translation.conflict} onClick={()=>runTranslate(true)}>Translate all again</button>}
+                  </div>}
+                  {tr.message && (tr.busy || tr.assetKey === activeAsset) && <div className="note operation-status" role="status">{tr.message}</div>}
+                  {cuesB.length > 0 && <div className="fld">
+                    <button className="btn sm" disabled={tr.busy || sharedReadOnly}
+                      onClick={() => { if (window.confirm('Clear all subtitles on Sub B?')) {
+                        patchAsset(activeAsset, { cuesB: [] }); setTr(t=>({...t,message:''}));
+                      } }}>Clear Sub B</button>
+                  </div>}
                   <div className="fld">
                     <button className="btn sm" style={{ width: "100%", justifyContent: "center" }}
                       onClick={() => setModal({ kind: "dict", tab: "tr" })}>
@@ -4794,8 +5096,7 @@ export default function Transcriber() {
                     </button>
                   </div>
                   <div className="note">
-                    Reads Sub A and writes Sub B on A's timecodes. Export writes A and B as
-                    separate files.
+                    New cues use Sub A timing. Missing-only translation keeps existing wording. Smaller retries may use additional provider credits.
                   </div>
                 </>
               )}
@@ -4806,6 +5107,10 @@ export default function Transcriber() {
                   <button className="ref-launch" disabled={sharedReadOnly || ai.busy}
                     onClick={()=>{videoRef.current?.pause();setPlaying(false);setModal({kind:"reference"});}}>
                     <FileVideo size={16}/> Analyze Reference Video
+                  </button>
+                  <button className="ref-launch" disabled={sharedReadOnly || ai.busy}
+                    onClick={()=>{videoRef.current?.pause();setPlaying(false);setModal({kind:"reference-script"});}}>
+                    <FileText size={16}/> Analyze Reference Script
                   </button>
                   <div className="fld"><label>Model provider</label>
                     <select aria-label="AI provider" disabled={ai.busy||tr.busy} value={aiProvider} onChange={(e) => setAiProvider(e.target.value)}>
@@ -5224,22 +5529,53 @@ export default function Transcriber() {
         </>
       )}
 
-      {toast && <div className="toast">{toast}</div>}
-
-      {/* subtitle context menu */}
-      {ctx && (
-        <div className="ctx" style={{ left: Math.min(ctx.x, window.innerWidth / uiZoom - 210), top: ctx.y }}
-          onClick={(e) => e.stopPropagation()}>
-          <button onClick={() => { deleteCue(ctx.i); setCtx(null); }}>Delete <small>Del</small></button>
-          <button onClick={() => { resetCue(ctx.i); setCtx(null); }}>Reset <small>R</small></button>
-          <button onClick={() => { pushUp(ctx.i); setCtx(null); }}>Push Up <small>⌥↑</small></button>
-          <button onClick={() => { pushDown(ctx.i); setCtx(null); }}>Push Down <small>⌥↓</small></button>
-          <div className="sep" />
-          <button onClick={() => { splitCue(ctx.i); setCtx(null); }}>Split <small>S</small></button>
-          <button onClick={() => { mergeNext(ctx.i); setCtx(null); }}>Merge with next <small>M</small></button>
-          <div className="sep" />
-          <button onClick={() => { addCaption(ctx.i); setCtx(null); }}>Add Caption <small>⌃⏎</small></button>
+      {timingReview && <section className="timing-review" aria-label="Re-alignment review">
+        <div role="status"><strong>Re-alignment finished</strong>
+          <span>Sub {timingReview.target} · {timingReview.ids.length} {timingReview.ids.length===1?"cue":"cues"}{reviewing?" highlighted":""}</span>
         </div>
+        <div className="review-jump">
+          {timingReview.ids.length>1 && <button aria-label="Previous re-aligned cue" disabled={!timingReview.position} onClick={()=>showProposal(timingReview,timingReview.position-1)}>‹</button>}
+          <button title="Jump to highlighted cue" onClick={()=>showProposal(timingReview,timingReview.position)}>
+            {reviewing ? (timingReview.position+1)+" / "+timingReview.ids.length : "Review"}
+          </button>
+          {timingReview.ids.length>1 && <button aria-label="Next re-aligned cue" disabled={timingReview.position===timingReview.ids.length-1} onClick={()=>showProposal(timingReview,timingReview.position+1)}>›</button>}
+        </div>
+        <button className="btn" onClick={()=>finishTimingReview(false)}>Revert</button>
+        <button className="btn pri" disabled={sharedReadOnly} onClick={()=>finishTimingReview(true)}>Apply</button>
+      </section>}
+      {toast && <div className="toast" style={timingReview?{bottom:135}:undefined}>{toast}</div>}
+
+      {ctx && (
+        <div className="ctx" style={{left:Math.max(0,Math.min(ctx.x,window.innerWidth/uiZoom-220)),top:Math.max(0,Math.min(ctx.y,window.innerHeight/uiZoom-300)),maxHeight:"90vh",overflowY:"auto"}}
+          onClick={e=>e.stopPropagation()} onMouseDown={e=>e.preventDefault()}>
+          {[
+            ["delete","Delete",deleteCue,"Del"],["reset","Reset",resetCue,"R"],
+            ["up","Push Up",pushUp,"⌥↑"],["down","Push Down",pushDown,"⌥↓"],
+            ["split","Split",splitCue,"S"],["merge","Merge with next",mergeNext,"M"],
+            ["add","Add Caption",addCaption,"⌃⏎"]
+          ].map(([action,label,fn,shortcut])=><button key={action} disabled={sharedReadOnly} onClick={()=>{
+            if(ctx.cardCue){
+              document.activeElement?.blur();
+              storyCommand(action,ctx.cardCue);
+            }else fn(ctx.i);
+            setCtx(null);
+          }}>{label}{!ctx.cardCue && <small>{shortcut}</small>}</button>)}
+        </div>
+      )}
+
+      {modal?.kind === "reference-script" && (
+        <ReferenceScript ask={askForQuotes} provider={aiProvider} model={aiModel} format={tc}
+          hasKey={!!(keys[aiKeyName] || envKeys[aiKeyName])}
+          onKey={()=>{setModal(null);setKeyModal({provider:aiKeyName});}} readOnly={sharedReadOnly} onClose={()=>setModal(null)}
+          onApply={added=>{
+            if(sharedReadOnly)return;
+            setRows(rs=>[...rs,...added]);
+            if(added.some(row=>row.cards.some(c=>c.col==="audio")))setStoryAudio(true);
+            setModal(null);setWs("story");
+            setActiveCard({rowId:added[1].id,cardId:added[1].cards[0].id});
+            setToast("Added "+(added.length-1)+" script rows. Undo removes this section.");
+            requestAnimationFrame(()=>document.querySelector('[data-story-row="'+added[1].id+'"]')?.scrollIntoView({block:'center'}));
+          }} />
       )}
 
       {modal?.kind === "reference" && (
@@ -5525,7 +5861,7 @@ export default function Transcriber() {
       )}
 
       {modal?.kind === "storydoc" && (
-        <StoryDocModal rows={rows} media={media} cuesOf={storyCuesOf} wordsOf={wordsOf}
+        <StoryDocModal storedRows={storedRows} sourceTimecode={useSrcTc} rows={rows} media={media} cuesOf={storyCuesOf} wordsOf={wordsOf}
           title={projectName}
           onClose={() => setModal(null)}
           onImport={(imported) => {
@@ -5542,6 +5878,11 @@ export default function Transcriber() {
         disabled={!!job} job={job} onClose={()=>setModal(null)}
         settings={[engine==='local'?localModel:engine==='openai'?speechModel:'Groq',lang,'Sub A'].join(' · ')}
         available={key=>!!(fileStore.current.has(key)||pcmStore.current.has(key)||media[key]?.pcm||media[key]?.iconik)}/>}
+      {modal?.kind==="realign" && modal.key===activeAsset && <AlignmentRange
+        track={alignTarget} cues={alignCues} time={c=>cueTime(c,words)} text={c=>cueText(c,words)}
+        pcm={cur.pcm} samples={pcmStore.current.get(activeAsset)} format={Tapp} initial={alignTarget===editTrack ? selCue ?? -1 : -1} url={videoUrl} mediaName={cur.name}
+        duration={cur.duration || mediaDur || alignCues.reduce((d,c)=>Math.max(d,cueTime(c,words).end),duration)} audioOnly={cur.mediaKind==="audio"}
+        onClose={()=>setModal(null)} onStart={windows=>{setModal(null);runAlign(windows);}}/>}
       {modal?.kind === "pool" && (
         <MediaPoolModal media={media} activeAsset={activeAsset} rows={rows}
           onClose={() => setModal(null)}
@@ -5778,7 +6119,7 @@ function localToProject(out, offset = 0) {
  */
 const LANG_PROFILE = {
   zh: { maxChars: 24, maxDur: 5.5, gapBreak: 0.32, targetCps: 7, cjk: true },
-  ja: { maxChars: 24, maxDur: 5.5, gapBreak: 0.32, targetCps: 7, cjk: true },
+  ja: { locale:"ja", maxChars: 24, maxDur: 5.5, gapBreak: 0.32, targetCps: 7, cjk: true },
   default: { maxChars: 42, maxDur: 5.5, gapBreak: 0.7, targetCps: 17, cjk: false },
 };
 const profileFor = (lang) => LANG_PROFILE[lang] || LANG_PROFILE.default;
@@ -5995,7 +6336,7 @@ function encodeWav(samples, rate = 16000) {
  * Chunks overlap so nothing falls between them; the stitcher drops the
  * duplicate region afterwards.
  */
-function planChunks(samples, rate = 16000, targetSec = 600, overlapSec = 2) {
+function planChunks(samples, rate = 16000, targetSec = 600, overlapSec = 2, search = 20) {
   const total = samples.length / rate;
   if (total <= targetSec) return [{ from: 0, to: total, offset: 0, overlap: 0 }];
 
@@ -6009,7 +6350,6 @@ function planChunks(samples, rate = 16000, targetSec = 600, overlapSec = 2) {
     rms[i] = Math.sqrt(sum / Math.max(1, b - a));
   }
   const quietestNear = (t) => {
-    const search = 20; // seconds either side
     const lo = Math.max(0, Math.floor(((t - search) * rate) / win));
     const hi = Math.min(rms.length - 1, Math.floor(((t + search) * rate) / win));
     let best = Math.floor((t * rate) / win), bv = Infinity;
@@ -6021,7 +6361,7 @@ function planChunks(samples, rate = 16000, targetSec = 600, overlapSec = 2) {
   let cursor = 0;
   while (cursor < total) {
     const want = cursor + targetSec;
-    const to = want >= total ? total : quietestNear(want);
+    const to = want >= total || (targetSec <= 45 && total-want<search) ? total : quietestNear(want);
     const from = out.length ? Math.max(0, cursor - overlapSec) : 0;
     out.push({ from, to, offset: from, overlap: out.length ? overlapSec : 0 });
     cursor = to;
@@ -6089,116 +6429,62 @@ const serialisable = (media) =>
 
 /* ═══ story document interchange ════════════════════════════════════════ */
 
-/**
- * Google Docs round-trip.
- *
- * There is no backend and no OAuth here, so instead of the Docs API we speak
- * the format Docs already understands: rich HTML. Copied to the clipboard it
- * pastes into a Doc with the AV table intact; downloaded as .html it opens
- * with File → Open.
- *
- * Fidelity is the hard part — a table of prose cannot express which cues a
- * card references. So the document carries a machine-readable block at the
- * end. Docs preserves it as plain text, and on the way back we restore the
- * assembly exactly. Without it we still import, but only what the table shows.
- */
-const STORY_MARK = "TRANSCRIBER-PROJECT-V1";
-
-function scriptBody(card,cues,words,continued) {
-  if (!isSourceCard(card) || !card.cueRefs?.length) return card.body;
-  return bodyFromCues(card.cueRefs.filter(id=>!continued.get(card.id)?.has(id)),cues,words);
-}
-function storyToHtml(rows, cuesOf, wordsOf, media, title) {
-  const continued=continuedDialogue(rows);
-  const esc = (t) => String(t ?? "").replace(/[&<>]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;" }[c]));
-  const cell = (cards) => cards.map((c) => {
-    const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
-    const t = cardRange(c, cc, cw);
-    const body = scriptBody(c,cc,cw,continued);
-    const src = media[c.assetKey]?.name || "unlinked";
-    return `<p style="margin:0 0 4pt"><b>${esc(storyRole(c).text)}</b> · <span style="color:#666">${tc(t.start)} → ${tc(t.end)}</span>` +
-      (c.title && c.kind==='clip' ? `<br><b>${esc(c.title)}</b>` : '') +
-      `<br><span style="color:#888;font-size:9pt">${esc(src)}</span>` +
-      `<br>${esc(body).replace(/\n/g, "<br>")}</p>` +
-      (c.notes ? `<p style="background:#fffaf0"><b>Producer notes</b><br>${esc(c.notes).replace(/\n/g,"<br>")}</p>` : "");
-  }).join("") || "&nbsp;";
-
-  const body = rows.map((r, i) => {
-    if (r.isSection)
-      return `<tr><td style="border:1px solid #ccc;padding:6pt" colspan="3"><b>${esc(r.sectionLabel || "Section")}</b></td></tr>`;
-    const vis = r.cards.filter((c) => (c.col || "video") !== "audio");
-    const aud = r.cards.filter((c) => (c.col || "video") === "audio");
-    return `<tr>` +
-      `<td style="border:1px solid #ccc;padding:6pt;text-align:center;width:32pt">${i + 1}</td>` +
-      `<td style="border:1px solid #ccc;padding:6pt">${cell(vis)}</td>` +
-      `<td style="border:1px solid #ccc;padding:6pt">${cell(aud)}</td></tr>`;
-  }).join("");
-
-  const payload = JSON.stringify({ mark: STORY_MARK, rows });
-
-  return `<html><body style="font-family:Georgia,serif">
-<h1 style="font-family:Arial,sans-serif">${esc(title)}</h1>
-<table style="border-collapse:collapse;width:100%">
-<tr><th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0">#</th>
-<th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0;text-align:left">Script / 画面</th>
-<th style="border:1px solid #ccc;padding:6pt;background:#f1f3f0;text-align:left">Instructions</th></tr>
-${body}
-</table>
-<p style="font-size:7pt;color:#bbb;margin-top:24pt">Do not edit below — this lets Transcriber read the script back.</p>
-<p style="font-size:7pt;color:#bbb;font-family:monospace;word-break:break-all">${STORY_MARK}:${esc(payload)}</p>
-</body></html>`;
-}
-
-function storyToMarkdown(rows, cuesOf, wordsOf, media, title) {
-  const continued=continuedDialogue(rows);
-  const out = [`# ${title}`, ""];
-  rows.forEach((r, i) => {
-    if (r.isSection) { out.push(`## ${r.sectionLabel || "Section"}`, ""); return; }
-    out.push(`### ${i + 1}`);
-    [["Script / 画面", "video"], ["Instructions", "audio"]].forEach(([label, col]) => {
-      const cards = r.cards.filter((c) => (c.col || "video") === col);
-      if (!cards.length) return;
-      out.push(`**${label}**`);
-      cards.forEach((c) => {
-        const cc = cuesOf(c.assetKey), cw = wordsOf(c.assetKey);
-        const t = cardRange(c, cc, cw);
-        const body = scriptBody(c,cc,cw,continued);
-        out.push("- `" + tc(t.start) + " → " + tc(t.end) + "` **" + storyRole(c).text + "** — " +
-          (media[c.assetKey]?.name || "unlinked"));
-        if (c.title && c.kind==='clip') out.push('  '+c.title);
-        String(body || "").split("\n").forEach((ln) => ln.trim() && out.push("  > " + ln.trim()));
-        if (c.notes) out.push('  **Producer notes**\n  '+c.notes.replace(/\n/g,'\n  '));
-      });
-      out.push("");
-    });
+// Resolve the same live dialogue and source offsets as DocCard, including
+// cards linked to recordings other than the currently selected asset.
+function exportStoryRows(rows, media, cuesOf, wordsOf, sourceTimecode, sources, notes) {
+  const continued = continuedDialogue(rows);
+  function card(c) {
+    const cues = cuesOf(c.assetKey), words = wordsOf(c.assetKey);
+    const refs = isSourceCard(c) ? c.cueRefs || [] : [];
+    const linked = refs.map(id=>findRef(cues,id)).filter(Boolean);
+    const first = linked[0];
+    const carry = continued.get(c.id);
+    const body = first ? linked.filter(cue=>!carry?.has(canonRef(cue.id)))
+      .map(cue=>cueText(cue,words)).join("\n") : c.body;
+    const {start,end} = cardRange(c,cues,words);
+    const asset = media[c.assetKey];
+    const offset = sourceTimecode ? parseTc(asset?.startTc || "") ?? 0 : 0;
+    const speaker = first && (words[first.ws]?.sp || c.speaker);
+    const meta = [
+      typeof speaker==="string" && speaker.replace(/^S([0-9]+)$/,"Speaker $1"),
+      end>start && tc(start+offset)+" → "+tc(end+offset),
+    ].filter(Boolean).join("  ");
+    const role = storyRole(c);
+    const title = !first || c.kind==="clip" ? c.title : "";
+    return { family:role.family, label:role.text,
+      title:[role.text,role.label,"Untitled"].includes(title) ? "" : title,
+      source:sources ? asset?.name : "", meta, body, notes:notes ? c.notes : "" };
+  }
+  return rows.map(row=>row.isSection ? {section:row.sectionLabel || "Section"} : {
+    script:row.cards.filter(c=>c.col!=="audio").map(card),
+    instructions:row.cards.filter(c=>c.col==="audio").map(card),
   });
-  return out.join("\n");
-}
-
-/** Pull the embedded block out of pasted or uploaded content. */
-function storyFromDocument(text) {
-  const i = text.indexOf(STORY_MARK + ":");
-  if (i < 0) return null;
-  let raw = text.slice(i + STORY_MARK.length + 1);
-  // Strip any trailing markup the paste brought with it.
-  const stop = raw.search(/<\/(p|div|span|body)>/i);
-  if (stop > 0) raw = raw.slice(0, stop);
-  raw = raw.replace(/&quot;/g, '"').replace(/&amp;/g, "&").replace(/&lt;/g, "<").replace(/&gt;/g, ">").trim();
-  // Docs can wrap long lines; JSON.parse tolerates the whitespace.
-  try {
-    const j = JSON.parse(raw);
-    return j?.mark === STORY_MARK && Array.isArray(j.rows) ? j.rows : null;
-  } catch { return null; }
 }
 
 /* ═══ story ⇄ google docs ═══════════════════════════════════════════════ */
 
-function StoryDocModal({ rows, media, cuesOf, wordsOf, title, onClose, onImport, onToast }) {
+function StoryDocModal({ storedRows, sourceTimecode, rows, media, cuesOf, wordsOf, title, onClose, onImport, onToast }) {
   const [tab, setTab] = useState("out");
   const [paste, setPaste] = useState("");
-  const boxRef = useRef(null);
+  const previewRef = useRef(null);
+  const [sources,setSources] = useState(false);
+  const [notes,setNotes] = useState(true);
+  const [backup,setBackup] = useState(false);
+  const [heading,setHeading] = useState(false);
+  const [status,setStatus] = useState("");
+  const doc = useMemo(()=>storyDocument(
+    exportStoryRows(rows,media,cuesOf,wordsOf,sourceTimecode,sources,notes),
+    heading ? title : "", backup ? storedRows : null
+  ),[storedRows,rows,media,cuesOf,wordsOf,sourceTimecode,sources,notes,heading,title,backup]);
+  const option = (label,value,set) => (
+    <label><input type="checkbox" checked={value} onChange={e=>{set(e.target.checked);setStatus("");}} />{label}</label>
+  );
+  const copyRich = async () => {
+    const copied = await copyStoryDocument(doc,previewRef.current);
+    setStatus(copied ? "Table copied. Paste in Google Docs with Ctrl+V or ⌘V." :
+      "Press Ctrl+C or ⌘C to copy the selected preview, then paste in Docs.");
+  };
 
-  const html = () => storyToHtml(rows, cuesOf, wordsOf, media, title);
   const save = (name, text, type) => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([text], { type }));
@@ -6207,25 +6493,10 @@ function StoryDocModal({ rows, media, cuesOf, wordsOf, title, onClose, onImport,
     URL.revokeObjectURL(a.href);
   };
 
-  /** Rich-text clipboard: pasted into a Doc this keeps the table. */
-  const copyRich = async () => {
-    const doc = html();
-    try {
-      await navigator.clipboard.write([new ClipboardItem({
-        "text/html": new Blob([doc], { type: "text/html" }),
-        "text/plain": new Blob([storyToMarkdown(rows, cuesOf, wordsOf, media, title)], { type: "text/plain" }),
-      })]);
-      onToast?.("Script copied. Paste it into a Google Doc — the table comes with it.");
-    } catch {
-      await navigator.clipboard.writeText(storyToMarkdown(rows, cuesOf, wordsOf, media, title));
-      onToast?.("Copied as text. (Rich copy needs a secure context.)");
-    }
-  };
-
   const doImport = (text) => {
     const restored = storyFromDocument(text);
     if (!restored) {
-      onToast?.("No Transcriber data found. Paste the whole document, including the small grey line at the end.");
+      onToast?.("No restore data found. Use a script exported with Restore data enabled.");
       return;
     }
     onImport(restored);
@@ -6233,13 +6504,13 @@ function StoryDocModal({ rows, media, cuesOf, wordsOf, title, onClose, onImport,
 
   return (
     <div className="ovl" onClick={onClose}>
-      <div className="modal" style={{ maxWidth: 660, height: "72vh" }} onClick={(e) => e.stopPropagation()}>
+      <div className="modal docs-modal" role="dialog" aria-label="Google Docs" style={{ maxWidth: 710, height: "min(86vh, 760px)" }} onClick={(e) => e.stopPropagation()}>
         <div className="mhead">
           <div style={{ flex: 1 }}>
             <strong>Google Docs</strong>
-            <p>Back the script up to a Doc, and read it back later.</p>
+            <p>Copy an editable Story table with both columns and color-coded labels.</p>
           </div>
-          <button className="btn sm gh" onClick={onClose}><X size={13} /></button>
+          <button className="btn sm gh" aria-label="Close Google Docs" onClick={onClose}><X size={13} /></button>
         </div>
 
         <div className="mptabs">
@@ -6248,38 +6519,34 @@ function StoryDocModal({ rows, media, cuesOf, wordsOf, title, onClose, onImport,
         </div>
 
         {tab === "out" ? (
-          <div className="mlist" style={{ padding: 18 }}>
-            <ol className="steplist">
-              <li><b>Copy the script</b>, then paste into a blank Google Doc. The two-column table
-                comes across intact.</li>
-              <li>Or download the <b>.html</b> and use Google Docs → <i>File → Open</i>.</li>
-            </ol>
-            <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginTop: 14 }}>
+          <>
+            <div className="docs-options">
+              {option("Project title",heading,setHeading)}
+              {option("Source names",sources,setSources)}
+              {option("Producer notes",notes,setNotes)}
+              {option("Restore data",backup,setBackup)}
+            </div>
+            {backup && <div className="docs-warning">Adds the original story data below the table, including all notes and cue links. Bring back restores this snapshot, without later edits in Docs.</div>}
+            <div className="mlist docs-paper">
+              <div className="docs-preview" ref={previewRef} dangerouslySetInnerHTML={{__html:doc.fragment}} />
+            </div>
+            <div className="docs-actions">
               <button className="btn pri" onClick={copyRich}>Copy script for Docs</button>
-              <button className="btn" onClick={() => save(`${title}.html`, html(), "text/html")}>
-                Download .html
-              </button>
-              <button className="btn" onClick={() =>
-                save(`${title}.md`, storyToMarkdown(rows, cuesOf, wordsOf, media, title), "text/markdown")}>
-                Download .md
-              </button>
+              <button className="btn" onClick={() => save(`${title}.html`, doc.html, "text/html")}>Download .html</button>
+              <button className="btn" onClick={() => save(`${title}.md`, doc.markdown, "text/markdown")}>Download .md</button>
+              <div role="status">{status || "Paste with Ctrl+V or ⌘V to keep table formatting."}</div>
             </div>
-            <div className="note" style={{ marginLeft: 0, marginRight: 0 }}>
-              The document ends with a small grey line of data. It looks like noise, but it is what
-              lets the script come back into the app with its cue links and timecodes intact —
-              leave it in place.
-            </div>
-          </div>
+          </>
         ) : (
           <div className="mlist" style={{ padding: 18, display: "flex", flexDirection: "column" }}>
             <ol className="steplist">
-              <li>In your Google Doc, <b>select all</b> and copy.</li>
-              <li>Click the box below and paste.</li>
+              <li>Use an export with <b>Restore data</b> enabled. This restores the original story, including its cue links.</li>
+              <li>Copy the whole document and paste below, or upload the exported file.</li>
             </ol>
-            <div ref={boxRef} className="pastebox" contentEditable suppressContentEditableWarning
+            <div className="pastebox" contentEditable suppressContentEditableWarning
               data-ph="Paste the document here…"
               onPaste={(e) => {
-                const h = e.clipboardData.getData("text/html") || e.clipboardData.getData("text/plain");
+                const h = e.clipboardData.getData("text/plain") || e.clipboardData.getData("text/html");
                 if (h) { e.preventDefault(); setPaste(h); doImport(h); }
               }} />
             <div style={{ display: "flex", gap: 8, marginTop: 12, alignItems: "center" }}>
@@ -6762,7 +7029,7 @@ function TranscriptLine({ turn, time, sel, dragging, onSeek, onSelect, onCommit,
 
 /* ═══ subtitle cue row ══════════════════════════════════════════════════ */
 
-function CueRow({ c, i, words, reviewTrack, rules, now, selected, used, onSelect, onSeek, onPatch, onCtx, onSplitAtCaret, compact, rowRef, onFocusRow, onBlurRow, inRange, onRowDown, onRowEnter }) {
+function CueRow({ c, i, words, proposed, reviewTrack, rules, now, selected, used, onSelect, onSeek, onPatch, onCtx, onSplitAtCaret, compact, rowRef, onFocusRow, onBlurRow, inRange, onRowDown, onRowEnter }) {
   const editorRef = useRef(null);
   const dirtyRef = useRef(false);
   const T = useTcd();
@@ -6799,7 +7066,7 @@ function CueRow({ c, i, words, reviewTrack, rules, now, selected, used, onSelect
 
   return (
     <div ref={rowRef} data-cue={i} data-collab-kind="cue" data-collab-id={c.id} data-collab-track={reviewTrack||'A'} data-collab-start={t.start} data-collab-end={t.end}
-      className={`cue${now ? " now" : ""}${selected ? " sel" : ""}${compact ? " compact" : ""}${inRange ? " inrange" : ""}`}
+      className={`cue${proposed?" proposed":""}${now ? " now" : ""}${selected ? " sel" : ""}${compact ? " compact" : ""}${inRange ? " inrange" : ""}`}
       onMouseEnter={onRowEnter}
       onMouseDown={onSelect}
       onContextMenu={(e) => { e.preventDefault(); onSelect(); onCtx(e.clientX, e.clientY); }}>
@@ -7256,6 +7523,7 @@ function ClipPreview({ clip, videoUrl, cues, words, onClose }) {
 /* ═══ story doc table ═══════════════════════════════════════════════════ */
 
 function StoryRow({
+  onAlignCard,
   continued, row, ri, number=ri+1, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
   onSelectCard, onSplitCue, onPatchCard, onCommitBody, onCommitCue, onDropCue, onDeleteCard, onMoveCard,
   onCueCtx, onNudge,
@@ -7303,15 +7571,15 @@ function StoryRow({
             setOverCell(null); onDropCard(col);
           }}>
           {row.cards.filter((c) => column(c) === col).map((c) => (
-            <DocCard key={c.id} continued={continued.get(c.id)} c={c} cues={cues} words={words}
+            <DocCard onAlignCard={onAlignCard} key={c.id} continued={continued.get(c.id)} c={c} cues={cues} words={words}
               on={activeCard?.cardId === c.id}
               onSelect={() => onSelectCard(c.id)}
-              onSplitCue={(id,editor)=>onSplitCue(c,id,editor)}
+              onSplitCue={(id,editor,paragraph,position)=>onSplitCue(c,id,editor,paragraph,position)}
               onPatch={(p) => onPatchCard(c.id, p)}
               onCommitBody={(v, lines) => onCommitBody(c, v, lines)}
               onCommitCue={(cueId, v) => onCommitCue(c, cueId, v)}
               onDropCue={(cueId) => onDropCue(c, cueId)}
-              onCueCtx={(x, y, cueId) => onCueCtx?.(c, x, y, cueId)}
+              onCueCtx={(x,y,cueId,position)=>onCueCtx?.(c,x,y,cueId,position)}
               onNudge={(cueId, edge, d) => onNudge?.(c, cueId, edge, d)}
               onDelete={() => onDeleteCard(c.id)}
               onMove={(d) => onMoveCard(c.id, d)}
@@ -7331,6 +7599,7 @@ function StoryRow({
 }
 
 function DocCard({
+  onAlignCard,
   continued, c, cues, words, on, onSelect, onSplitCue, onPatch, onCommitBody, onCommitCue, onDropCue, onDelete, onSeek, onMove,
   onCueCtx, onNudge,
   assets, activeAsset, onOpenTc, onDragStart, cuesOf, wordsOf, sourceTimecode=false,
@@ -7339,13 +7608,15 @@ function DocCard({
   const [showLine,setShowLine]=useState(false);
   const [details,setDetails]=useState(false);
   const cueListRef = useRef(null);
+  const paragraphRef=useRef();
+  paragraphRef.current=editor=>onSplitCue(editor.closest(".mline").dataset.collabId,editor,true);
   useEffect(() => {
     const list = cueListRef.current;
     if (!list) return;
     const finish = e => {
       if (!e.isComposing && ['insertParagraph','insertLineBreak'].includes(e.inputType) && e.target.matches('.mtxt')) {
         e.preventDefault();
-        e.target.blur();
+        paragraphRef.current(e.target);
       }
     };
     list.addEventListener('beforeinput',finish);
@@ -7395,6 +7666,9 @@ function DocCard({
           value={storyRole(c).label} onClick={e=>e.stopPropagation()} onChange={e=>onPatch(labelPatch(c,e.target.value))}>
           {storyLabels(c).map(l=><option key={l} value={l}>{storyLabelText(l)}</option>)}
         </select>
+        {onSource && (isSourceCard(c) || c.kind==="vo") && range.end>range.start &&
+          <button className="align-cell" disabled={!onAlignCard} title="Align dialogue to this card’s source audio. Hosted recognition may incur charges."
+            onClick={e=>{e.stopPropagation();onAlignCard?.(c.id);}}>Align audio</button>}
         <button className="story-details" aria-label="Card details" aria-expanded={details}
           title="Source, notes and card details" onClick={e=>{e.stopPropagation();setDetails(v=>!v);}}>•••</button>
         <div className="dcacts">
@@ -7451,13 +7725,12 @@ function DocCard({
         onClick={e=>{e.stopPropagation();setShowLine(v=>!v);}}>
         {showLine?'Hide continued dialogue':'Dialogue continues from previous shot · Show line'}
       </button>}
-      {live && continued && !showLine && !c.editMode ? (
+      {c.missingDialogue ? <div className="story-dialogue">No matching subtitle in this time range.</div> : live && continued && !showLine && !c.editMode ? (
         linked.filter(cue=>!continued.has(canonRef(cue.id))).map(cue=>
           <button key={cue.id} className="story-fresh" title="Show full dialogue to edit"
             onClick={e=>{e.stopPropagation();onSeek(cueTime(cue,ownWords).start);setShowLine(true);}}>{cueText(cue,ownWords)}</button>)
       ) : live && c.editMode ? (
         <div className="mini" ref={cueListRef}>
-          <div className="split-help">Enter saves · Ctrl/⌘ + Enter splits the subtitle at the cursor</div>
           {linked.map((cu) => {
             const t = cueTime(cu, ownWords);
             return (
@@ -7467,7 +7740,10 @@ function DocCard({
                    which may not be the mounted asset. */
                 onContextMenu={(e) => {
                   e.preventDefault(); e.stopPropagation();
-                  onCueCtx?.(e.clientX, e.clientY, cu.id);
+                  const editor=e.currentTarget.querySelector(".mtxt");
+                  const sel=window.getSelection();
+                  const pos=sel?.isCollapsed && editor.contains(sel.anchorNode)?caretText(editor):null;
+                  onCueCtx?.(e.clientX,e.clientY,cu.id,pos);
                 }}>
                 <button className="mtc" title="Seek here"
                   onClick={(e) => { e.stopPropagation(); onSeek(t.start); }}>
@@ -7485,8 +7761,7 @@ function DocCard({
                     if (e.nativeEvent.isComposing || e.keyCode===229) return;
                     if (e.key === "Enter") {
                       e.preventDefault();e.stopPropagation();
-                      if (e.ctrlKey || e.metaKey) onSplitCue(cu.id,e.currentTarget);
-                      else e.currentTarget.blur();
+                      onSplitCue(cu.id,e.currentTarget,!(e.ctrlKey || e.metaKey));
                       return;
                     }
                     if (e.key === "Escape") e.currentTarget.blur();
@@ -7508,7 +7783,8 @@ function DocCard({
       ) : (
         <StoryBodyEditor lines={live ? linked.map(cu => ({ id: cu.id, text: cueText(cu, ownWords), timecode:formatCardTime(cueTime(cu,ownWords).start) })) : null}
           placeholder={c.kind==='vo'?'Narration script':c.kind==='caption'?'On-screen text':isSound(c)?'Audio description':'Script or dialogue draft'}
-          text={body} onSelect={onSelect} onCommit={onCommitBody}
+          text={body} onSelect={onSelect} onCommit={onCommitBody} onCueCtx={onCueCtx}
+          onParagraph={(id,position)=>onSplitCue(id,null,true,position)}
           onPreview={id => { const cue = linked.find(cu => cu.id === id); if (cue) onSeek(cueTime(cue, ownWords).start); }} />
       )}
 
