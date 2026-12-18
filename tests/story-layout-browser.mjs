@@ -62,7 +62,29 @@ try {
   const withAudio=await read();delete withAudio.ui.storyAudio;
   await page.evaluate(async doc=>{const db=await new Promise(resolve=>{const r=indexedDB.open('transcriber',1);r.onsuccess=()=>resolve(r.result);});await new Promise(resolve=>{const tx=db.transaction('projects','readwrite');tx.objectStore('projects').put(doc,'current');tx.oncomplete=resolve;});db.close();},withAudio);
   await page.reload();await page.keyboard.press('F4');await expect(audio).toHaveAttribute('aria-pressed','true');
+  const reference=page.getByRole('button',{name:'Reference column',exact:true});
+  await reference.click();
+  await expect(reference).toHaveAttribute('aria-pressed','true');
+  const checkColumnButtons=async()=>{
+    const pairs=[[audio,'.audio-heading'],[reference,'.reference-heading']];
+    for(const [button,heading] of pairs){
+      const b=await button.boundingBox(),h=await page.locator(heading).boundingBox();
+      expect(Math.abs(b.x+b.width/2-h.x-h.width/2)).toBeLessThan(1);
+    }
+  };
+  await checkColumnButtons();
+  await audio.click();
+  await expect(page.locator('.audio-heading')).toHaveCount(0);
+  await expect(page.locator('.reference-heading')).toBeVisible();
+  await reference.click();
+  await expect(page.locator('.reference-heading')).toHaveCount(0);
+  await audio.click();await reference.click();
+  await checkColumnButtons();
   await page.setViewportSize({width:1000,height:1000});
+  await expect(audio).toBeVisible();await expect(reference).toBeVisible();
+  const stacked=page.locator('[data-story-row=r0]');
+  expect((await stacked.locator('.reference-cell').boundingBox()).y).toBeGreaterThan((await stacked.locator('[data-column=audio]').boundingBox()).y);
+  await reference.click();
   const wrap=page.locator('.storywrap');expect(await wrap.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBe(true);
   const videoBox=await page.locator('[data-story-row=r0] [data-column=video]').boundingBox(),audioBox=await page.locator('[data-story-row=r0] [data-column=audio]').boundingBox();expect(audioBox.y).toBeGreaterThan(videoBox.y);
   await expect(page.locator('[data-column=audio] .dbody')).toHaveText('VO: A question worth asking.');

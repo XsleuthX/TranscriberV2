@@ -47,7 +47,7 @@ function takeNonOverlapping(ranked, limits) {
   let total = 0;
   for (const pick of ranked) {
     if (chosen.length >= (limits.maxCount ?? Infinity)) break;
-    if (chosen.some(other => pick.in < other.out && other.in < pick.out)) continue;
+    if (chosen.some(other => pick.assetKey === other.assetKey && pick.in < other.out && other.in < pick.out)) continue;
     const seconds = pick.out - pick.in;
     if (total + seconds > (limits.maxTotal ?? Infinity) + 0.001) continue;
     chosen.push(pick);
@@ -82,9 +82,21 @@ async function withFormatRepair(ask, prompt, parse) {
   }
 }
 
-export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
-  let limits = emptyLimits;
-  if (brief.trim()) {
+// Typed fields in Log footage are authoritative, across all selected interviews.
+// Keep the freeform Find clips tool's brief parser for standalone searches.
+export function interviewLimits(count,total){
+  const n=String(count??'').trim(),duration=String(total??'').trim();
+  if(!n&&!duration)throw Error('Enter a quote count or total runtime.');
+  if(n&&(!/^\d+$/.test(n)||!Number.isSafeInteger(+n)||+n<1))throw Error('Enter a positive whole number of quotes.');
+  if(duration&&!/^\d+(?::[0-5]\d)?$/.test(duration))throw Error('Enter seconds or mm:ss, for example 1:30.');
+  const seconds=duration.split(':').reduce((t,v)=>t*60+Number(v),0);
+  if(duration&&(!Number.isSafeInteger(seconds)||seconds<1))throw Error('Enter a positive total runtime.');
+  return {...emptyLimits,minCount:+n||null,maxCount:+n||null,minTotal:seconds||null,maxTotal:seconds||null};
+}
+
+export async function findSourceQuotes(items, brief, ask, progress = () => {}, goals = null) {
+  let limits = goals || emptyLimits;
+  if (!goals && brief.trim()) {
     progress('Reading clip count and duration from your brief…');
     limits = await withFormatRepair(ask,
       'Interpret the editor brief. Return ONLY JSON with all six nullable fields: ' +
@@ -94,7 +106,13 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
       'Convert units and spelled-out numbers. Exact requests set both bounds equal. For an approximate duration use ±15% unless a tolerance is given. ' +
       'Use null for unspecified bounds. Never infer a count or duration from a topic, timestamp, or source length.\nEditor brief: ' + brief, readLimits);
   }
-  const batches = assemblyBatches(items);
+  // Keep each passage on one clock, then rank across the entire project.
+  const sources = new Map();
+  for (const item of items) {
+    if (!sources.has(item.assetKey)) sources.set(item.assetKey, []);
+    sources.get(item.assetKey).push(item);
+  }
+  const batches = [...sources.values()].flatMap(assemblyBatches);
   const candidates = [];
   const wire = batch => batch.map(({id, assetKey, start, end, text}) => ({id, assetKey, start, end, text:text.slice(0,4000)}));
   const positions = new Map(items.map((item,i) => [item.id,i]));
@@ -104,19 +122,20 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
     const core = batches[i];
     const batch = [...core];
     // Include enough following speech for a quote beginning at a batch boundary.
-    const horizon = limits.maxSeconds ?? limits.minSeconds;
+    const horizon = limits.maxSeconds ?? limits.minSeconds ?? (goals?Math.min(45,limits.maxTotal||30):null);
     if (horizon) {
       const boundary = batch.at(-1).end;
-      for (let j = positions.get(batch.at(-1).id) + 1; j < items.length && batch.at(-1).end < boundary + horizon; j++) batch.push(items[j]);
+      for (let j = positions.get(batch.at(-1).id) + 1; j < items.length && items[j].assetKey === core[0].assetKey && batch.at(-1).end < boundary + horizon; j++) batch.push(items[j]);
     }
-    const local = fillingRuntime ? candidates.filter(pick => pick.from >= core[0].index && pick.from <= core.at(-1).index) : [];
+    const local = fillingRuntime ? candidates.filter(pick => pick.assetKey === core[0].assetKey && pick.from >= core[0].index && pick.from <= core.at(-1).index) : [];
     const known = local.length;
     if (fillingRuntime && selectQuotes(candidates, limits).total + 0.001 >= limits.minTotal) break;
     let retry = false;
     for (;;) {
       progress('Finding quotes in passage ' + (i + 1) + ' of ' + batches.length + '…');
       const prompt = 'Select the strongest distinct, self-contained verbatim quotes matching the brief. Keep complete thoughts and prefer clean sentence boundaries. ' +
-        'The count and total duration refer to the entire source. In this passage return as many suitable quotes as the brief needs. ' +
+         'The count and total duration apply across all selected interviews combined. Favor only the strongest relevant quotes. ' +
+        (goals?'Treat total seconds as a budget. Fit complete quotes as close as possible without going over. Never pad with unrelated soundbites. ':'In this passage return as many suitable quotes as the brief needs. ') +
         'Return an empty array if no more match. Use consecutive cues, start inside ' + core[0].id + ' through ' + core.at(-1).id +
         ', and calculate duration as last.end minus first.start. Limits: ' + JSON.stringify(limits) +
         '. Rank editorial usefulness with score 0–100. Exclude these already selected time ranges: ' + JSON.stringify(local.map(p=>[p.in,p.out])) +
@@ -138,13 +157,13 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
       }
       const {chosen} = selectQuotes(local, limits);
       const total = fillingRuntime ? selectQuotes([...candidates, ...local.slice(known)], limits).total : 0;
-      const needMore = chosen.length < (limits.minCount ?? 0) || (fillingRuntime && total + 0.001 < limits.minTotal);
+      const needMore = !goals&&(chosen.length < (limits.minCount ?? 0) || (fillingRuntime && total + 0.001 < limits.minTotal));
       if ((needMore && local.length > previous && chosen.length < core.length) || (decoded.invalid && !retry)) {
         retry = true;
         continue;
       }
       candidates.push(...local.slice(known));
-      if (!fillingRuntime && limits.minTotal && local.length && chosen.length < core.length) remainingPassages.push(core);
+      if (!goals && !fillingRuntime && limits.minTotal && local.length && chosen.length < core.length) remainingPassages.push(core);
       break;
     }
     if (!fillingRuntime && i === batches.length - 1 && limits.minTotal &&
@@ -156,6 +175,6 @@ export async function findSourceQuotes(items, brief, ask, progress = () => {}) {
   const { chosen, total } = selectQuotes(candidates, limits);
   const notes = [];
   if (chosen.length < (limits.minCount ?? 0)) notes.push('Found ' + chosen.length + ' of ' + limits.minCount + ' requested clips.');
-  if (total + 0.001 < (limits.minTotal ?? 0)) notes.push('Selected ' + Math.round(total) + 's of the requested ' + limits.minTotal + 's minimum.');
+  if (total + 0.001 < (limits.minTotal ?? 0)) notes.push('Selected ' + (+total.toFixed(2)) + 's of the requested ' + limits.minTotal + (goals?'s.':'s minimum.'));
   return { clips: chosen, note: notes.join(' ') };
 }

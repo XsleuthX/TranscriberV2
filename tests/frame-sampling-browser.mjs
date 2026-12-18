@@ -1,0 +1,52 @@
+import {chromium,expect} from '@playwright/test';
+import {execFileSync} from 'node:child_process';
+import ffmpeg from 'ffmpeg-static';
+const files=['Black.mp4','Fade.mp4'].map(name=>'.test-temp/'+name);
+const video=['color=black:d=3:r=25','color=red:d=1:r=25[a];color=black:d=1:r=25[b];color=blue:d=1:r=25[c];[a][b][c]concat=n=3:v=1:a=0'];
+files.forEach((file,i)=>execFileSync(ffmpeg,['-loglevel','error','-f','lavfi','-i',video[i],'-c:v','libx264','-y',file],{windowsHide:true}));
+const browser=await chromium.launch({headless:true,channel:process.env.BROWSER_CHANNEL||'msedge'});
+try{
+  const page=await browser.newPage({viewport:{width:1560,height:1024}});
+  const errors=[],posts=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  await page.route('**/api/keys',r=>r.fulfill({json:{openai:true}}));
+  await page.route('**/api/ai',r=>{
+    const body=r.request().postDataJSON();posts.push(body);
+    return r.fulfill({json:{content:[{type:'text',text:JSON.stringify({clips:[{id:'frame0',title:'Visible picture'}]})}]}});
+  });
+  await page.goto(process.env.APP_URL||'http://localhost:4173');
+  await page.keyboard.press('F3');
+  const lib=page.locator('.cl-lib'),dialog=page.locator('.log-dialog');
+  const click=(root,name)=>root.getByRole('button',{name,exact:true}).click();
+  await page.locator('[title="Open Media Pool"]').first().click();
+  await page.locator('input[type=file][accept^="video"]').first().setInputFiles(files);
+  await page.keyboard.press('Escape');
+  await expect(page.locator('.vhead')).toHaveText('Black.mp4');
+  await click(lib,'Log footage');
+  await dialog.getByLabel('Footage type for Black.mp4').selectOption('B-Roll');
+  await dialog.getByLabel('Footage type for Fade.mp4').selectOption('B-Roll');
+  await click(dialog,'Prepare clips');
+  await expect(dialog.locator('.log-draft')).toHaveCount(2);
+  await click(dialog,'AI log selected');
+  const visible=dialog.locator('.log-draft').filter({hasText:'Fade.mp4'});
+  await expect(visible).toContainText('Visible picture',{timeout:15000});
+  await expect(dialog.locator('.log-draft').filter({hasText:'Black.mp4'})).toContainText('No clear frame');
+  expect(posts.length).toBe(1);expect(posts[0].frames).toHaveLength(1);
+  const rgb=async image=>page.evaluate(async url=>{
+    const img=new Image();img.src=url;await img.decode();const canvas=document.createElement('canvas');
+    const ctx=canvas.getContext('2d');ctx.drawImage(img,0,0);
+    return Array.from(ctx.getImageData(1,1,1,1).data);
+  },image);
+  expect((await rgb(posts[0].frames[0].image))[0]).toBeGreaterThan(200);
+  await click(visible,'Review');
+  const editor=page.locator('.cl-dialog[open]').last();
+  await editor.locator('video').evaluate(v=>{v.currentTime=2.4;});
+  await click(editor,'Use current frame for AI');
+  await click(editor,'Update clip');
+  await dialog.getByLabel('Select suggestion 1').uncheck();
+  await click(dialog,'AI log selected');
+  await expect(visible).toContainText('AI logged');
+  expect((await rgb(posts[1].frames[0].image))[2]).toBeGreaterThan(200);
+  expect(errors).toEqual([]);
+  console.log('Skipped full black, recovered dark midpoint, preserved frame IDs and verified manual poster.');
+}finally{await browser.close();}

@@ -97,7 +97,8 @@
 .storywrap .story-views{display:flex;background:#e2e6eb;border-radius:7px;padding:3px}
 .tx .storywrap .story-views button{font:13px Arial,sans-serif;padding:5px 10px;color:#455267;border-radius:5px}
 .tx .storywrap .story-views button[aria-pressed=true]{background:white;color:#175ba6;box-shadow:0 1px 3px #15223720}
-.storywrap .story-audio-toggle{margin-left:auto}
+.storywrap .story-heading-main,.storywrap .story-columns{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.storywrap .story-columns{margin-left:auto}
 .storywrap .docsub{margin:8px 0 14px}
 .storywrap .tbl{box-shadow:none}
 .storywrap .tnum{font:400 15px Arial,sans-serif;padding:11px 8px}
@@ -132,7 +133,7 @@
 @container storypage (max-width:600px){
   .storywrap .storydoc{padding:12px 8px 30px}
   .storywrap .story-heading{gap:6px}
-  .storywrap .story-audio-toggle{margin-left:0}
+  .storywrap .story-columns{margin-left:0}
   .storywrap .dcard{padding-inline:8px}
 }
 @media(hover:none){.storywrap .dgrip,.storywrap .tcell>.addbtn,.storywrap .dcacts{opacity:1}}

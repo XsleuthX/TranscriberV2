@@ -64,6 +64,16 @@ export function providerMiddleware(env = {}, deps = {}) {
           headers.Authorization = `Bearer ${key}`;
           if (provider === 'openai' && !OPENAI_MODELS.some(m => m.id === model)) throw new Error('Choose a supported text model.');
           const messages = (input.messages || []).map(m => ({ role: m.role, content: typeof m.content === 'string' ? m.content : (m.content || []).map(c => c.text || '').join('\n') }));
+          if (input.frames !== undefined) {
+            const frames=input.frames;
+            if (model!=='gpt-4.1-mini' || messages.length!==1 || messages[0].role!=='user' ||
+              !Array.isArray(frames) || !frames.length || frames.length>24 ||
+              frames.some(f=>typeof f?.id!=='string'||!/^frame\d+$/.test(f.id)||typeof f.image!=='string'||
+                !/^data:image\/jpeg;base64,[A-Za-z0-9+/]+=*$/.test(f.image)))
+              return json(res,400,{error:{message:'Invalid shot samples.'}});
+            messages[0].content=[{type:'text',text:messages[0].content},...frames.flatMap(f=>[
+              {type:'text',text:f.id},{type:'image_url',image_url:{url:f.image,detail:'low'}}])];
+          }
           if (input.system) messages.unshift({ role: 'system', content: input.system });
           if (provider === 'openai' && usesResponses(model)) {
             url = 'https://api.openai.com/v1/responses';

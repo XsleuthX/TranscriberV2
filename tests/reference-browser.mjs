@@ -115,6 +115,7 @@ try {
   };
   await apply();
   await expect(page.locator('[data-story-row^="ref_"] .dsrc select').first()).not.toHaveValue('');
+  await expect(page.locator('[data-story-row^="ref_"] .reference-cell img')).toHaveCount(2);
   const shot=page.locator('[data-story-row^="ref_"] .dcard').first();
   await expect(shot.locator('.dnotes')).toHaveValue('Visual — Close-up of hands\nAudio — Natural sound\nEdit — Build curiosity');
   await expect(shot.locator('.dbody')).toHaveText('');

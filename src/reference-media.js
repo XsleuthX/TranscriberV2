@@ -105,3 +105,33 @@ export async function requestReference({file,url,key,config,candidates,signal,pr
     if (!submitted) await fetch('/api/media/delete?id='+id,{method:'DELETE'}).catch(()=>{});
   }
 }
+
+export async function referenceStills(url,beats,signal,progress){
+  const video=document.createElement('video'),canvas=document.createElement('canvas');
+  video.muted=true;
+  const images=[];
+  let bytes=0;
+  try{
+    const ready=waitFor(video,'loadedmetadata',signal);
+    video.src=url;
+    await ready;
+    const scale=Math.min(1,420/video.videoWidth,300/video.videoHeight);
+    canvas.width=Math.max(1,Math.round(video.videoWidth*scale));
+    canvas.height=Math.max(1,Math.round(video.videoHeight*scale));
+    for(const b of beats){
+      signal.throwIfAborted();
+      progress('Capturing reference '+(images.length+1)+' of '+beats.length+'…');
+      const done=waitFor(video,'seeked',signal);
+      video.currentTime=(b.start+b.end)/2;
+      await done;
+      canvas.getContext('2d').drawImage(video,0,0,canvas.width,canvas.height);
+      const frame=canvas.toDataURL('image/jpeg',.72);
+      bytes+=frame.length;
+      if(bytes>12000000)break;
+      images.push(frame);
+    }
+  }finally{
+    video.removeAttribute('src');video.load();
+  }
+  return images;
+}

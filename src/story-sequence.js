@@ -99,8 +99,10 @@ export function assembleStory(rows, tracks, sourceFor, {selection, at=0, overlay
     const duration=cursor-rowStart || 3;
     const hasPicture=cursor>rowStart;
     for (const c of cards.filter(c=>!isPicture(c))) {
-      const end=place(c,rowStart,duration);
-      if (!hasPicture) cursor=Math.max(cursor,end);
+      const offset=!chosen&&Number.isFinite(c.beatOffset)?Math.max(0,Math.min(duration,c.beatOffset)):0;
+      const end=place(c,rowStart+offset,duration);
+      // A cue marks the following scene without adding a gap before it.
+      if (!hasPicture && (row.band!=='music' || chosen)) cursor=Math.max(cursor,end);
     }
   }
   return {clips,tracks:lanes,duration:cursor-at};

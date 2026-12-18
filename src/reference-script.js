@@ -1,4 +1,5 @@
 import { createStoryCard, storyFamilies } from './story-cards.js';
+import { productionGuidance, featureStoryGuide } from './production-script.js';
 import { subtitleFileText } from './subtitle-vet.js';
 
 const roles = new Map(storyFamilies.flatMap(f=>f.options.map(o=>[o.label,o])));
@@ -76,12 +77,15 @@ export function scriptBatches(text) {
   return batches;
 }
 
-export function scriptPrompt(batch,mode,brief) {
+export function scriptPrompt(batch,mode,brief,feature=false) {
   return [
+    productionGuidance,feature&&mode!=='reconstruct'?featureStoryGuide:'',
+    'For templates keep named learning goals as placeholders, remove source-specific details and use notes for prompts. For rewrites request missing evidence and label proposed material in notes.',
     'Structure this video script for an editor. Keep the original language and order.',
     mode==='template'?'Produce reusable placeholders for the same sequence of beats.':mode==='rewrite'?'Rewrite the script for this brief: '+brief:
       'Reconstruct faithfully. Preserve every spoken line verbatim, including Chinese characters. Do not invent shots, names or dialogue.',
     'Return JSON only: {"rows":[{"through":1,"cards":[{"column":"video","label":"Interview","body":"spoken text","notes":"visual direction","title":"short shot name"}]}]}.',
+    'In reconstruction add a numeric item field to each card identifying its one source item. Give each distinct select its own card, preserving filenames as titles. Do not put a time range from one recording onto another.',
     'Group consecutive source items into story rows. through is the last 1-based item covered by this row. Strictly increase through and finish at '+batch.length+'.',
     'Use column video for Script or audio for Instructions. Retain the original columns when clear. A row can have several cards in either column.',
     'Use only these exact labels: '+[...roles.keys()].join(', ')+'. Keep visual and edit instructions in notes. Use body for dialogue, captions or sound descriptions. Preserve paragraph breaks with escaped newlines. Omit timestamps, indices and duplicate headings from body. Do not invent timestamps. Use a title for section headings.',
@@ -100,7 +104,7 @@ function timing(lines) {
     }
     if(seconds.length===2 && seconds[1]>seconds[0])times.push(seconds);
   }
-  return times.length && times.at(-1)[1]>times[0][0] ?
+  return times.length===1 ?
     {sin:times[0][0],sout:times.at(-1)[1],rangeMode:'manual'} : {};
 }
 
@@ -114,11 +118,14 @@ export function parseScript(raw,batch,mode) {
   return rows.map(row=>{
     if(!Number.isInteger(row?.through) || row.through<=last || row.through>batch.length ||
         !Array.isArray(row.cards) || !row.cards.length || row.cards.length>24)invalid();
-    const range=mode==='reconstruct'?timing(batch.slice(last,row.through)):{};
+    const first=last;
     last=row.through;
     return {id:crypto.randomUUID(),label:'Script',cards:row.cards.map(c=>{
       const role=roles.get(c?.label);
       if(!role || !['audio','video'].includes(c.column))invalid();
+      const origin=Number.isInteger(c.item)&&c.item>first&&c.item<=row.through?batch[c.item-1]:
+        row.through===first+1&&(row.cards.length===1||role.family==='shot')?batch[first]:null;
+      const range=mode==='reconstruct'&&origin?timing([origin]):{};
       const title=field(c.title),body=field(c.body),notes=field(c.notes);
       if(!title && !body && !notes)invalid();
       return createStoryCard({kind:role.kind,col:c.column,label:role.label,

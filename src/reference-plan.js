@@ -40,7 +40,7 @@ export function validatePlan(plan, config) {
   let end = 0;
   for (const beat of beats) {
     const invalid = ['title','visual','sound','edit','dialogue','narration','graphic','graphicType','first','last'].some(k => typeof beat?.[k] !== 'string' || beat[k].length > 5000);
-    if (invalid || !beat.title.trim() || !graphicLabels.includes(beat.graphicType) || !!beat.graphic.trim() !== !!beat.graphicType || !shotLabels.includes(beat.shot) ||
+    if (invalid || (beat.continuesRow!=null && typeof beat.continuesRow!=='boolean') || !beat.title.trim() || !graphicLabels.includes(beat.graphicType) || !!beat.graphic.trim() !== !!beat.graphicType || !shotLabels.includes(beat.shot) ||
         !Number.isFinite(beat.start) || !Number.isFinite(beat.end) ||
         beat.start < end || beat.end <= beat.start || beat.end > config.duration + 0.05 ||
         beat.start >= config.duration || (config.mode !== 'match' && (beat.first || beat.last)))
@@ -98,8 +98,29 @@ export function buildReferenceRows(plan, config, candidates, reference, makeCard
     if (config.include.includes('On-screen text') && b.graphicType && b.graphic.trim()) {
       cards.push(makeCard({...timing,kind:'caption',col:'audio',label:b.graphicType,body:b.graphic.trim(),assetKey:null}));
     }
-    rows.push({id:id(), label:title, cards});
+    rows.push({id:id(), label:title, cards, referenceTime:config.mode==='reconstruct'?
+      'Programme · '+b.start.toFixed(2)+' – '+b.end.toFixed(2)+' s':''});
     cursor += end-start;
   }
   return rows;
+}
+
+// Preserve the per-shot preview and combine related shots only on acceptance.
+export function groupReferenceRows(rows,beats){
+  const out=[rows[0]];
+  let offset=0;
+  for(const [i,beat] of beats.entries()){
+    const row=rows[i+1];
+    if(!i||!beat.continuesRow){
+      out.push({...row,cards:[...row.cards],references:[...(row.references||[])]});
+      offset=0;
+    }else{
+      const prev=out.at(-1);
+      prev.cards.push(...row.cards.map(c=>({...c,beatOffset:offset})));
+      prev.references.push(...(row.references||[]));
+      if(prev.referenceTime)prev.referenceTime=prev.referenceTime.split(' – ')[0]+' – '+beat.end.toFixed(2)+' s';
+    }
+    offset+=row.cards[0].sout-row.cards[0].sin;
+  }
+  return out;
 }

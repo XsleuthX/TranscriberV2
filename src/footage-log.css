@@ -1,0 +1,71 @@
+.tx .cl-dialog.log-dialog{width:min(900px,94vw);height:min(690px,89vh);overflow:hidden}
+.tx .log-dialog[open]{display:flex;flex-direction:column}
+.tx .log-dialog header,.tx .log-dialog footer{flex:0 0 auto;padding:14px 18px}
+.tx .log-dialog header strong{font-size:18px}
+.tx .log-dialog .log-sub,.tx .log-dialog small{color:#586982;font-size:12px}
+.tx .log-dialog footer .log-sub{margin-right:auto}
+.tx .log-modes{display:grid;grid-template-columns:repeat(3,1fr);gap:14px;background:#f4f7fc;padding:16px 20px;color:#465872;font-size:12.5px}
+.tx .log-modes strong{display:block;margin-bottom:4px;color:#21569e;font-size:14px}
+.tx .log-dialog .log-tools,.tx .log-filters{display:flex;align-items:center;gap:10px;flex-wrap:wrap;padding:12px 18px}
+.tx .log-filters{padding:0 13px 8px;gap:6px}
+.tx .log-tools .cl-check{margin-right:auto}
+.tx .log-dialog .log-scroll{flex:1;overflow:auto;border-top:1px solid #dce3ed}
+.tx .log-source,.tx .log-draft{display:grid;gap:14px;align-items:center;padding:12px 18px;border-bottom:1px solid #e6eaf0;grid-template-columns:minmax(160px,1fr) 164px 172px}
+.tx .log-source label{display:flex;align-items:center;gap:12px;min-width:0}
+.tx .log-source strong,.tx .log-draft strong{display:block;overflow-wrap:anywhere;color:#243752}
+.tx .log-source:has(input:checked),.tx .log-draft:has(>input:checked){background:#f8faff}
+.tx .log-dialog .log-draft{grid-template-columns:20px 104px minmax(0,1fr) 90px}
+.tx .log-draft .cl-thumb{height:72px;border-radius:7px;margin:0}
+.tx .log-choice{display:flex;align-items:center;justify-content:space-between;gap:8px;min-width:0}
+.tx .log-choice button{flex-shrink:0}
+.tx .log-dialog header>.btn:first-child{margin-left:0}
+.tx .log-dialog header .log-sub{flex:1;white-space:nowrap;text-overflow:ellipsis;overflow:hidden;min-width:50px}
+.tx .log-dialog .log-summary .cl-check{margin-right:0}
+.tx .log-summary select{margin-left:auto}
+.tx .log-dialog .log-draft.is-quote{grid-template-columns:20px minmax(0,1fr) 90px;align-items:start;padding-block:16px}
+.tx .log-dialog .log-draft.is-quote:has(>input:checked),.tx .modal.cl-find .findrow.on{background:#f8faff}
+.tx .log-dialog .log-draft.is-quote>input,.tx .modal.cl-find .findrow>input{margin-top:3px}
+.tx .clip-readout{min-width:0;overflow-wrap:anywhere;text-align:left;user-select:text}
+.tx .clip-byline{display:flex;flex-wrap:wrap;gap:4px 14px;color:#5c6e87;font-size:12px;line-height:1.5;margin-bottom:5px}
+.tx .clip-byline span{font-weight:500}
+.tx .clip-byline time{font-variant-numeric:tabular-nums}
+.tx .clip-words{color:#17253a;font-size:16px;line-height:1.7;cursor:text}
+.tx .clip-description{margin-top:4px;line-height:1.5;font-size:14px;color:#263853}
+.tx .clip-readout details{font-size:13px;line-height:1.55;color:#526277;margin-top:6px}
+.tx .clip-readout summary{font-size:12px;cursor:pointer;color:#526988;width:fit-content}
+.tx .clip-readout summary:hover{color:#1649b0}
+.tx .clip-readout details>div{margin-top:4px}
+.tx .log-error{padding:9px 18px;background:#fff4d8;overflow:auto;max-height:82px;overflow-wrap:anywhere}
+.tx .cl-fields .log-fields{padding:8px 0;border-block:1px solid #dce3ed}
+.tx .log-fields summary{cursor:pointer;color:#255798}
+.tx .log-fields label{margin-top:9px}
+.tx .cl-lib:has(.log-dialog[open]){overflow:visible}
+.tx .cl-ui header>button.pri{margin-left:0}
+@media(max-width:680px){
+ .tx .log-source,.tx .log-dialog .log-draft{grid-template-columns:1fr 1fr}
+ .tx .log-choice,.tx .log-draft:not(.is-quote) .clip-readout{grid-column:1/-1}
+ .tx .log-dialog .log-draft.is-quote{grid-template-columns:20px minmax(0,1fr);gap:8px}
+ .tx .log-dialog .is-quote button{grid-column:2;justify-self:start}
+ .tx .log-modes{display:none}
+}
+
+.tx .log-column-labels{display:grid;gap:14px;padding:7px 18px;grid-template-columns:minmax(160px,1fr) 164px 172px;background:#f5f7fa;font-size:12px;font-weight:600;color:#50647b}
+.tx .log-gallery{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(255px,100%),1fr));align-content:start;grid-auto-rows:max-content;gap:12px;overflow:auto;padding:14px;flex:1;background:#f7f9fc}
+.tx .log-gallery section{padding:14px;background:#fff;border:1px solid #dfe6ee;border-radius:10px;min-width:0}
+.tx .log-gallery section>div{max-height:180px;overflow:auto}
+.tx .log-gallery section>div button{max-width:100%;text-align:left}
+.tx .log-gallery h3{margin:0 0 11px;font-size:14px;color:#354a65}
+.tx .log-gallery section>div{display:flex;flex-wrap:wrap;gap:8px}
+.tx .log-gallery button{display:inline-flex;align-items:center;gap:10px;background:white;border:1px solid #d5dfea;border-radius:7px;color:#263e59;padding:6px 9px;font:inherit;cursor:pointer;overflow-wrap:anywhere}
+.tx .log-gallery button:hover{background:#ecf4ff;border-color:#96bbee}
+.tx .log-gallery b{color:#1e57ac;background:#eaf3ff;border-radius:7px;padding:1px 6px;font-size:12px}
+@media(max-width:680px){.tx .log-column-labels{display:none}}
+
+.tx .log-brief{padding:12px 18px 10px;border-bottom:1px solid #e4eaf1}
+.tx .log-brief>div{display:grid;grid-template-columns:minmax(0,1fr) 120px 150px;gap:12px;margin-bottom:6px}
+.tx .log-brief label{display:grid;gap:5px;color:#30415c;font-weight:500}
+.tx .log-brief label input{width:100%}
+.tx .log-brief small{display:block}
+.tx .log-dialog .log-scroll{min-height:110px}
+@media(max-height:620px){.tx .log-dialog[open]{overflow:auto}.tx .log-dialog .log-modes{display:none}}
+@media(max-width:620px){.tx .log-brief>div{grid-template-columns:1fr 1fr}.tx .log-brief label:first-child{grid-column:1/-1}}

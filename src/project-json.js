@@ -1,3 +1,4 @@
+import { safeReferences } from './production-script.js';
 import { emptyVet, validVet } from './subtitle-vet.js';
 import { emptyDiscussion, validateDiscussion } from './collaboration-activity.js';
 const FORMAT = 'transcriber-project';
@@ -89,7 +90,11 @@ export function importProjectJSON(text) {
   }
   ids(p.rows, 'Story rows'); const cardIds = new Set();
   for (const row of p.rows) {
+    if(row.isSection && row.label==null)row.label='Section';
     if (typeof row.label !== 'string') fail('Invalid Story section title.');
+    if(row.references!=null&&(!Array.isArray(row.references)||safeReferences(row.references).length!==row.references.length))fail('Invalid Story reference images.');
+    for(const field of ['band','referenceTime','referenceNote','sourceNumber'])if(row[field]!=null&&typeof row[field]!=='string')fail('Invalid Story reference.');
+    for(const field of ['sourcePage','sourceLastPage'])if(row[field]!=null&&!Number.isSafeInteger(row[field]))fail('Invalid PDF page.');
     ids(row.cards, 'Story cards');
     for (const card of row.cards) {
       if (cardIds.has(card.id)) fail('Duplicate Story card ID.'); cardIds.add(card.id);
@@ -98,7 +103,7 @@ export function importProjectJSON(text) {
       if (card.assetKey != null && typeof card.assetKey !== 'string') fail('Invalid Story source reference.');
       for (const field of ['cueRefs', 'sourceCueRefs']) { array(card[field], field); if (card[field].some(id => typeof id !== 'string')) fail('Invalid Story cue reference.'); }
       if (card.body != null && typeof card.body !== 'string') fail('Invalid Story text.');
-      for (const field of ['title', 'label', 'notes', 'speaker']) if (card[field] != null && typeof card[field] !== 'string') fail('Invalid Story label.');
+      for (const field of ['title', 'label', 'notes', 'speaker', 'sourceTC', 'sourceLabel', 'sourceFile', 'review']) if (card[field] != null && typeof card[field] !== 'string') fail('Invalid Story label.');
       if (!['cue', 'clip', 'audio', 'caption', 'generic', 'music', 'sfx', 'vo', 'nat', 'ambience'].includes(card.kind) || !['video', 'audio'].includes(card.col)) fail('Invalid Story card type.');
       if(card.captions!=null && typeof card.captions!=='boolean')fail('Invalid Story subtitle setting.');
       if(card.rangeMode!=null&&!['manual','cues'].includes(card.rangeMode))fail('Invalid Story range mode.');

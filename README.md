@@ -4,9 +4,8 @@
 
 Use F4 to open the script. Writing keeps the dialogue and its timecodes in
 view. Production shows footage names, links and edit instructions. The dots
-beside a label reveal details for one card. Instructions opens the second column. Either column accepts Main Shots, Name Super, VO and GFX.
-The selected bilingual label sets the destination track. GFX cards appear as text overlays,
-and linked dialogue feeds the subtitle tracks.
+beside a label reveal details for one card. Instructions shows audio and GFX.
+GFX is a text overlay. Subtitle cards and linked dialogue feed subtitle tracks.
 
 Click a linked line to seek to its own source and time. Enter finishes a linked
 edit. Free text supports paragraphs. To split a subtitle, choose Edit cues,

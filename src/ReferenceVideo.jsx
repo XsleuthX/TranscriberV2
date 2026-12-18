@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { ArrowLeft, Check, Clapperboard, Copy, Film, Layers, PenLine, Plus, Sparkles, X } from 'lucide-react';
-import { buildReferenceRows, details, mediaEstimate, modes, options, validateSettings } from './reference-plan.js';
-import { collectCandidates, referenceSnapshot, requestReference } from './reference-media.js';
+import { groupReferenceRows, buildReferenceRows, details, mediaEstimate, modes, options, validateSettings } from './reference-plan.js';
+import { referenceStills, collectCandidates, referenceSnapshot, requestReference } from './reference-media.js';
 import { assemblySources } from './ai-assembly.js';
 import './reference-video.css';
 
@@ -26,6 +26,8 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
   const [custom,setCustom]=useState(false), [seconds,setSeconds]=useState('180');
   const [selected,setSelected]=useState([]), [key,setKey]=useState('');
   const [status,setStatus]=useState(''), [error,setError]=useState(''), [result,setResult]=useState(null);
+  const [feature,setFeature]=useState(false);
+  const [stills,setStills]=useState(true);
   const [active,setActive]=useState(0);
   const targets=videos.filter(([id])=>id!==source);
   const busy=!!status;
@@ -57,7 +59,7 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
     const progress=message=>{if (!signal.aborted) setStatus(message);};
     const keys=[source,...(mode==='match'?selected:[])];
     const cues=mode==='reconstruct'?assemblySources({media:{[source]:asset}},source,false,cueText,cueTime):[];
-    const config={mode,detail,include,brief,language,target,duration,localDialogue:cues.length>0 && include.includes('Dialogue')};
+    const config={mode,detail,include,brief,feature:feature&&mode!=='reconstruct',language,target,duration,localDialogue:cues.length>0 && include.includes('Dialogue')};
     setError('');
     player.current?.pause();
     try {
@@ -65,9 +67,20 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
       if (keys.slice(1).some(id=>!targets.some(([k])=>k===id))) throw new Error('A source changed. Select your footage again.');
       const snapshot=referenceSnapshot(media,keys,cueText,cueTime);
       const candidates=await collectCandidates(media,keys.slice(1),cueText,cueTime,signal,progress);
-      const {plan,warning}=await requestReference({file:fileFor(source),url:asset.url,key:apiKey||key.trim(),config,candidates,signal,progress});
+      let {plan,warning}=await requestReference({file:fileFor(source),url:asset.url,key:apiKey||key.trim(),config,candidates,signal,progress});
       signal.throwIfAborted();
       const rows=buildReferenceRows(plan,config,candidates,{key:source,cues},makeCard);
+      if(mode==='reconstruct'&&stills){
+        try{
+          const images=await referenceStills(asset.url,plan.beats,signal,progress);
+          images.forEach((image,i)=>{rows[i+1].references=[image];});
+          if(images.length<plan.beats.length)warning+=' Some reference frames exceeded the image budget.';
+        }catch(e){
+          signal.throwIfAborted();
+          warning+=' Reference frames unavailable. The timed script is ready.';
+        }
+      }
+      signal.throwIfAborted();
       let length=0;
       const timings=rows.slice(1).map(({cards:[card]})=>{
         const start=length;
@@ -87,7 +100,7 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
   function apply() {
     if (readOnly || referenceSnapshot(history.current.media,result.keys,cueText,cueTime)!==result.snapshot)
       return setError('A source or transcript changed. Go back and analyze again before adding this assembly.');
-    onApply(result.rows);
+    onApply(groupReferenceRows(result.rows,result.plan.beats));
   }
   const toggle=(list,item)=>list.includes(item)?list.filter(v=>v!==item):[...list,item];
   return <dialog ref={dialog} aria-labelledby="ref-title" className="ref-dialog"
@@ -130,6 +143,9 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
           <p>Click a time to check the reference. Review cut points and generated wording before editing.</p>
           {result.warning && <p role="alert">{result.warning}</p>}
         </div> : <fieldset disabled={busy}>
+          {mode==='reconstruct'&&<label className="ref-line"><input type="checkbox" checked={stills} onChange={e=>setStills(e.target.checked)}/> Include reference frames</label>}
+          {mode!=='reconstruct'&&<label>Story structure<select value={feature?'feature':'original'} onChange={e=>setFeature(e.target.value==='feature')}>
+            <option value="original">Follow the source</option><option value="feature">Feature story 人物特写</option></select></label>}
           <label>Analysis detail<select value={detail} onChange={e=>setDetail(e.target.value)}>
             {Object.entries(details).map(([id,name])=><option key={id} value={id}>{name}</option>)}</select></label>
           <div className="ref-pair">
@@ -156,7 +172,8 @@ export default function ReferenceVideo({media,activeAsset,apiKey,serverKey,onImp
           return <article key={i} className={active===i?'is-active':''}>
             <div className="ref-line"><button className="ref-link" onClick={()=>seek(i)}>Reference · {time(beat.start)} – {time(beat.end)}</button><small>{beat.shot}</small></div>
             {mode!=='reconstruct' && <p className="ref-sub">Story · {result.timings[i]}</p>}
-            <b>{visual.title}</b><p>{visual.body}</p>
+            {result.rows[i+1].references?.map(src=><img key={i} src={src} alt="Reference frame" style={{width:'min(220px,100%)',display:'block',margin:'6px 0'}}/>)}
+            {i>0&&beat.continuesRow&&<small>Same story row · </small>}<b>{visual.title}</b><p>{visual.body}</p>
             {cards.slice(1).map(c=><p key={c.id}><b>{c.label}</b> · {c.body}</p>)}
             {visual.notes && <p className="ref-sub" style={{whiteSpace:'pre-line'}}>{visual.notes}</p>}
             {mode==='match' && <small>{visual.assetKey ? media[visual.assetKey]?.name+' · '+time(visual.sin)+' – '+time(visual.sout) : 'Unlinked · footage needed'}</small>}

@@ -124,8 +124,12 @@ try {
   await page.locator('.modal').getByRole('button',{name:'Find',exact:true}).click();
   await expect(page.locator('.findrow')).toHaveCount(18);
   await page.getByRole('button',{name:'Add as clips',exact:true}).click();
-  await expect.poll(async () => (await read()).media.one.clips.length).toBe(19);
-  expect((await read()).media.one.clips.slice(1).every(c=>c.out-c.in===3 && c.cueRefs.length===1)).toBe(true);
+  // The first requested range (0–3s) is already saved. The library reuses that clip.
+  await expect.poll(async () => (await read()).media.one.clips.length).toBe(18);
+  const savedQuotes=(await read()).media.one.clips;
+  expect(savedQuotes[0]).toMatchObject({id:'old',in:0,out:3,label:'Existing'});
+  expect(savedQuotes.map(c=>c.in)).toEqual(Array.from({length:18},(_,i)=>i*4));
+  expect(savedQuotes.slice(1).every(c=>c.out-c.in===3 && c.cueRefs.length===1)).toBe(true);
   fixture.media.one.words = fixture.media.two.words; fixture.media.one.cues = cues;
   // Export actual download, import it, and verify binary cache and every assembly.
   await seed(); await preset('story_suggestion'); await run(); await expect(page.getByText(/Added 2 source-linked cards/)).toBeVisible();

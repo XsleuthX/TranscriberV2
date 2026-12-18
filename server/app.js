@@ -67,7 +67,7 @@ export function createAppServer(env = {}, options = {}) {
         catch { if (path.extname(name)) return json(res, 404, { error: 'Not found.' }); file = path.join(dist, 'index.html'); }
         file = await realpath(file);
         if (!file.startsWith((await realpath(dist)) + path.sep)) return json(res, 404, { error: 'Not found.' });
-        const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.mp4': 'video/mp4', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream';
+        const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.mp4': 'video/mp4', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream';
         res.setHeader('Content-Type', mime); res.setHeader('Content-Length', (await stat(file)).size);
         if (file.includes(path.sep + 'assets' + path.sep)) res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
         if (req.method === 'HEAD') return res.end();

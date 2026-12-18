@@ -1,10 +1,11 @@
+import {safeReferences} from './production-script.js';
 // Inline formatting survives clipboard transfer without the application's CSS.
 const MARK = "TRANSCRIBER-PROJECT-V1";
 const palette = {
   shot: ["#f9e6ae", "#55472c"], super: ["#dce9ff", "#154d91"],
   subtitle: ["#dce9ff", "#154d91"], voice: ["#c8ecd5", "#175438"], gfx: ["#ead9ff", "#603987"],
 };
-const widths = [42, 347, 211];
+
 const border = "1px solid #8a8e93";
 const esc = value => String(value ?? "").replace(/[&<>]/g, c => ({"&":"&amp;", "<":"&lt;", ">":"&gt;"}[c]));
 const lines = text => String(text).split(/\r\n?|\n/);
@@ -19,7 +20,7 @@ function paragraph(text, { size=11, color="#202124", fill="", top=0, bold=false 
 
 function cell(html, width, fill="#ffffff", span=1) {
   const style = `width:${width}px;box-sizing:border-box;vertical-align:top;border:${border};padding:6pt 5pt;background-color:${fill};overflow-wrap:anywhere`;
-  return `<td width="${width}" valign="top" bgcolor="${fill}"${span>1?' colspan="2"':''} style="${style}">${html || paragraph("")}</td>`;
+  return `<td width="${width}" valign="top" bgcolor="${fill}"${span>1?' colspan="'+span+'"':''} style="${style}">${html || paragraph("")}</td>`;
 }
 
 function cardHtml(card, index) {
@@ -38,7 +39,9 @@ function cardHtml(card, index) {
 }
 
 export function storyDocument(rows, title, restoreRows) {
-  const headers = ["No.", "Script / 画面", "Instructions"];
+  const useRefs=rows.some(r=>r.references?.length||r.referenceNote);
+  const widths=useRefs?[38,234,180,148]:[42,347,211];
+  const headers = ["No.", "Script / 画面", "Instructions",...(useRefs?["Reference"]:[])];
   const cols = widths.map(w => `<col width="${w}" style="width:${w}px">`).join("");
   const html = [
     title ? paragraph(title,{size:15,bold:true}) : "",
@@ -50,18 +53,19 @@ export function storyDocument(rows, title, restoreRows) {
   let number = 0;
   for (const row of rows) {
     if (row.section != null) {
-      html.push("<tr>"+cell(paragraph("§"),widths[0],"#fff471")+
-        cell(paragraph(row.section),widths[1]+widths[2],"#fff471",2)+"</tr>");
+      const bg=row.band==='sync'?'#dedfdf':'#fff471';
+      html.push("<tr>"+cell(paragraph("§"),widths[0],bg)+
+        cell(paragraph(row.section),600-widths[0],bg,widths.length-1)+"</tr>");
       plain.push(row.section,"");
       md.push("## "+row.section,"");
       continue;
     }
-    number++;
-    html.push("<tr>"+cell(paragraph(number),widths[0]));
-    plain.push(String(number));
-    md.push("### "+number);
+    const num=row.band?'§':++number,fill=row.band?'#fff471':'#ffffff';
+    html.push("<tr>"+cell(paragraph(num),widths[0],fill));
+    plain.push(String(num));
+    md.push("### "+num);
     for (const [i,cards] of [row.script,row.instructions].entries()) {
-      html.push(cell(cards.map(cardHtml).join(""),widths[i+1]));
+      html.push(cell(cards.map(cardHtml).join(""),widths[i+1],fill));
       if (!cards.length) continue;
       plain.push(headers[i+1]);
       md.push("**"+headers[i+1]+"**");
@@ -78,6 +82,12 @@ export function storyDocument(rows, title, restoreRows) {
         plain.push("");
         md.push("");
       }
+    }
+    if(useRefs){
+      const frames=safeReferences(row.references).map(url=>'<img width="132" alt="Reference" src="'+url+'"/>').join('');
+      const note=String(row.referenceNote||'');
+      html.push(cell(frames+(note?lines(note).map(t=>paragraph(t,{size:9})).join(''):''),widths[3],fill));
+      if(note){plain.push("Reference",note);md.push("**Reference**",note);}
     }
     html.push("</tr>");
   }

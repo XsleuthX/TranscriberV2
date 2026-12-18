@@ -1,3 +1,7 @@
+import ClipReadout from './ClipReadout.jsx';
+import {profile,framing,metadata} from './footage-log.js';
+import ClipLibrary,{ClipEditor,Destination} from './ClipLibrary.jsx';
+import {dragType,entryKey,excerpt,sourceIndex,makeLibraryCard,insertCards,storyTargets,validRange,shotOf} from './clip-library.js';
 import AlignmentRange from './AlignmentRange.jsx';
 import {retimeCue,shiftAlignment} from './alignment-selection.js';
 import {storyQueue,applyStoryResults} from './story-alignment.js';
@@ -15,6 +19,8 @@ import YouTubeLibrary from './YouTubeLibrary.jsx';
 import BatchTranscribe, {saveTranscript} from './BatchTranscribe.jsx';
 import ReferenceVideo from './ReferenceVideo.jsx';
 import ReferenceScript from './ReferenceScript.jsx';
+import {sourceTiming} from './production-script.js';
+import {ReferenceImages} from './StoryReferences.jsx';
 import { storyFamilies, storyRole, storyLabelText, isPicture, isSound, canLinkDialogue, changeColumn, continuedDialogue, createStoryCard, isSourceCard, labelPatch, storyLabels } from './story-cards.js';
 import { assembleStory, cardSubtitles } from './story-sequence.js';
 import {serialScheduler,transcribeQueue,cacheAudio} from './media-queue.js';
@@ -583,7 +589,12 @@ const CSS = `
 .mdhead span{font-family:var(--mono);font-size:9px;background:var(--field);padding:1px 6px;border-radius:9px}
 .mdhead i{margin-left:auto;font-style:normal;display:grid;place-items:center;padding:2px;border-radius:5px}
 .mdhead i:hover{background:var(--field-2);color:var(--now)}
-.mdlist{overflow-y:auto;min-height:0;max-height:210px;padding:4px}
+.source-viewer{overflow-y:auto}
+.source-viewer>:is(.vhead,.vtcbar),.source-viewer .mdhead,.source-viewer .mdadd{flex:none}
+.source-viewer .mediadrawer{flex:none}
+.source-viewer .mediadrawer:has(.mdlist){flex:0 1 auto;min-height:134px}
+.mdlist{overflow-y:auto;min-height:48px;max-height:210px;padding:4px}
+.source-viewer .mdadd{padding:5px 8px 7px;border-top:1px solid var(--rule)}
 .mdadd{display:flex;gap:5px;padding:6px 4px 2px;flex-wrap:wrap}
 .mdadd .btn{flex:1;justify-content:center;padding:4px 8px;font-size:11px}
 .divider{flex:0 0 auto;width:9px;cursor:col-resize;position:relative}
@@ -1117,7 +1128,7 @@ export default function Transcriber() {
   },[updateDocument,storedRows,rows,media,editTrack]);
   const wordsOf = useCallback((k) => media[k]?.words || [], [media]);
   const assets = useMemo(() =>
-    Object.entries(media).map(([key, v]) => ({ key, type: v.type, name: v.name, startTc:v.startTc })), [media]);
+    Object.entries(media).map(([key, v]) => ({ key, type: v.type, name: v.name, startTc:v.startTc, duration:v.duration })), [media]);
   const resolvedTimeline = useMemo(() => resolveTimeline(mtl, rows), [mtl, rows]);
   // A drag is transient until mouse-up. Avoid serialising the entire project on every frame.
   const [dragPreview, setDragPreview] = useState(null);
@@ -1253,6 +1264,8 @@ export default function Transcriber() {
   const continued=useMemo(()=>continuedDialogue(rows),[rows]);
   const storyAudioCount=rows.reduce((n,row)=>n+row.cards.filter(c=>c.col==='audio').length,0);
   const storyAudioVisible=storyAudio??(storyAudioCount>0);
+  const [showRefs,setShowRefs]=useState(null);
+  const refsVisible=showRefs??(productionView||rows.some(r=>r.references?.length||r.referenceNote||r.sourcePage));
   const [poolOpenV, setPoolOpenV] = useState(true);
   // Explanatory copy is off by default — it was the loudest thing in the rail.
   const [showHelp, setShowHelp] = useState(false);
@@ -2067,15 +2080,20 @@ export default function Transcriber() {
       setToast("Set In and Out first — drag on the lane, or use the I and O keys.");
       return;
     }
-    const id = `clip_${Date.now()}`;
-    setClips((cs) => [...cs, {
-      id, in: tlSel.start, out: tlSel.end, label: `Clip ${cs.length + 1}`,
-      color: CLIP_COLORS[cs.length % CLIP_COLORS.length], enabled: true,
-    }]);
-    setSelClip(id);
-    setTlSel(null);
+    const entry=resolveEntry(activeAsset,{shot:profile(cur)||'Main Shot',shotSize:framing(cur),in:tlSel.start,out:tlSel.end,label:'Clip '+(clips.length+1)});
+    if(!entry||cur.type==='youtube'){setToast('Open a source file in Media Pool first.');return;}
+    const saved=saveToLibrary([entry]);
+    if(saved){setSelClip(saved[0].clip.id);setTlSel(null);}
   };
-  const patchClip = (id, p) => setClips((cs) => cs.map((c) => (c.id === id ? { ...c, ...p } : c)));
+  const patchClip = (id, p) => setClips(cs=>cs.map(c=>{
+    if(c.id!==id)return c;
+    const next={...c,...p};
+    if('in' in p||'out' in p){
+      next.cueTrack=editTrack;
+      next.cueRefs=cueRefsForRange(next.in,next.out,cues,words).map(canonRef);
+    }
+    return next;
+  }));
   const moveClip = (id, dir) => setClips((cs) => {
     const i = cs.findIndex((c) => c.id === id), j = i + dir;
     if (i < 0 || j < 0 || j >= cs.length) return cs;
@@ -3128,7 +3146,7 @@ export default function Transcriber() {
    * which is what the Timeline snaps to anyway.
    */
   const [clipFind, setClipFind] = useState({ brief: "", busy: false, results: [], picked: new Set() });
-  const [clipPick, setClipPick] = useState(() => new Set());
+
 
   /**
    * Row-range selection for captions.
@@ -3198,10 +3216,10 @@ export default function Transcriber() {
 
   const clipFinderController = useRef(null);
   const finderItems = (key, selectedTrack) => {
-    const asset = history.current.media[key];
-    if (!asset) return [];
-    const source = selectedTrack === 'B' ? { ...asset, cues: asset.cuesB || [] } : asset;
-    return assemblySources({ media: { [key]: source } }, key, false, cueText, cueTime);
+    const asset=history.current.media[key];
+    if(!asset||profile(asset)==='B-Roll')return [];
+    const source=selectedTrack==='B'?{...asset,cues:asset.cuesB||[]}:asset;
+    return assemblySources({media:{[key]:source}},key,false,cueText,cueTime);
   };
   const askForQuotes = async (prompt, signal) => {
     const send = () => aiFetch(AI_URL, {
@@ -3242,7 +3260,7 @@ export default function Transcriber() {
         status => setClipFind(c => ({ ...c, status })));
       controller.signal.throwIfAborted();
       if (JSON.stringify(finderItems(activeAsset, editTrack)) !== signature) throw Error('The source changed. Run Find again.');
-      const results = found.clips.map((clip,i) => ({ ...clip, id:'f'+i }));
+      const results = found.clips.map((clip,i) => ({ ...clip, id:'f'+i, shot:profile(media[clip.assetKey])||'Interview',shotSize:framing(media[clip.assetKey]),notes:clip.why }));
       setClipFind(c => ({ ...c, results, picked:new Set(results.map(r=>r.id)), source:activeAsset, track:editTrack,
         signature, status: found.note || (results.length ? '' : 'No matching quotes found.') }));
     } catch (error) {
@@ -3252,29 +3270,129 @@ export default function Transcriber() {
     }
   };
 
-  const addFoundClips = (alsoStory) => {
-    if (clipFind.source !== activeAsset || clipFind.track !== editTrack ||
-        JSON.stringify(finderItems(activeAsset, editTrack)) !== clipFind.signature) {
-      setClipFind(c => ({...c, results:[], picked:new Set(), status:'Source or track changed. Run Find again.'}));
-      return;
-    }
-    const chosen = clipFind.results.filter((r) => clipFind.picked.has(r.id));
-    if (!chosen.length) return;
-    setClips((cs) => [...cs, ...chosen.map((r, i) => ({
-      id: `ai_${Date.now()}_${i}`, in: r.in, out: r.out, label: r.label, cueRefs:r.cueRefs, notes:r.why,
-      color: CLIP_COLORS[(cs.length + i) % CLIP_COLORS.length], enabled: true,
-    }))]);
-    if (alsoStory) {
-      const built = chosen.map((r) => {
-        const ids = r.cueRefs;
-        return makeCard({ kind: "cue", col: "video", title: r.label, cueRefs: ids, sourceCueRefs: ids,
-          sin: r.in, sout: r.out, notes: r.why });
-      });
-      setRows((rs) => rs.map((x, i) => (i === 0 ? { ...x, cards: [...x.cards, ...built] } : x)));
-    }
-    setModal(null);
-    setToast(`Added ${chosen.length} clip${chosen.length === 1 ? "" : "s"}${alsoStory ? " and story cards" : ""}.`);
+
+  const [libraryOpen,showLibrary]=useState(false);
+  const [reviewQuote,setReviewQuote]=useState(null);
+  const [quoteTarget,setQuoteTarget]=useState('new');
+  const finderCount=useMemo(()=>modal?.kind==='clipfind'?finderItems(activeAsset,editTrack).length:0,
+    [modal?.kind,activeAsset,editTrack,cur.cues,cur.cuesB,cur.words,cur.footageType]);
+  const pauseSource=()=>{videoRef.current?.pause();setPlaying(false);setPlayQ(null);};
+  const formatClipTime=(asset,t)=>tc(t+(useSrcTc?(parseTc(asset.startTc||'')??0):0));
+  const openFinder=()=>{
+    setClipFind(c=>({...c,busy:false,results:[],picked:new Set(),status:''}));
+    setReviewQuote(null);setQuoteTarget('new');setModal({kind:'clipfind'});
   };
+  function resolveEntry(key,clip){
+    const asset=media[key];
+    if(!clip||!asset)return null;
+    return {key,asset,clip,index:sourceIndex(asset,editTrack,cueText,cueTime)};
+  }
+  function sendToStory(entries,destination='new',col='video'){
+    if(sharedReadOnly||!entries.length)return;
+    if(destination!=='new'&&!storyTargets(rows).some(r=>r.id===destination)){
+      setToast('Choose a numbered Story row.');return;
+    }
+    const cards=entries.map(entry=>makeLibraryCard(entry,col));
+    setRows(rs=>insertCards(rs,cards,destination));
+    setToast('Added '+cards.length+(cards.length===1?' clip':' clips')+' to Story.');
+  }
+  function dropLibrary(e,row){
+    setOverRow(null);setDragRow(null);
+    if(!row||row.isSection||row.band){setToast('Drop clips on a numbered Story row.');return;}
+    let entries;
+    try{
+      const pairs=JSON.parse(e.dataTransfer.getData(dragType));
+      entries=pairs.map(([key,id])=>resolveEntry(key,media[key]?.clips?.find(c=>c.id===id)));
+      if(entries.some(x=>!x))throw Error();
+    }catch{setToast('Clip unavailable. Reopen the clip library.');return;}
+    sendToStory(entries,row.id,e.target.closest('[data-column]')?.dataset.column==='audio'?'audio':'video');
+  }
+  function saveToLibrary(entries,toStory=false){
+    if(sharedReadOnly)return;
+    const additions=new Map(),saved=[];
+    for(const {key,clip,index} of entries){
+      const asset=media[key];
+      if(!asset||!validRange(clip,index.duration))continue;
+      if(!additions.has(key))additions.set(key,[...(asset.clips||[])]);
+      const list=additions.get(key);
+      let item=list.find(c=>Math.abs(c.in-clip.in)<.001&&Math.abs(c.out-clip.out)<.001);
+      if(!item){
+        const {cueRefs,cueTrack}=excerpt(index,clip);
+        item={id:'clip_'+crypto.randomUUID(),label:clip.label,in:clip.in,out:clip.out,shot:shotOf(clip),...metadata(clip),
+          notes:clip.notes||'',tags:clip.tags||'',favorite:!!clip.favorite,cueRefs,cueTrack,
+          color:CLIP_COLORS[list.length%CLIP_COLORS.length],enabled:true};
+        list.push(item);
+      }
+      if(!saved.some(s=>s.key===key&&s.clip.id===item.id))saved.push({key,index,clip:item});
+    }
+    if(!saved.length){setToast('No valid ranges. Check your source duration.');return;}
+    let added=0;
+    const updated={};
+    for(const [key,list] of additions){
+      const delta=list.length-(media[key].clips||[]).length;
+      if(delta){added+=delta;updated[key]={...media[key],clips:list};}
+    }
+    if(added)setMedia(prev=>({...prev,...updated}));
+    if(toStory)sendToStory(saved,quoteTarget);
+    else setToast((added?'Saved '+added+' to the clip library.':'Already in the clip library.')+
+      (saved.length<entries.length?' Skipped '+(entries.length-saved.length)+' duplicate or invalid ranges.':''));
+    return saved;
+  }
+  function changeLibrary(item,patch){
+    if(sharedReadOnly)return;
+    const group=Array.isArray(item)?item:[item];
+    const ids=new Set(group.map(e=>entryKey(e.key,e.clip.id)));
+    setMedia(prev=>{
+      const next={...prev};
+      for(const key of new Set(group.map(e=>e.key))){
+        if(!prev[key])continue;
+        const index=sourceIndex(prev[key],editTrack,cueText,cueTime);
+        next[key]={...prev[key],clips:prev[key].clips.flatMap(c=>{
+          if(!ids.has(entryKey(key,c.id)))return [c];
+          if(!patch)return [];
+          const updated={...c,...(typeof patch==='function'?patch(key,c):patch)};
+          const {cueRefs,cueTrack}=excerpt(index,updated);
+          return [{...updated,cueRefs,cueTrack}];
+        })};
+      }
+      return next;
+    });
+    if(!patch&&ids.has(entryKey(activeAsset,selClip)))setSelClip(null);
+  }
+  function classifySources(keys,patch){
+    if(sharedReadOnly)return;
+    setMedia(prev=>{
+      const next={...prev};
+      for(const key of keys){
+        if(!prev[key])continue;
+        const a={...prev[key],...patch};
+        if(!profile(a)||profile(a)==='Archive')a.shotSize='';
+        next[key]=a;
+      }
+      return next;
+    });
+  }
+  function updateLogs(items){
+    const edits=new Map(items.map(e=>[entryKey(e.key,e.clip.id),e.clip]));
+    changeLibrary(items,(key,c)=>edits.get(entryKey(key,c.id)));
+    setToast('Updated '+items.length+' library clips.');
+  }
+  const libraryProps={activate:key=>openSource(key),askForQuotes,quoteModel:aiModel,hasQuoteKey:!!(envKeys[aiKeyName]||keys[aiKeyName]||!TRANSCRIBE_URL),
+    setupQuoteKey:()=>setKeyModal({provider:aiKeyName}),keyDialog:!!keyModal,fileFor:key=>fileStore.current.get(key),classify:classifySources,updateLogs,readOnly:sharedReadOnly,media,activeAsset,track:editTrack,text:cueText,time:cueTime,format:formatClipTime,rows,
+    send:sendToStory,save:saveToLibrary,change:changeLibrary,selClip,pause:pauseSource,tlSel,
+    file:fileStore.current.get(activeAsset),apiKey:keys.openai,hasKey:!!(keys.openai||envKeys.openai),setup:()=>setKeyModal({provider:'openai'}),
+    select:({key,clip})=>{setSel(null);setSelCue(null);setTlSel(null);storySeek(clip.in,key);setSelClip(clip.id);}
+  };
+  const addFoundClips = (alsoStory) => {
+    if(clipFind.source!==activeAsset||clipFind.track!==editTrack||
+       JSON.stringify(finderItems(activeAsset,editTrack))!==clipFind.signature){
+      setClipFind(c=>({...c,results:[],picked:new Set(),status:'Source or track changed. Run Find again.'}));return;
+    }
+    const chosen=clipFind.results.filter(r=>clipFind.picked.has(r.id)).map(r=>resolveEntry(r.assetKey,r));
+    if(saveToLibrary(chosen,alsoStory))setModal(null);
+  };
+
+
 
   const cleanSubtitlePunctuation = () => {
     let count = 0;
@@ -3591,7 +3709,7 @@ export default function Transcriber() {
         // during the API request. Never redirect the result to that new source.
         setMedia(m => ({ ...m, [sourceKey]: { ...m[sourceKey], clips: [...m[sourceKey].clips, ...candidates.map((pick, index) => ({
           id: 'ai_clip_' + crypto.randomUUID(), in: pick.in, out: pick.out, label: pick.label, cueRefs: pick.cueRefs,
-          notes: pick.why, color: CLIP_COLORS[(m[sourceKey].clips.length + index) % CLIP_COLORS.length], enabled: true }))] } }));
+          shot:profile(m[sourceKey])||"Interview", shotSize:framing(m[sourceKey]), notes: pick.why, color: CLIP_COLORS[(m[sourceKey].clips.length + index) % CLIP_COLORS.length], enabled: true }))] } }));
         setActiveAsset(sourceKey); setWs('timeline');
         setAi(a => ({ ...a, busy: false, status: 'Added ' + candidates.length + ' clips to Timeline for ' + history.current.media[sourceKey].name + '. ' + note + ' Undo is available.' }));
       }
@@ -3871,7 +3989,7 @@ export default function Transcriber() {
     });
     setMedia((m) => ({ ...m, ...added }));
     if (!recordings.length) return setToast('Overlay added to the media library.');
-    setActiveAsset(recordings[0][0]);
+    openSource(recordings[0][0]);
     setBatchSelected(prev=>new Set([...prev,...recordings.map(([key])=>key)]));
     setToast(`Added ${list.length} asset${list.length === 1 ? "" : "s"} — decoding audio…`);
 
@@ -4237,7 +4355,7 @@ export default function Transcriber() {
   if(ws==='timeline'){const clip=clips.find(c=>c.id===selClip);Object.assign(teamContext,{kind:selClip?'clip':'range',id:selClip||'source-range',timeStart:tlSel?.start??clip?.in??time,timeEnd:tlSel?.end??clip?.out});}
   if(ws==='multi'){const clip=mtl.clips.find(c=>mtlSel.has(c.id));const start=mtlMarks.in??clip?.pin??time;Object.assign(teamContext,{kind:mtlSel.size?'multi':'range',id:[...mtlSel][0]||'sequence-range',selectionIds:[...mtlSel].slice(0,100),timeStart:start,timeEnd:mtlMarks.out!=null&&mtlMarks.out>start?mtlMarks.out:clip?.pout});}
 
-  const player = (<Viewer key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
+  const player = (<Viewer poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
                 mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
                 videoRef={videoRef} videoUrl={videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
@@ -4375,10 +4493,11 @@ export default function Transcriber() {
                 <Plus size={15} /> Row
               </button>
               <button className="tb" onClick={() =>
-                setRows((r) => [...r, { id: `s${Date.now()}`, isSection: true, sectionLabel: "", cards: [] }])}>
+                setRows((r) => [...r, { id: `s${Date.now()}`, isSection: true, label:"Section", sectionLabel: "", cards: [] }])}>
                 <Plus size={15} /> Section
               </button>
               <span className="sep" />
+              <button className={'tb'+(libraryOpen?' on':'')} aria-pressed={libraryOpen} onClick={()=>showLibrary(v=>!v)}><Scissors size={14}/>Clip library</button>
               <button className="tb" onClick={() => setModal({ kind: "storydoc" })}>
                 <FileText size={15} /> Google Docs
               </button>
@@ -4400,14 +4519,14 @@ export default function Transcriber() {
 
           {ws === "timeline" && (
             <>
-              <button className="tb" onClick={() => setPxPerSec(Math.max(2, 860 / duration))}>Fit</button>
+              <button className="tb" onClick={() => setPxPerSec(Math.max(.05,(laneRef.current?.closest(".tlscroll")?.clientWidth||860)/duration))}>Fit</button>
               <button className="tb" onClick={() => setPxPerSec((p) => Math.max(2, p / 1.25))}>−</button>
               <button className="tb" onClick={() => setPxPerSec((p) => Math.min(800, p * 1.25))}>+</button>
               <button className={`tb${snapCue ? " on" : ""}`} onClick={() => setSnapCue((v) => !v)}>
                 <Crosshair size={15} /> Snap
               </button>
               <span className="sep" />
-              <button className="tb" onClick={() => { setClipFind(c => ({ ...c, busy:false, results:[], picked:new Set(), status:'' })); setModal({ kind: "clipfind" }); }}>
+              <button className="tb" onClick={openFinder}>
                 <Sparkles size={15} /> Find clips
               </button>
             </>
@@ -4463,7 +4582,7 @@ export default function Transcriber() {
         {/* viewer — resizable, only where the work surface is text */}
         {ws !== "multi" && (
           <>
-            <div className="viewer" style={{ width: viewerW }}>
+            <div className="viewer source-viewer" style={{ width: viewerW }}>
               {player}
               {/* Media lives directly under the player it feeds, not in a
                   separate rail competing with the document for width. */}
@@ -4474,7 +4593,7 @@ export default function Transcriber() {
                   <i onClick={(e) => { e.stopPropagation(); setModal({ kind: "pool" }); }}
                      title="Open Media Pool"><Maximize2 size={11} /></i>
                 </button>
-                {poolOpenV && (
+                {poolOpenV && (<>
                   <div className="mdlist">
                     {assets.map((a) => {
                       const m = media[a.key];
@@ -4494,7 +4613,8 @@ export default function Transcriber() {
                         </div>
                       );
                     })}
-                    <div className="mdadd">
+                  </div>
+                  <div className="mdadd">
                       <button className="btn sm" onClick={() => setModal({ kind: "pool" })}>
                         <Plus size={12} /> Add media
                       </button>
@@ -4502,9 +4622,8 @@ export default function Transcriber() {
                         <input type="file" accept=".srt,.vtt" hidden onChange={(e) => onSrt(e, "A")} /></label>
                       <label className="btn sm">Sub B
                         <input type="file" accept=".srt,.vtt" hidden onChange={(e) => onSrt(e, "B")} /></label>
-                    </div>
                   </div>
-                )}
+                </>)}
               </div>
             </div>
             <div className="divider" title="Drag to resize the viewer"
@@ -4682,41 +4801,42 @@ export default function Transcriber() {
                 onMeta: (d) => { if (isFinite(d) && d > 0) setMediaDur(d); },
                 activeCueIdx: activeCue,
                 onPlayRanges: playRanges,
-                onAddClipsToStory: (list) => {
-                  const built = list.map((c) => makeCard({
-                    kind: "clip", col: "video", title: c.label,
-                    cueRefs: cueRefsForRange(c.in, c.out, cues, words),
-                    sourceCueRefs: cueRefsForRange(c.in, c.out, cues, words),
-                    sin: c.in, sout: c.out,
-                  }));
-                  setRows((rs) => rs.map((x, i) => (i === 0 ? { ...x, cards: [...x.cards, ...built] } : x)));
-                  setToast(`Added ${built.length} card${built.length === 1 ? "" : "s"} to Story.`);
-                } }}
+                libraryProps,
+                onAddClipsToStory:(list,dest)=>sendToStory(list.map(c=>resolveEntry(activeAsset,c)),dest) }}
             />
           )}
 
           {ws === "story" && (
             <div className="storywrap">
+              {libraryOpen&&<ClipLibrary story lib={libraryProps} close={()=>showLibrary(false)}/>}
               <div className={'storydoc '+(productionView?'production':'writing')}>
-                <div className="story-heading"><h1 className="docttl">Story assembly</h1>
-                  <div className="story-views" role="group" aria-label="Story view">
-                    <button aria-pressed={!productionView} onClick={()=>setProductionView(false)}>Writing</button>
-                    <button aria-pressed={productionView} onClick={()=>setProductionView(true)}>Production</button>
+                <div className="story-heading">
+                  <div className="story-heading-main">
+                    <h1 className="docttl">Story assembly</h1>
+                    <div className="story-views" role="group" aria-label="Story view">
+                      <button aria-pressed={!productionView} onClick={()=>setProductionView(false)}>Writing</button>
+                      <button aria-pressed={productionView} onClick={()=>setProductionView(true)}>Production</button>
+                    </div>
                   </div>
-                  <button className="story-audio-toggle" aria-label="Instructions column" aria-pressed={storyAudioVisible}
-                    title={storyAudioVisible?'Hide Instructions column':'Show Instructions column'} onClick={()=>setStoryAudio(!storyAudioVisible)}>
-                    <Volume2 size={14}/> Instructions {storyAudioCount>0&&<span className="count">{storyAudioCount}</span>}
-                  </button>
+                  <div className="story-columns" role="group" aria-label="Story columns">
+                    <button className="story-audio-toggle" aria-label="Instructions column" aria-pressed={storyAudioVisible}
+                      title={storyAudioVisible?'Hide Instructions column':'Show Instructions column'} onClick={()=>setStoryAudio(!storyAudioVisible)}>
+                      <Volume2 size={14}/> Instructions {storyAudioCount>0&&<span className="count">{storyAudioCount}</span>}
+                    </button>
+                    <button className="story-audio-toggle" aria-label="Reference column" aria-pressed={refsVisible}
+                      title={refsVisible?'Hide Reference column':'Show Reference column'} onClick={()=>setShowRefs(!refsVisible)}>Reference</button>
+                  </div>
                 </div>
                 <p className="docsub">Click dialogue to seek. Enter starts a new paragraph and splits the linked cue.</p>
-                <div className={'tbl'+(storyAudioVisible?' with-audio':'')} aria-label="Story assembly document" data-audio-visible={storyAudioVisible}>
-                  <div className="thead"><div>No.</div><div>Script / 画面</div>{storyAudioVisible&&<div className="audio-heading">Instructions</div>}</div>
+                <div className={'tbl'+(storyAudioVisible?' with-audio':'')+(refsVisible?' with-refs':'')} aria-label="Story assembly document" data-audio-visible={storyAudioVisible}>
+                  <div className="thead"><div>No.</div><div>Script / 画面</div>{storyAudioVisible&&<div className="audio-heading">Instructions</div>}{refsVisible&&<div className="reference-heading">Reference</div>}</div>
                   {rows.map((row, ri) => (
-                    <StoryRow key={row.id} continued={continued} row={row} ri={ri} number={rows.slice(0,ri+1).filter(r=>!r.isSection).length} showAudio={storyAudioVisible} sourceTimecode={useSrcTc} cues={cues} words={words}
+                    <StoryRow key={row.id} continued={continued} row={row} ri={ri} number={row.band?'§':rows.slice(0,ri+1).filter(r=>!r.isSection&&!r.band).length} showRefs={refsVisible} showAudio={storyAudioVisible} sourceTimecode={useSrcTc} cues={cues} words={words}
                       activeCard={activeCard} over={overRow === row.id}
                       onDragStart={() => setDragRow(row.id)}
                       onDragOver={() => setOverRow(row.id)}
-                      onDrop={() => {
+                      onDrop={e => {
+                        if(e.dataTransfer.types.includes(dragType)){e.preventDefault();dropLibrary(e,row);return;}
                         if (!dragRow || dragRow === row.id) { setOverRow(null); return; }
                         setRows((rs) => {
                           const from = rs.findIndex((r) => r.id === dragRow);
@@ -4784,7 +4904,7 @@ export default function Transcriber() {
                     <Plus size={12} /> Add row
                   </button>
                   <button className="addbtn" onClick={() =>
-                    setRows((r) => [...r, { id: `s${Date.now()}`, isSection: true, sectionLabel: "", cards: [] }])}>
+                    setRows((r) => [...r, { id: `s${Date.now()}`, isSection: true, label:"Section", sectionLabel: "", cards: [] }])}>
                     <Plus size={12} /> Add section
                   </button>
                   <div className="spacer" />
@@ -5143,7 +5263,7 @@ export default function Transcriber() {
                   </div>
                   <details className="drawer-help"><summary>About this preset</summary>
                   <div className="note operation-status">{AI_PRESETS.find(p => p.id === ai.task)?.hint}</div>
-                  {ai.task !== 'freeform' && <div className="note operation-status">{ai.task === 'story_suggestion' ? 'Scope: Sub A transcripts across all media.' : 'Scope: active media.'} {['timeline_get_clips', 'story_suggestion'].includes(ai.task) ? 'Run adds clips or new Story sections automatically. Existing work is kept; Undo removes the addition. Long transcripts use multiple API requests.' : 'Reviews use small batches (separate API requests). Choose Apply suggestion to make an edit.'}</div>}</details>
+                  {!['freeform','story_suggestion'].includes(ai.task) && <div className="note operation-status">Scope: active media. {ai.task==='timeline_get_clips' ? 'Run adds clips automatically. Undo removes the addition. Long transcripts use multiple API requests.' : 'Reviews use small batches (separate API requests). Choose Apply suggestion to make an edit.'}</div>}</details>
                   <div className="fld"><label>Context</label>
                     <select disabled={ai.busy || !['freeform', 'subtitle_check', 'subtitle_polish'].includes(ai.task)} value={ai.ctx} onChange={(e) => setAi({ ...ai, ctx: e.target.value })}>
                       <option value="A">Sub A only</option>
@@ -5572,9 +5692,11 @@ export default function Transcriber() {
             setRows(rs=>[...rs,...added]);
             if(added.some(row=>row.cards.some(c=>c.col==="audio")))setStoryAudio(true);
             setModal(null);setWs("story");
-            setActiveCard({rowId:added[1].id,cardId:added[1].cards[0].id});
-            setToast("Added "+(added.length-1)+" script rows. Undo removes this section.");
-            requestAnimationFrame(()=>document.querySelector('[data-story-row="'+added[1].id+'"]')?.scrollIntoView({block:'center'}));
+            const first=added.find(r=>!r.band&&r.cards.length)||added.find(r=>r.cards.length);
+            if(added.some(r=>r.sourcePage)){setShowRefs(true);setProductionView(true);}
+            if(first)setActiveCard({rowId:first.id,cardId:first.cards[0].id});
+            setToast("Added "+added.filter(r=>!r.band&&!r.isSection).length+" script rows. Undo removes this section.");
+            if(first)requestAnimationFrame(()=>document.querySelector('[data-story-row="'+first.id+'"]')?.scrollIntoView({block:'start'}));
           }} />
       )}
 
@@ -5585,6 +5707,7 @@ export default function Transcriber() {
           onApply={added=>{
             setRows(current=>[...current,...added]);
             if (added.some(row=>row.cards.some(c=>c.col==='audio'))) setStoryAudio(true);
+            if(added.some(r=>r.references?.length))setShowRefs(true);
             setModal(null); setWs('story'); setTrack('A');
             setActiveCard({rowId:added[1].id,cardId:added[1].cards[0].id});
             setToast('Added '+(added.length-1)+' beats to Story. Undo removes this section.');
@@ -5615,7 +5738,7 @@ export default function Transcriber() {
             return;
           }
           if (kind === "clips") {
-            if (!clips.length) { setModal(null); setToast("No clips yet — mark one in Timeline first."); return; }
+            if (!Object.values(media).some(a=>a.clips?.length)) { setModal(null); setToast("No clips yet — mark one in Timeline first."); return; }
             // Pick which ones. Importing the whole clip list at once was almost
             // never what anyone wanted.
             setModal({ kind: "clippick", rowId, col });
@@ -5720,82 +5843,29 @@ export default function Transcriber() {
       )}
 
       {modal?.kind === "clippick" && (
-        <div className="ovl" onClick={() => setModal(null)}>
-          <div className="modal" style={{ maxWidth: 640, height: "68vh" }} onClick={(e) => e.stopPropagation()}>
-            <div className="mhead">
-              <div style={{ flex: 1 }}>
-                <strong>Add clips to the script</strong>
-                <p>Choose which clips become cards. Each one arrives cue-linked, so its text
-                  follows the transcript.</p>
-              </div>
-              <button className="btn sm gh" onClick={() => setModal(null)}><X size={13} /></button>
-            </div>
-            <div className="mtools">
-              <button className="chip" onClick={() => setClipPick(new Set(clips.map((c) => c.id)))}>Select all</button>
-              <button className="chip" onClick={() => setClipPick(new Set())}>Clear</button>
-              <div className="spacer" />
-              <span style={{ fontSize: 11.5, color: "var(--ink-dim)" }}>{clipPick.size} of {clips.length}</span>
-            </div>
-            <div className="mlist">
-              {clips.map((cl, i) => {
-                const on = clipPick.has(cl.id);
-                const ids = cueRefsForRange(cl.in, cl.out, cues, words);
-                return (
-                  <div key={cl.id} className={`crow findrow${on ? " on" : ""}`}
-                    onClick={() => setClipPick((p2) => {
-                      const n = new Set(p2);
-                      n.has(cl.id) ? n.delete(cl.id) : n.add(cl.id);
-                      return n;
-                    })}>
-                    <input type="checkbox" readOnly checked={on} />
-                    <span className="tcs"><b>{Tapp(cl.in)}</b>{dur2(cl.out - cl.in)}</span>
-                    <div>
-                      <div style={{ fontWeight: 500, fontSize: 12.5 }}>
-                        <span className="dot" style={{ background: cl.color, display: "inline-block", marginRight: 6 }} />
-                        {cl.label}
-                      </div>
-                      <div className="txt" style={{ color: "var(--ink-dim)" }}>
-                        {ids.map((id) => cueText(cues.find((x) => x.id === id), words)).join(" ").slice(0, 170) || "no dialogue in range"}
-                      </div>
-                    </div>
-                    <button className="btn sm" onClick={(e) => { e.stopPropagation(); seek(cl.in); }}>
-                      <Play size={11} />
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-            <div className="mfoot">
-              <div className="spacer" />
-              <button className="btn" onClick={() => setModal(null)}>Cancel</button>
-              <button className="btn pri" disabled={!clipPick.size} onClick={() => {
-                const chosen = clips.filter((c) => clipPick.has(c.id));
-                const built = chosen.map((cl) => {
-                  const ids = cueRefsForRange(cl.in, cl.out, cues, words);
-                  return makeCard({ kind: "clip", col: modal.col, title: cl.label,
-                    cueRefs: ids, sourceCueRefs: ids, sin: cl.in, sout: cl.out,
-                    body: ids.map((id) => cueText(cues.find((x) => x.id === id), words)).join(" ") });
-                });
-                setRows((rs) => rs.map((r) => (r.id === modal.rowId ? { ...r, cards: [...r.cards, ...built] } : r)));
-                setModal(null);
-                setClipPick(new Set());
-                setToast(`Added ${built.length} clip${built.length === 1 ? "" : "s"} to the script.`);
-              }}>
-                Add {clipPick.size || ""} to script
-              </button>
-            </div>
+        <div className="ovl" onClick={()=>setModal(null)}>
+          <div className="modal" style={{height:'76vh'}} onClick={e=>e.stopPropagation()}>
+            <ClipLibrary picker lib={{...libraryProps,send:entries=>{
+              sendToStory(entries,modal.rowId,modal.col);setModal(null);
+            }}} close={()=>setModal(null)}/>
           </div>
         </div>
       )}
 
+      {modal?.kind==="clipfind"&&reviewQuote&&media[reviewQuote.assetKey]&&
+        <ClipEditor entry={resolveEntry(reviewQuote.assetKey,reviewQuote)} format={formatClipTime} pause={pauseSource}
+          onClose={()=>setReviewQuote(null)} submit="Update suggestion" onSave={draft=>{
+            const {index}=resolveEntry(draft.assetKey,draft);
+            setClipFind(c=>({...c,results:c.results.map(r=>r.id===draft.id?{...draft,...excerpt(index,draft)}:r)}));
+            setReviewQuote(null);
+          }}/>}
       {modal?.kind === "clipfind" && (
         <div className="ovl" onClick={() => setModal(null)}>
-          <div className="modal" style={{ maxWidth: 720, height: "76vh" }} onClick={(e) => e.stopPropagation()}>
+          <div className="modal cl-find" style={{ maxWidth: 840, height: "76vh" }} onClick={(e) => e.stopPropagation()}>
             <div className="mhead">
               <div style={{ flex: 1 }}>
                 <strong>Find clips</strong>
-                <p>Describe what you're looking for. Suggestions land on cue boundaries, so the
-                  in and out points are exact.</p>
+                <p className="find-source">{cur.name||'No active source'} · Sub {editTrack}</p>
               </div>
               <button className="btn sm gh" onClick={() => setModal(null)}><X size={13} /></button>
             </div>
@@ -5806,9 +5876,9 @@ export default function Transcriber() {
                 <input value={clipFind.brief} autoFocus
                   placeholder="e.g. 15 standalone quotes about jobs and AI, 20–35 seconds each"
                   onChange={(e) => setClipFind((c) => ({ ...c, brief: e.target.value }))}
-                  onKeyDown={(e) => { if (e.key === "Enter" && !clipFind.busy) runClipFinder(); }} />
+                  onKeyDown={(e) => { if (e.key === "Enter" && finderCount && !clipFind.busy) runClipFinder(); }} />
               </div>
-              <button className="btn pri" disabled={clipFind.busy} onClick={runClipFinder}>
+              <button className="btn pri" disabled={!finderCount||clipFind.busy} onClick={runClipFinder}>
                 {clipFind.busy ? "Reading transcript…" : "Find"}
               </button>
             </div>
@@ -5817,27 +5887,23 @@ export default function Transcriber() {
               {clipFind.status && <p role="status" className="note">{clipFind.status}</p>}
               {!clipFind.status && !clipFind.results.length && !clipFind.busy && (
                 <div style={{ padding: 34, textAlign: "center", color: "var(--ink-3)", fontSize: 12.5 }}>
-                  {cues.length ? `${cues.length} cues ready to search.` : "No subtitles on this asset yet."}
+                {finderCount?finderCount+' cues · Find sends this transcript to '+aiModel+'. Charges may apply.':
+                  profile(cur)==='B-Roll'?'Use Visuals to search B-roll.':'Load timed subtitles or transcribe this source first.'}
                 </div>
               )}
               {clipFind.results.map((r) => {
                 const on = clipFind.picked.has(r.id);
                 return (
-                  <div key={r.id} className={`crow findrow${on ? " on" : ""}`}
-                    onClick={() => setClipFind((c) => {
-                      const p2 = new Set(c.picked);
-                      p2.has(r.id) ? p2.delete(r.id) : p2.add(r.id);
-                      return { ...c, picked: p2 };
-                    })}>
-                    <input type="checkbox" readOnly checked={on} />
-                    <span className="tcs"><b>{Tapp(r.in)}</b>{dur2(r.out - r.in)}</span>
-                    <div>
-                      <div style={{ fontWeight: 500, fontSize: 12.5 }}>{r.label}</div>
-                      <div style={{ fontSize: 11.5, color: "var(--ink-3)", margin: "2px 0 4px" }}>{r.why}</div>
-                      <div className="txt" style={{ color: "var(--ink-dim)" }}>{r.text.slice(0, 190)}</div>
-                    </div>
-                    <button className="btn sm" onClick={(e) => { e.stopPropagation(); seek(r.in); setModal(null); }}>
-                      <Play size={11} />
+                  <div key={r.id} className={`crow findrow${on ? " on" : ""}`}>
+                    <input type="checkbox" aria-label={'Select '+r.label} checked={on} onChange={()=>setClipFind(c=>{
+                      const picked=new Set(c.picked);
+                      if(picked.has(r.id))picked.delete(r.id);else picked.add(r.id);
+                      return {...c,picked};
+                    })}/>
+                    <ClipReadout range={formatClipTime(cur,r.in)+' → '+formatClipTime(cur,r.out)}
+                      text={r.text} title={r.label} notes={r.notes}/>
+                    <button className="btn sm" onClick={(e) => { e.stopPropagation(); setReviewQuote(r); }}>
+                      <Play size={11} /> Review
                     </button>
                   </div>
                 );
@@ -5849,6 +5915,7 @@ export default function Transcriber() {
                 {clipFind.picked.size} of {clipFind.results.length} selected
               </span>
               <div className="spacer" />
+              <Destination rows={rows} value={quoteTarget} onChange={setQuoteTarget}/>
               <button className="btn" disabled={!clipFind.picked.size} onClick={() => addFoundClips(false)}>
                 Add as clips
               </button>
@@ -6447,15 +6514,16 @@ function exportStoryRows(rows, media, cuesOf, wordsOf, sourceTimecode, sources, 
     const speaker = first && (words[first.ws]?.sp || c.speaker);
     const meta = [
       typeof speaker==="string" && speaker.replace(/^S([0-9]+)$/,"Speaker $1"),
-      end>start && tc(start+offset)+" → "+tc(end+offset),
+      c.sourceTC&&!manualStoryRange(c) ? c.sourceTC : end>start && tc(start+offset)+" → "+tc(end+offset),
     ].filter(Boolean).join("  ");
     const role = storyRole(c);
     const title = !first || c.kind==="clip" ? c.title : "";
     return { family:role.family, label:role.text,
       title:[role.text,role.label,"Untitled"].includes(title) ? "" : title,
-      source:sources ? asset?.name : "", meta, body, notes:notes ? c.notes : "" };
+      source:sources ? asset?.name : "", meta, body, notes:notes ? [c.notes,c.review].filter(Boolean).join("\n") : "" };
   }
-  return rows.map(row=>row.isSection ? {section:row.sectionLabel || "Section"} : {
+  return rows.map(row=>row.isSection ? {section:row.sectionLabel || "Section",band:row.band} : {
+    references:row.references,referenceNote:row.referenceNote,band:row.band,
     script:row.cards.filter(c=>c.col!=="audio").map(card),
     instructions:row.cards.filter(c=>c.col==="audio").map(card),
   });
@@ -6468,14 +6536,16 @@ function StoryDocModal({ storedRows, sourceTimecode, rows, media, cuesOf, wordsO
   const [paste, setPaste] = useState("");
   const previewRef = useRef(null);
   const [sources,setSources] = useState(false);
+  const [withReferences,setWithReferences]=useState(true);
+  const containsReferences=rows.some(r=>r.references?.length||r.referenceNote);
   const [notes,setNotes] = useState(true);
   const [backup,setBackup] = useState(false);
   const [heading,setHeading] = useState(false);
   const [status,setStatus] = useState("");
   const doc = useMemo(()=>storyDocument(
-    exportStoryRows(rows,media,cuesOf,wordsOf,sourceTimecode,sources,notes),
+    exportStoryRows(rows,media,cuesOf,wordsOf,sourceTimecode,sources,notes).map(r=>withReferences?r:{...r,references:[],referenceNote:''}),
     heading ? title : "", backup ? storedRows : null
-  ),[storedRows,rows,media,cuesOf,wordsOf,sourceTimecode,sources,notes,heading,title,backup]);
+  ),[storedRows,rows,media,cuesOf,wordsOf,sourceTimecode,sources,notes,heading,title,backup,withReferences]);
   const option = (label,value,set) => (
     <label><input type="checkbox" checked={value} onChange={e=>{set(e.target.checked);setStatus("");}} />{label}</label>
   );
@@ -6524,9 +6594,10 @@ function StoryDocModal({ storedRows, sourceTimecode, rows, media, cuesOf, wordsO
               {option("Project title",heading,setHeading)}
               {option("Source names",sources,setSources)}
               {option("Producer notes",notes,setNotes)}
+              {containsReferences&&option("References",withReferences,setWithReferences)}
               {option("Restore data",backup,setBackup)}
             </div>
-            {backup && <div className="docs-warning">Adds the original story data below the table, including all notes and cue links. Bring back restores this snapshot, without later edits in Docs.</div>}
+            {backup && <div className="docs-warning">Adds the original story data below the table, including all references, notes and cue links. Bring back restores this snapshot, without later edits in Docs.</div>}
             <div className="mlist docs-paper">
               <div className="docs-preview" ref={previewRef} dangerouslySetInnerHTML={{__html:doc.fragment}} />
             </div>
@@ -6877,7 +6948,7 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
 function Viewer({
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
-  tcMain, tcDur, stage, mediaInfo = {}, youtubeId, setPlaying, notify,
+  tcMain, tcDur, stage, poolOpen, assetCount, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
@@ -6887,12 +6958,27 @@ function Viewer({
   useEffect(() => {
     const parent = stageRef.current?.parentElement;
     if (!parent) return;
-    const resize = () => setSpace({ width: Math.max(100, parent.clientWidth - 12), height: Math.max(120, Math.min(window.innerHeight * .55, parent.clientHeight - 180)) });
-    const observer = new ResizeObserver(resize); observer.observe(parent); window.addEventListener('resize', resize); resize();
+    // Reserve the actual controls and up to three media rows before fitting the picture.
+    const bars=parent.querySelectorAll(':scope > :is(.vhead,.vbar,.vtcbar), .mdhead, .mdadd');
+    const resize = () => {
+      const controls=Array.from(bars).reduce((n,bar)=>n+bar.getBoundingClientRect().height,0);
+      const list=poolOpen?Math.max(56,Math.min(parent.clientHeight<560?92:144,assetCount*46+8)):0;
+      const available=parent.clientHeight-controls-list-26; // viewer padding, drawer gap and borders
+      const height=Math.max(72,Math.floor(Math.min(window.innerHeight*.55,available)));
+      const width=Math.max(100,parent.clientWidth-12);
+      const portraitCap=Math.floor(window.innerHeight*.44);
+      setSpace(prev=>prev.width===width&&prev.height===height&&prev.portraitCap===portraitCap?prev:{width,height,portraitCap});
+    };
+    const observer=new ResizeObserver(resize);
+    observer.observe(parent);
+    bars.forEach(bar=>observer.observe(bar));
+    window.addEventListener('resize',resize);
+    resize();
     return () => { observer.disconnect(); window.removeEventListener('resize', resize); };
-  }, [stage]);
+  }, [stage,poolOpen,assetCount]);
   const ratio = (youtubeId || format.audio) ? 16 / 9 : format.width / format.height;
-  const stageWidth = Math.min(space.width, (youtubeId ? Math.max(200,space.height) : space.height) * ratio);
+  const maxHeight=ratio<1&&poolOpen?Math.min(space.height,space.portraitCap??space.height):space.height;
+  const stageWidth = Math.min(space.width, (youtubeId ? Math.max(200,maxHeight) : maxHeight) * ratio);
   const MediaTag = format.audio ? 'audio' : 'video';
   const metadata = el => {
     const width = el.videoWidth || 0, height = el.videoHeight || 0;
@@ -7192,7 +7278,7 @@ function TimelineMode({
   clips, cues, words, time, duration, pxPerSec, setPxPerSec, tlSel, setTlSel,
   selClip, setSelClip, snapCue, setSnapCue, snap, seek, addClip, patchClip, moveClip,
   setClips, videoUrl, videoRef, setTime, playing, toggle, laneRef, setModal, setToast, onMeta,
-  activeCueIdx, onPlayRanges, onAddClipsToStory,
+  activeCueIdx, onPlayRanges, onAddClipsToStory, libraryProps,
 }) {
   const T = useTcd();
   const width = Math.max(duration * pxPerSec, 400);
@@ -7200,6 +7286,9 @@ function TimelineMode({
   const scrollRef = useRef(null);
   const [picked, setPicked] = useState(() => new Set());
 
+  const [expanded,expand]=useState(false);
+  const [destination,setDestination]=useState('new');
+  useEffect(()=>setPicked(new Set()),[libraryProps.activeAsset]);
   /** Bring a clip into view in the (often very wide) timeline. */
   const revealClip = useCallback((c) => {
     const el = scrollRef.current;
@@ -7289,9 +7378,9 @@ function TimelineMode({
       const d = dragState.current;
       if (!d) return;
       const dt = xToTime(ev.clientX) - d.t0;
-      if (d.edge === "l") patchClip(d.clip.id, { in: Math.min(snap(d.in + dt), d.out - 0.2) });
-      else if (d.edge === "r") patchClip(d.clip.id, { out: Math.max(snap(d.out + dt), d.in + 0.2) });
-      else patchClip(d.clip.id, { in: Math.max(0, d.in + dt), out: Math.min(duration, d.out + dt) });
+      if (d.edge === "l") patchClip(d.clip.id, { in: Math.max(0,Math.min(snap(d.in + dt), d.out - 0.04)) });
+      else if (d.edge === "r") patchClip(d.clip.id, { out: Math.min(duration,Math.max(snap(d.out + dt), d.in + 0.04)) });
+      else {const shift=Math.max(-d.in,Math.min(duration-d.out,dt));patchClip(d.clip.id,{in:d.in+shift,out:d.out+shift});}
     };
     const up = () => {
       dragState.current = null;
@@ -7305,22 +7394,16 @@ function TimelineMode({
   const totalOut = clips.filter((c) => c.enabled !== false).reduce((a, c) => a + (c.out - c.in), 0);
 
   return (
-    <div className="tlwrap">
+    <div className={expanded?'tlwrap cl-expanded':'tlwrap'}>
       <div className="tlhead">
-        <button className="btn sm" onClick={() => setPxPerSec(Math.max(2, 860 / duration))}>Fit</button>
-        <button className="btn sm" onClick={() => setPxPerSec((p) => Math.max(2, p / 1.25))}>−</button>
         <label>Zoom
           <input type="range" min="2" max="400" value={pxPerSec} style={{ width: 96, accentColor: "var(--cyan)" }}
-            onChange={(e) => setPxPerSec(+e.target.value)} />
+            onChange={e=>setPxPerSec(+e.target.value)}/>
         </label>
-        <button className="btn sm" onClick={() => setPxPerSec((p) => Math.min(800, p * 1.25))}>+</button>
-        <button className={`btn sm${snapCue ? " pri" : ""}`} onClick={() => setSnapCue((v) => !v)}>
-          <Crosshair size={11} /> Snap to cue
-        </button>
         <button className="btn sm" onClick={() => setMark("in")}>Set in · I</button>
         <button className="btn sm" onClick={() => setMark("out")}>Set out · O</button>
         <button className="btn sm" disabled={!tlSel} onClick={() => setTlSel(null)}>Clear</button>
-        <button className="btn sm" disabled={!selClip}
+        <button className="btn sm" disabled={!clips.some(c=>c.id===selClip)}
           onClick={() => {
             const c = clips.find((x) => x.id === selClip);
             if (c) onPlayRanges([{ in: c.in, out: c.out }], `Previewing “${c.label}”`);
@@ -7334,7 +7417,7 @@ function TimelineMode({
       <div className="capline">{activeCueIdx >= 0 ? cueText(cues[activeCueIdx], words) : ""}</div>
       <div className="tlstat">
         {tlSel ? `In ${T(tlSel.start)} → Out ${T(tlSel.end)} · ${dur2(tlSel.end - tlSel.start)} · drag the I/O handles to adjust`
-          : clips.length ? `${clips.length} clips · ${clock(totalOut)} enabled runtime`
+          : clips.length ? `${clips.length} clip${clips.length===1?"":"s"} · ${clock(totalOut)} enabled runtime`
           : "Drag across the lane to select a range, then Add clip."}
       </div>
 
@@ -7405,7 +7488,9 @@ function TimelineMode({
         </div>
       </div>
 
+      <ClipLibrary lib={libraryProps} expanded={expanded} expand={expand}>
       <div className="cliplist">
+        <div className="cl-tip" style={{paddingTop:8}}>Export order for {libraryProps.media[libraryProps.activeAsset]?.name}. Use arrows to reorder and the eye to exclude clips.</div>
         {clips.length > 0 && (
           <div className="clipbar">
             <input type="checkbox" checked={picked.size === clips.length && clips.length > 0}
@@ -7418,8 +7503,9 @@ function TimelineMode({
                 `Playing ${picked.size} clip${picked.size === 1 ? "" : "s"} back to back`)}>
               <Play size={11} /> Play selected
             </button>
+            <Destination rows={libraryProps.rows} value={destination} onChange={setDestination}/>
             <button className="btn sm pri" disabled={!picked.size}
-              onClick={() => { onAddClipsToStory(clips.filter((c) => picked.has(c.id))); setPicked(new Set()); }}>
+              onClick={() => { onAddClipsToStory(clips.filter((c) => picked.has(c.id)),destination); setPicked(new Set()); }}>
               <Plus size={11} /> Add to Story
             </button>
           </div>
@@ -7459,6 +7545,7 @@ function TimelineMode({
         )}
       </div>
 
+      </ClipLibrary>
       <Transport {...{ playing, toggle, time, duration, seek }} />
     </div>
   );
@@ -7524,7 +7611,7 @@ function ClipPreview({ clip, videoUrl, cues, words, onClose }) {
 
 function StoryRow({
   onAlignCard,
-  continued, row, ri, number=ri+1, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
+  continued, row, ri, number=ri+1, showRefs=false, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
   onSelectCard, onSplitCue, onPatchCard, onCommitBody, onCommitCue, onDropCue, onDeleteCard, onMoveCard,
   onCueCtx, onNudge,
   onSeek, onAdd, onPatchRow, onMoveRow, onDeleteRow, assets, activeAsset, onOpenTc,
@@ -7533,12 +7620,14 @@ function StoryRow({
   const [overCell, setOverCell] = useState(null);
   if (row.isSection)
     return (
-      <div className={`trow section${over ? " drop" : ""}`}
+      <div className={`trow section${over ? " drop" : ""}`} data-band={row.band}
         onDragOver={(e) => { e.preventDefault(); onDragOver(); }} onDrop={onDrop}>
         <div className="tnum" draggable onDragStart={onDragStart} title="Drag to reorder">§</div>
         <div style={{ display: "flex", alignItems: "center" }}>
-          <input className="seclab" value={row.sectionLabel || ""} placeholder="Section heading…"
-            onChange={(e) => onPatchRow({ sectionLabel: e.target.value })} />
+          {row.band==='sync'?<textarea aria-label="Camera sync group" className="seclab" rows={Math.max(2,Math.ceil(row.sectionLabel.length/72))}
+            value={row.sectionLabel} onChange={e=>onPatchRow({sectionLabel:e.target.value})}/>:
+            <input className="seclab" value={row.sectionLabel || ""} placeholder="Section heading…"
+              onChange={(e) => onPatchRow({ sectionLabel: e.target.value })} />}
           <div style={{ display: "flex", gap: 4, paddingRight: 10 }}>
             <button className="dcacts" style={{ opacity: 1 }} onClick={onDeleteRow}><Trash2 size={12} /></button>
           </div>
@@ -7549,7 +7638,7 @@ function StoryRow({
   const column = c => c.col || 'video';
   const cols = showAudio?[["video", "Script"], ["audio", "Audio"]]:[["video", "Script"]];
   return (
-    <div className={`trow${over ? " drop" : ""}`} data-story-row={row.id}
+    <div className={`trow${over ? " drop" : ""}`} data-story-row={row.id} data-band={row.band}
       onDragOver={(e) => { e.preventDefault(); onDragOver(); }} onDrop={onDrop}>
       <div className="tnum" draggable onDragStart={onDragStart} title="Drag to reorder this row"><span className="story-row-number">{number}</span>
         <div className="storyrow-tools" onClick={e=>e.stopPropagation()}>
@@ -7594,6 +7683,7 @@ function StoryRow({
 
         </div>
       ))}
+      {showRefs&&<ReferenceImages row={row} patch={onPatchRow}/>}
     </div>
   );
 }
@@ -7622,14 +7712,26 @@ function DocCard({
     list.addEventListener('beforeinput',finish);
     return ()=>list.removeEventListener('beforeinput',finish);
   },[c.editMode,c.assetKey]);
-  const selectAsset = key => {
-    if (key === c.assetKey) return;
+  const selectAsset = (key,sourceRate) => {
+    if (key === c.assetKey && !sourceRate) return;
+    let timing={};
+    const rate=sourceRate||c.sourceFps;
+    if(c.sourceTC && rate && (sourceRate||!c.assetKey)){
+      const raw=sourceTiming(c.sourceTC,rate);
+      const selected=assets.find(a=>a.key===key);
+      const offset=parseTc(selected?.startTc||'',rate)??0;
+      const sin=raw.sin-offset,sout=raw.sout-offset;
+      if(!(sout>sin&&sin>=0)||selected?.duration>0&&sout>selected.duration+.05){
+        onPatch({review:raw.review||'Source time falls outside this clip. Check its start timecode.'});return;
+      }
+      timing={sin,sout,sourceFps:rate,rangeMode:'manual',review:c.review?.startsWith('Source time falls')||c.review==='Check source frame rate'?'':c.review};
+    }
     const refs=key && canLinkDialogue(c) ?
-      cueRefsForRange(c.sin??0,c.sout??0,cuesOf(key),wordsOf(key)).map(canonRef) : [];
+      cueRefsForRange(timing.sin??c.sin??0,timing.sout??c.sout??0,cuesOf(key),wordsOf(key)).map(canonRef) : [];
     // Never resolve a stale cue ID against an unrelated recording.
     onPatch({assetKey:key, cueRefs:refs, sourceCueRefs:refs,
       ...(key && c.kind==='generic' ? {kind:'clip',rangeMode:c.sout>c.sin?'manual':'cues'} : {}),
-      ...(isSourceCard(c) ? {bodyManual:!refs.length,body:live?'':c.body} : {})});
+      ...(isSourceCard(c) ? {bodyManual:!refs.length,body:live?'':c.body} : {}),...timing});
   };
 
   // A card ALWAYS resolves against its own asset's cues, never the active
@@ -7702,7 +7804,7 @@ function DocCard({
         {live && speakerLabel && <span className="story-speaker">{speakerLabel}</span>}
         <button className="dtc" data-card-tc={c.id} title="Click to edit In / Out and preview the cues in range"
           onClick={(e) => { e.stopPropagation(); onOpenTc(e.currentTarget,c,live,range); }}>
-          {formatCardTime(range.start)} → {formatCardTime(range.end)}
+          {c.sourceTC && !(range.end>range.start)?c.sourceTC:!onSource&&!(range.end>range.start)?'Set In / Out':formatCardTime(range.start)+' → '+formatCardTime(range.end)}
         </button>
         {live && (
           <button className="dmini" title="Edit cues individually"
@@ -7712,6 +7814,11 @@ function DocCard({
         )}
       </div>
 
+      {c.sourceTC && !c.sourceFps && !manualStoryRange(c)&&<div className="dsrc"><select aria-label="Interpret PDF timecode" value="" onChange={e=>selectAsset(c.assetKey,+e.target.value)}>
+        <option value="" disabled>Set source fps…</option>{[24,25,30,50,60].map(n=><option key={n} value={n}>{n} fps</option>)}
+      </select></div>}
+      {c.sourceTC&&range.end>range.start&&<small className="pdf-original">Source · {c.sourceTC}{c.sourceFps?' · '+c.sourceFps+' fps':''}</small>}
+      {c.review&&<div className="pdf-review">{c.review} <button onClick={()=>onPatch({review:''})}>Dismiss</button></div>}
       {live && <div className="story-dialogue">Linked dialogue · {linked.length} {linked.length===1?'cue':'cues'}
         <span>{formatCardTime(cueTime(linked[0],ownWords).start)} → {formatCardTime(cueTime(linked.at(-1),ownWords).end)}</span>
       </div>}

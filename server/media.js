@@ -7,10 +7,11 @@ import { spawn } from 'node:child_process';
 import { extractionBudget } from './extraction-budget.js';
 import ffmpeg from 'ffmpeg-static';
 import { sameOrigin, json, readBody } from './access.js';
+import { detectCuts } from './shot-detection.js';
 import { analyzeReference } from './reference.js';
 
 export function mediaMiddleware(env = {}, deps = {}) {
-  const jobs = new Map(), queue = []; let running = false;
+  const jobs = new Map(), queue = []; let running = false, scanning = false;
   const maxSize = Number(env.MAX_MEDIA_BYTES) || 5 * 1024 ** 3;
   const ownerOf = req => /(?:^|;\s*)transcriber_media=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
   async function remove(job) { jobs.delete(job.id); await rm(job.folder, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }); job.space.release(); }
@@ -60,18 +61,42 @@ export function mediaMiddleware(env = {}, deps = {}) {
         const owner = ownerOf(req) || randomBytes(24).toString('hex');
         if (!ownerOf(req)) res.setHeader('Set-Cookie', `transcriber_media=${owner}; HttpOnly; SameSite=Strict; Path=/api/media; Max-Age=43200${env.APP_ORIGIN?.startsWith('https:') ? '; Secure' : ''}`);
         const space = extractionBudget(env);
-        space.add(body.size + 7201 * 16000 * 4 + 1024 * 1024);
+        const shots=body.purpose==='shots';
+        space.add(body.size + (shots?0:7201 * 16000 * 4) + 1024 * 1024);
         const id = randomBytes(24).toString('hex');
         let folder;
         try { folder = await mkdtemp(path.join(env.MEDIA_TEMP_DIR || tmpdir(), 'transcriber-media-')); }
         catch (error) { space.release(); throw error; }
-        job = { id, owner, space, folder, input: path.join(folder, 'input'), audio: path.join(folder, 'audio.f32'), size: body.size, received: 0, state: 'uploading', touched: Date.now() };
+        job = { id, owner, space, folder, shots, input: path.join(folder, 'input'), audio: path.join(folder, 'audio.f32'), size: body.size, received: 0, state: 'uploading', touched: Date.now() };
         jobs.set(id, job);
         return json(res, 201, { id });
       }
       job = jobs.get(url.searchParams.get('id'));
       if (!job || job.owner !== ownerOf(req)) return json(res, 404, { error: 'Media preparation expired. Import it again.' });
       job.touched = Date.now();
+      if (job.shots && !['shots','chunk','delete','status'].includes(route))
+        return json(res,400,{error:'This upload is reserved for shot detection.'});
+      if (route==='shots' && req.method==='POST') {
+        const {start,end}=JSON.parse((await readBody(req,1024)).toString());
+        if(!job.shots||job.state!=='uploading'||job.writing||job.received!==job.size)
+          return json(res,409,{error:'Shot scan upload is incomplete.'});
+        if(!Number.isFinite(start)||!Number.isFinite(end)||start<0||end-start<.04||end-start>7200)
+          return json(res,400,{error:'Choose a video range of up to two hours.'});
+        if(scanning)return json(res,429,{error:'A shot scan is already running. Try again after it finishes.'});
+        scanning=true;
+        job.state='scanning';job.progress=0;
+        const controller=job.analysis=new AbortController();
+        job.scan=detectCuts(job,env,start,end,AbortSignal.any([controller.signal,AbortSignal.timeout(20*60*1000)]))
+          .then(cuts=>{job.cuts=cuts;job.state='ready';job.progress=100;})
+          .catch(error=>{job.state='failed';job.error=error.message;})
+          .finally(()=>{job.touched=Date.now();scanning=false;job.analysis=null;});
+        return json(res,202,{state:job.state});
+      }
+      if(job.scan && route==='delete' && req.method==='DELETE'){
+        job.analysis?.abort();await job.scan;
+        await remove(job);
+        return json(res,200,{deleted:true});
+      }
       if (route === 'reference' && req.method === 'POST') {
         if (job.state !== 'uploading' || job.writing || job.received !== job.size)
           return json(res, 409, { error: 'Reference upload is incomplete.' });
@@ -116,7 +141,7 @@ export function mediaMiddleware(env = {}, deps = {}) {
         job.state = 'queued'; queue.push(job); void work();
         return json(res, 202, { state: job.state });
       }
-      if (route === 'status' && req.method === 'GET') return json(res, 200, { state: job.state, error: job.error });
+      if (route === 'status' && req.method === 'GET') return json(res, 200, { state: job.state, error: job.error, progress:job.progress, cuts:job.cuts });
       if (route === 'audio' && req.method === 'GET' && job.state === 'ready') {
         res.setHeader('Content-Type', 'application/octet-stream');
         res.setHeader('Content-Length', (await stat(job.audio)).size);
@@ -127,6 +152,6 @@ export function mediaMiddleware(env = {}, deps = {}) {
       return json(res, 400, { error: 'Invalid media operation.' });
     } catch (error) { return json(res, error.status || 400, { error: error.message }); }
   };
-  middleware.close = async () => { clearInterval(sweeper); for (const job of jobs.values()) { job.child?.kill(); await remove(job); } };
+  middleware.close = async () => { clearInterval(sweeper); for (const job of jobs.values()) { if(job.scan){job.analysis?.abort();await job.scan;} job.child?.kill(); await remove(job); } };
   return middleware;
 }
