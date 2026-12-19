@@ -1,0 +1,56 @@
+.tx dialog.sb-dialog{width:min(1040px,95vw);height:min(750px,91vh);margin:auto;max-height:94vh;max-width:96vw;padding:0;color:#192b42;background:white;border:1px solid #d8dfe9;border-radius:16px;box-shadow:0 20px 80px #10284b35;font:14px/1.45 Arial,sans-serif;overflow:hidden}
+.tx .sb-dialog[open],.sb-dialog .sb-pool{display:flex;flex-direction:column;min-width:0;min-height:0}
+.sb-dialog::backdrop{background:#11233f69}
+.sb-dialog .sb-line,.sb-dialog fieldset label,.sb-dialog .sb-tools label{display:flex;align-items:center;gap:10px;min-width:0}
+.sb-dialog header,.sb-dialog footer{padding:14px 20px;flex:none}
+.sb-dialog header{border-bottom:1px solid #dae1eb}
+.sb-dialog header strong,.sb-dialog .sb-empty strong{font-size:19px;letter-spacing:-.45px}
+.sb-dialog .sb-tools label,.sb-dialog header strong,.sb-dialog .sb-line>b{margin-right:auto}
+.sb-dialog small{display:block;color:#596e88;font-size:12px;font-weight:400;overflow-wrap:anywhere;line-height:1.55}
+.sb-dialog footer{border-top:1px solid #dce3ed;justify-content:space-between}
+.sb-dialog footer .btn{padding:10px 20px}
+.sb-dialog .sb-work,.sb-dialog .sb-review{min-height:0;flex:1}
+.sb-dialog .sb-work{display:grid;grid-template-columns:31% 1fr}
+.sb-dialog aside{padding:20px;overflow:auto;background:#f6f8fc;border-right:1px solid #dce3ed}
+.sb-dialog aside>label,.sb-dialog .sb-columns label,.sb-dialog legend{display:grid;gap:6px;font-size:13px;font-weight:600;color:#324762;margin:0 0 16px;text-transform:none}
+.sb-dialog fieldset{padding:0;border:0;margin:0}
+.sb-dialog legend{margin:0 0 4px}
+.sb-dialog fieldset label{padding:5px 0;font-size:14px}
+.sb-dialog :is(input:not([type=checkbox]),textarea,select){border:1px solid #ccd6e4;background:white;color:#162a45;border-radius:8px;min-width:0;width:100%;padding:9px 10px;font:400 14px/1.5 Arial,sans-serif}
+.sb-dialog textarea{resize:vertical}
+.sb-dialog input[type=checkbox]{width:16px;height:16px;flex:none;accent-color:#3568d6;margin:0}
+.sb-dialog .sb-search{padding:16px 20px 0}
+.sb-dialog .sb-search select{width:38%}
+.sb-dialog .sb-tools{padding:10px 20px;font-size:13px}
+.sb-dialog .sb-list{overflow:auto;flex:1;border-top:1px solid #dce3ed}
+.sb-dialog .sb-item{display:flex;gap:12px;padding:15px 20px;border-bottom:1px solid #e5ebf4;cursor:pointer;overflow-wrap:anywhere}
+.sb-dialog .sb-item input{margin-top:3px}
+.sb-dialog .sb-item:has(input:checked){background:#f3f7ff}
+.sb-dialog .sb-item:hover{background:#eaf1ff}
+.sb-dialog .sb-item span span{font-size:15px;line-height:1.65;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;margin-top:5px}
+.sb-dialog .sb-empty{margin:auto;padding:36px;text-align:center}
+.sb-dialog [role=alert]{padding:10px 20px;background:#fff1e4;color:#7e3306}
+.sb-dialog .sb-review{overflow:auto;padding:18px 24px 30px;background:#f6f8fb}
+.sb-dialog .sb-review>input{font-size:18px;font-weight:600;margin-bottom:12px}
+.sb-dialog .sb-review section{border:1px solid #d9e0ea;border-radius:10px;margin-bottom:12px;background:white;overflow:hidden}
+.sb-dialog .sb-review .sb-line{padding:8px 14px;background:#fbf0df;overflow-wrap:anywhere}
+.sb-dialog .sb-review .sb-skip .sb-line{background:#edf1f7;color:#536579}
+.sb-dialog .sb-columns{display:grid;grid-template-columns:58% 42%;overflow-wrap:anywhere}
+.sb-dialog .sb-columns>div{padding:15px;min-width:0}
+.sb-dialog .sb-columns>div+div{border-left:1px solid #e1e5ec}
+.sb-dialog .sb-select{font-size:16px;line-height:1.65}
+.sb-dialog .sb-select+.sb-select{margin-top:15px}
+.sb-dialog .sb-notes{font-size:13px;color:#77531e;border-left:2px solid #e3bf68;padding:5px 10px;margin-top:8px;white-space:pre-line;background:#fffaf0}
+@media(max-height:800px){
+ .sb-dialog aside{padding:14px 18px}
+ .sb-dialog aside>label{margin-bottom:10px;gap:3px}
+ .sb-dialog aside textarea{height:96px}
+ .sb-dialog fieldset label{padding:3px 0}
+}
+@media(max-width:760px),(max-height:550px){
+ .sb-dialog .sb-work,.sb-dialog .sb-columns{display:block;overflow:auto}
+ .sb-dialog .sb-list,.sb-dialog aside{overflow:visible}
+ .sb-dialog .sb-line{flex-wrap:wrap}
+ .sb-dialog .sb-search input{flex:1}
+ .sb-dialog footer{padding:9px 12px}
+}

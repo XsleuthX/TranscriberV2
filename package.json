@@ -1,7 +1,7 @@
 {
   "name": "transcriber",
   "private": true,
-  "version": "9.5.2",
+  "version": "9.6.1",
   "type": "module",
   "scripts": {
     "dev": "node scripts/run.mjs dev",
@@ -18,6 +18,7 @@
     "test:review-browser": "node tests/review-browser.mjs",
     "test:story-review-browser": "node tests/story-review-browser.mjs",
     "test:multi-browser": "node tests/multi-browser.mjs",
+    "test:story-builder-browser": "node tests/story-builder-browser.mjs",
     "test:assembly-browser": "node tests/assembly-browser.mjs",
     "test:reference-browser": "node tests/reference-browser.mjs",
     "test:subtitle-quality-browser": "node tests/subtitle-quality-browser.mjs",

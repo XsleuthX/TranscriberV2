@@ -70,7 +70,7 @@ try {
   const run = () => page.getByRole('button', { name: 'Run', exact: true }).click();
   const undo = () => page.getByRole('button', { name: /Undo/ }).first().click();
   await seed(); await preset('timeline_get_clips');
-  expect(await page.getByLabel('AI preset').locator('option').allTextContents()).toEqual(['Freeform chat', 'Subtitle Check', 'Subtitle Polish', 'Transcript Check', 'Timeline Get Clips', 'Story Suggestion']);
+  expect(await page.getByLabel('AI preset').locator('option').allTextContents()).toEqual(['Freeform chat', 'Subtitle Check', 'Subtitle Polish', 'Transcript Check', 'Timeline Get Clips', 'Transcript outline']);
   await run(); await expect(page.getByText(/Added 1 clips to Timeline/)).toBeVisible();
   await expect.poll(async () => (await read()).media.one.clips.length).toBe(2);
   let doc = await read(); expect(doc.media.one.clips[1].cueRefs).toEqual(['cue0', 'cue1']); expect([doc.media.one.clips[1].in, doc.media.one.clips[1].out]).toEqual([0, 7]); expect(doc.media.two.clips.length).toBe(1);

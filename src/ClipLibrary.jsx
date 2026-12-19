@@ -276,6 +276,8 @@ export default function ClipLibrary({lib,children,expanded,expand,story=false,pi
       {!story&&!picker&&<nav>{['Library','Collections','Transcript','Visuals','Export order'].map(name=>
         <button key={name} aria-pressed={name===tab} onClick={()=>navigate(name)}>{name}</button>)}</nav>}
       {!story&&!picker&&<button className="btn sm pri" disabled={lib.readOnly} onClick={()=>log({})}><Clapperboard size={13}/> Log footage</button>}
+      {!picker&&tab==='Library'&&lib.openBuilder&&<button className="btn sm" disabled={lib.readOnly||lib.builderBusy}
+        onClick={()=>lib.openBuilder(picked.map(e=>e.uid))}><Sparkles size={13}/> Story Builder</button>}
       {(story||picker)?<button className="btn sm" aria-label="Close clip library" onClick={close}><X size={15}/></button>:
         <button className="btn sm" aria-pressed={expanded} onClick={()=>expand(!expanded)}>{expanded?"Show timeline":"Expand library"}</button>}
     </header>

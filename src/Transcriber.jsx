@@ -1,3 +1,4 @@
+import StoryBuilder from './StoryBuilder.jsx';
 import ClipReadout from './ClipReadout.jsx';
 import {profile,framing,metadata} from './footage-log.js';
 import ClipLibrary,{ClipEditor,Destination} from './ClipLibrary.jsx';
@@ -3377,7 +3378,11 @@ export default function Transcriber() {
     changeLibrary(items,(key,c)=>edits.get(entryKey(key,c.id)));
     setToast('Updated '+items.length+' library clips.');
   }
-  const libraryProps={activate:key=>openSource(key),askForQuotes,quoteModel:aiModel,hasQuoteKey:!!(envKeys[aiKeyName]||keys[aiKeyName]||!TRANSCRIBE_URL),
+  const openBuilder=(initial=[],brief='')=>{
+    if(sharedReadOnly||ai.busy)return;
+    pauseSource();setModal({kind:'story-builder',initial,brief});
+  };
+  const libraryProps={openBuilder,builderBusy:ai.busy,activate:key=>openSource(key),askForQuotes,quoteModel:aiModel,hasQuoteKey:!!(envKeys[aiKeyName]||keys[aiKeyName]||!TRANSCRIBE_URL),
     setupQuoteKey:()=>setKeyModal({provider:aiKeyName}),keyDialog:!!keyModal,fileFor:key=>fileStore.current.get(key),classify:classifySources,updateLogs,readOnly:sharedReadOnly,media,activeAsset,track:editTrack,text:cueText,time:cueTime,format:formatClipTime,rows,
     send:sendToStory,save:saveToLibrary,change:changeLibrary,selClip,pause:pauseSource,tlSel,
     file:fileStore.current.get(activeAsset),apiKey:keys.openai,hasKey:!!(keys.openai||envKeys.openai),setup:()=>setKeyModal({provider:'openai'}),
@@ -4177,7 +4182,7 @@ export default function Transcriber() {
       const typing = e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
       if (menu && e.key === 'Escape') { setMenu(null); return; }
       if (keyModal) { if (e.key === "Escape") setKeyModal(null); return; }
-      if (modal?.kind === "reference" || modal?.kind === "reference-script") return;
+      if (modal?.kind === "reference" || modal?.kind === "reference-script" || modal?.kind === "story-builder") return;
       if (modal) { if (e.key === "Escape") setModal(null); return; }
       if (mtlCtx && e.key === "Escape") { setMtlCtx(null); return; }
       if (ctx && e.key === "Escape") { setCtx(null); return; }
@@ -5224,6 +5229,9 @@ export default function Transcriber() {
               {drawer === "ai" && (
                 <>
                   <div className="ttl">AI Assistant</div>
+                  <button className="ref-launch" disabled={sharedReadOnly||ai.busy} onClick={()=>openBuilder()}>
+                    <Sparkles size={16}/> Story Builder
+                  </button>
                   <button className="ref-launch" disabled={sharedReadOnly || ai.busy}
                     onClick={()=>{videoRef.current?.pause();setPlaying(false);setModal({kind:"reference"});}}>
                     <FileVideo size={16}/> Analyze Reference Video
@@ -5683,6 +5691,20 @@ export default function Transcriber() {
         </div>
       )}
 
+      {modal?.kind === "story-builder" && (
+        <StoryBuilder lib={libraryProps} initial={modal.initial} brief={modal.brief} provider={aiProvider}
+          close={()=>setModal(null)} openLibrary={()=>{setModal(null);setDrawer(null);setWs('timeline');}}
+          apply={added=>{
+            if(sharedReadOnly)return;
+            setRows(rs=>[...rs,...added]);
+            if(added.some(r=>r.cards.some(c=>c.col==='audio')))setStoryAudio(true);
+            setActiveCard({rowId:added[1].id,cardId:added[1].cards[0].id});
+            if(added.some(row=>row.cards.some(card=>card.notes)))setProductionView(true);
+            showLibrary(false);setModal(null);setWs('story');
+            setToast('Added '+(added.length-1)+' story rows. Undo removes this section.');
+            requestAnimationFrame(()=>document.querySelector('[data-story-row="'+added[1].id+'"]')?.scrollIntoView({block:'start'}));
+          }}/>
+      )}
       {modal?.kind === "reference-script" && (
         <ReferenceScript ask={askForQuotes} provider={aiProvider} model={aiModel} format={tc}
           hasKey={!!(keys[aiKeyName] || envKeys[aiKeyName])}

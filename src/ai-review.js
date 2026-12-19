@@ -4,7 +4,7 @@ export const AI_PRESETS = [
   { id: 'subtitle_polish', label: 'Subtitle Polish', hint: 'Suggest cue text improvements. Review each suggestion before applying; timing stays intact.' },
   { id: 'transcript_check', label: 'Transcript Check', hint: 'Flag suspect words in the transcript and offer word corrections without changing timestamps.' },
   { id: 'timeline_get_clips', label: 'Timeline Get Clips', hint: 'Find punchy, self-contained quotes in Sub A of the active media and add source-linked clips in Timeline.' },
-  { id: 'story_suggestion', label: 'Story Suggestion', hint: 'Uses timed Sub A dialogue across the project to append an editable outline of linked quotes. It skips visual logs and reference files. Long transcripts can use multiple requests. Undo removes the new rows.' },
+  { id: 'story_suggestion', label: 'Transcript outline', hint: 'Uses timed Sub A dialogue across the project to append an editable outline of linked quotes. It skips visual logs and reference files. Long transcripts can use multiple requests. Undo removes the new rows.' },
 ];
 export const targetId = (kind, asset, track, id) => JSON.stringify([kind, asset || '', track || '', String(id)]);
 export function reviewTargets(preset, doc, activeAsset, context, cueText, cueTime) {
