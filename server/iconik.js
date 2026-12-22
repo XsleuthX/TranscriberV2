@@ -92,9 +92,16 @@ export function iconikMiddleware(env = {}, deps = {}) {
     if (env.ICONIK_AUTH_TOKEN) return { id: 'env', token: env.ICONIK_AUTH_TOKEN, appId: env.ICONIK_APP_ID };
     throw new Error('Connect Iconik with an API token, or set ICONIK_AUTH_TOKEN on the server.');
   };
-  async function api(route, session) {
+  async function api(route, session, {body,signal}={}) {
     const headers = session.appId ? { 'App-ID': session.appId, 'Auth-Token': session.token } : { Authorization: `Bearer ${session.token}` };
-    const response = await apiFetch(API + route, { headers, signal: AbortSignal.timeout(30000), redirect: 'error' });
+    const timeout=AbortSignal.timeout(30000);
+    const options={headers,signal:signal?AbortSignal.any([signal,timeout]):timeout,redirect:'error'};
+    if(body){
+      headers['Content-Type']='application/json';
+      options.method='POST';options.body=JSON.stringify(body);
+    }
+    const response = await apiFetch(API + route, options);
+    if(response.status===403&&route.startsWith('/search/'))throw Object.assign(new Error('Iconik denied search access. Clear the search to browse recent assets or paste an asset link.'),{status:403});
     if (!response.ok) throw new Error(response.status === 401 ? 'Iconik credentials expired or are invalid. Reconnect in Media Pool.' :
       response.status === 403 ? 'Iconik denied access. The token needs read access to this asset and its proxies.' :
       response.status === 404 ? 'Iconik asset or proxy not found.' : `Iconik returned HTTP ${response.status}. Try again shortly.`);
@@ -157,6 +164,28 @@ export function iconikMiddleware(env = {}, deps = {}) {
         return json(res, 200, { connected: true });
       }
       const session = oauth.enabled?await oauth.session(req):getSession(req);
+      if(pathname==='/api/iconik/library'&&req.method==='POST'){
+        if(!oauth.enabled)return json(res,403,{error:'Sign in with an individual Iconik account to browse.'});
+        const {query='',page=1}=await bodyJson(req);
+        if(typeof query!=='string'||query.length>200||!Number.isInteger(page)||page<1||page>10000)
+          return json(res,400,{error:'Invalid search or page.'});
+        const size=20,params='?page='+page+'&per_page='+size,term=query.trim();
+        const signal=controller.signal;
+        const result=term?await api('/search/v1/search/'+params+'&save_search_history=false&generate_signed_url=false',session,{
+          signal,body:{query:term,doc_types:['assets'],sort:[{name:'date_created',order:'desc'}]}
+        }):await api('/assets/v1/assets/'+params+'&sort=date_created,desc',session,{signal});
+        if(!Array.isArray(result.objects))throw Error('Unexpected library response from Iconik.');
+        // Never forward storage URLs, ACLs, user profiles or arbitrary search metadata.
+        const assets=result.objects.slice(0,size).filter(a=>a&&UUID.test(a.id)&&(!a.status||a.status==='ACTIVE')).map(a=>({
+          id:a.id,title:String(a.title||a.id).slice(0,500),
+          date:typeof a.date_created==='string'?a.date_created.slice(0,10):'',
+          category:typeof a.category==='string'?a.category.slice(0,40):''
+        }));
+        const more=typeof result.pages==='number'?page<result.pages:
+          typeof result.total==='number'?page*size<result.total:
+          'next_url' in result?!!result.next_url:result.objects.length===size;
+        return json(res,200,{assets,more:page<10000&&more});
+      }
       if (pathname === '/api/iconik/resolve' && req.method === 'POST') {
         const body = await bodyJson(req), assetId = assetIdFromLink(body.link);
         const [asset, list] = await Promise.all([api(`/assets/v1/assets/${assetId}/`, session), proxies(assetId, session, true)]);

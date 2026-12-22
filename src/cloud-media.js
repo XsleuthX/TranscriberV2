@@ -1,11 +1,13 @@
 // Provider credentials and cached video remain in this tab. The player
 // consumes normal seekable URLs. The worker only transports byte ranges.
-const blockSize=512*1024,capacity=32*1024*1024;
+const capacity=32*1024*1024;
+const blockSize=source=>source.drive?1024*1024:512*1024;
 const sources=new Map(),blocks=new Map(),pending=new Map();
 let used=0,worker,google,config,grant;
 export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id]):'';
 export function bindFailures(path,handler){const source=sources.get(path);if(source)source.fail=handler;}
 export const sourceSize=path=>sources.get(path)?.size;
+export const isDriveSource=path=>!!sources.get(path)?.drive;
 export function clearMediaCache(){
   blocks.clear();used=0;
 }
@@ -20,7 +22,7 @@ async function getBlock(path,source,start){
     const b=blocks.get(id);blocks.delete(id);blocks.set(id,b);return b;
   }
   if(pending.has(id))return pending.get(id);
-  const end=Math.min(source.size,start+blockSize)-1;
+  const end=Math.min(source.size,start+blockSize(source))-1;
   const work=source.read(start,end).then(bytes=>{
     if(bytes.length!==end-start+1)throw Error('Incomplete media range. Reconnect the source.');
     if(sources.get(path)===source){
@@ -34,14 +36,30 @@ async function getBlock(path,source,start){
   }).finally(()=>pending.delete(id));
   pending.set(id,work);return work;
 }
+// Overlap Drive round trips only once the player asks for a stream.
+// Do not prefetch when reconnecting the pool, probing metadata or reading
+// a small bounded range. Demand reads can always jump ahead on seek.
+function readAhead(path,source,offset,end){
+  if(!source.drive)return;
+  const size=blockSize(source);
+  for(let i=1;i<=2&&source.ahead<2;i++){
+    const next=offset+i*size,id=path+':'+next;
+    if(next>end||next>=source.size||blocks.has(id)||pending.has(id))continue;
+    source.ahead++;
+    // A speculative error must not disconnect the currently playing asset.
+    getBlock(path,source,next).catch(()=>{}).finally(()=>source.ahead--);
+  }
+}
 async function answer(event){
   const {path,start,end}=event.data;
   const port=event.ports[0],source=sources.get(path);
   if(!source)return port.postMessage({error:'Unknown media session'});
   if(start===undefined)return port.postMessage({size:source.size,mime:source.mime});
   try{
-    const offset=Math.floor(start/blockSize)*blockSize;
-    const block=await getBlock(path,source,offset);
+    const size=blockSize(source),offset=Math.floor(start/size)*size;
+    const current=getBlock(path,source,offset);
+    readAhead(path,source,offset,end);
+    const block=await current;
     const bytes=block.slice(start-offset,end-offset+1);
     port.postMessage({bytes},[bytes.buffer]);
   }catch(e){
@@ -201,7 +219,7 @@ export async function driveSource(id,fail){
   const info=await res.json();
   if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
   if(!/^(video\/(mp4|webm)|audio\/(mp4|mpeg|wav))$/.test(info.mimeType))throw Error('Select an MP4, WebM or supported audio file.');
-  const url=await cached({drive:true,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
+  const url=await cached({drive:true,ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
     try{return await readRange(base+'&alt=media',a,b,authorization());}
     catch(e){
       if(e.status===401)grant=null;

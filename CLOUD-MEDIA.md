@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.3.1
+# Direct media playback in Transcriber v10.3.2
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -16,7 +16,12 @@ this server process until it stops. Each provider can be configured once
 per run. Restart to change the settings. This form is disabled in production.
 
 Open **Media Pool → Iconik → Sign in with Iconik**. Authorize the application
-in the Iconik window and open a permitted asset. The scope, signed-in user's
+in the Iconik window. The library opens to recent assets, 20 per page.
+Choose **Add** to select a proxy or **Reconnect** for an existing asset.
+Search runs on Iconik when you submit it. If your account cannot search,
+use **Clear** to resume browsing or paste the asset link below the list.
+Only selected assets enter the project. An asset may be listed before
+its playable proxy is available. The scope, signed-in user's
 roles and asset permissions must all allow access. Membership in the same
 Iconik domain is required. Shared project links do not grant Iconik rights.
 Disconnecting clears the app session. Previously buffered media and issued
@@ -116,8 +121,10 @@ can affect busy projects. No public sharing link is required.
 
 Use a current desktop Chrome or Edge browser on HTTPS or localhost. Allow the
 app's service worker, Google sign-in pop-ups and the storage origin. The worker
-serves virtual media URLs only. The tab caches recent 512 KiB blocks, up to
-32 MiB across sources, in memory. **Clear playback cache** evicts those blocks.
+serves virtual media URLs only. The tab caches up to 32 MiB across sources.
+Iconik uses 512 KiB blocks. Drive reads 1 MiB blocks with up to two speculative
+reads per source. Seeking may leave some prefetched bytes unused.
+**Clear playback cache** evicts those blocks.
 The browser can also buffer media separately. This is not an offline library.
 
 If Iconik storage does not permit browser range reads across origins or does
@@ -135,5 +142,22 @@ Drive audio preparation uses local browser decoding for files up to 64 MiB.
 For larger files, use a smaller copy or import locally. AI and transcription
 requests still use the selected provider. No hosted plan change is included.
 
-See [the playback test report](PERFORMANCE-v10.3.1.md) for measured results
-and the live staging checks to run before rollout.
+### Diagnosing a Drive clip
+
+Play the source for a few seconds, then open **Drive ⓘ** over the picture.
+The panel gives the file's average data rate, seconds buffered ahead of the
+playhead and dropped frames. Repeated buffering near zero suggests slow
+delivery. If the buffer stays full while frames drop, try a smaller picture
+size and check decoding performance.
+
+**No audio decoded** means a supported browser reported zero decoded audio
+bytes after playback. Check for a missing or unsupported track. **Decoded**
+confirms decoding only. Check the source, tab mute, volume and output device
+if it still sounds silent. **Unknown** means the browser does not expose this
+counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
+
+The [v10.3.1 baseline](PERFORMANCE-v10.3.1.md) used muted playback. The
+[v10.3.2 results](PERFORMANCE-v10.3.2.md) cover both providers. The
+updated `npm run test:cloud-media` checks unmuted playback with synthetic
+providers. Set `DRIVE_DELAY_MS=600` and `CLOUD_COUNTS=1` for the delayed
+720p Drive test. Real-account throughput depends on the file and network.

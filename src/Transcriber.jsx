@@ -57,8 +57,8 @@ import './editor-layout.css';
 import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
 import { defaultTracks, newMediaTrack, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
-import {useCloudMedia,DriveImport} from './CloudMedia.jsx';
-import {cloudIdentity,driveSource,sourceSize,clearMediaCache} from './cloud-media.js';
+import {useCloudMedia,DriveImport,DrivePlayback} from './CloudMedia.jsx';
+import {cloudIdentity,driveSource,isDriveSource,sourceSize,clearMediaCache} from './cloud-media.js';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
 import React, { useState, useMemo, useRef, useEffect, useCallback, createContext, useContext } from "react";
@@ -896,6 +896,28 @@ const CSS = `
 .relink:hover{background:#EAF1FC}
 .mpempty{grid-column:1/-1;padding:40px;text-align:center;color:var(--ink-3);font-size:12.5px}
 .mpsource{padding:40px 24px;text-align:center;max-width:460px;margin:0 auto}
+.drive-playback{position:absolute;z-index:2;right:6px;top:6px;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;color:white;text-align:right;font-size:11px;line-height:1.5}
+.tx .drive-playback button,.drive-playback>div{background:#111e;color:white;border-radius:6px;padding:4px 8px}
+.drive-playback>div{max-width:224px;text-align:left;padding:10px;margin-top:3px}
+.mpsource:has(.ik-library){max-width:840px;text-align:left;padding:18px 24px}
+.mpsource:has(.ik-library)>b,.mpsource:has(.ik-library)>p{display:none}
+.ik-library{display:grid;gap:12px;text-align:left;min-width:0}
+.ik-tools,.ik-search,.ik-nav,.ik-asset,.ik-link{display:flex;align-items:center;gap:10px}
+.ik-tools,.ik-nav{justify-content:space-between;flex-wrap:wrap}
+.ik-tools h3{font-size:17px;margin:0 0 3px;font-weight:600}
+.ik-search input,.ik-link input{border:1px solid var(--rule);border-radius:6px;padding:8px 10px;flex:1;min-width:0;background:white}
+.ik-assets{border:1px solid var(--rule);border-radius:9px;overflow:auto;max-height:min(39vh,420px)}
+.ik-asset{padding:10px 12px;gap:12px}
+.ik-asset+.ik-asset{border-top:1px solid var(--rule)}
+.ik-asset:hover{background:#f6f9ff}
+.ik-asset>svg{color:#4269b5;flex:none}
+.ik-meta{flex:1;min-width:0;font-size:13px}
+.ik-meta>div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ik-meta small,.ik-nav{color:var(--ink-dim);font-size:11.5px}
+.ik-nav span{flex:1;text-align:center}
+.ik-search{margin-top:0!important}
+.ik-message{color:var(--ink-dim);font-size:12px;line-height:1.5}
+.ik-link{border-top:1px solid var(--rule);padding-top:12px;flex-wrap:wrap}
 .mpsource b{display:block;font-size:15px;margin-bottom:6px;font-weight:500}
 .mpsource p{margin:0;font-size:12.5px;line-height:1.6;color:var(--ink-dim)}
 .mpstub{margin-top:14px;padding:11px;border-radius:8px;border:1px dashed var(--rule-2);font-size:11.5px;color:var(--ink-3)}
@@ -1601,7 +1623,11 @@ export default function Transcriber() {
 
       // In Timeline the clock is PROJECT time, which no single source
       // file measures — so it always advances synthetically there.
-      if (v && playbackSource && ws !== "multi") setTime(v.currentTime);
+      if (v && playbackSource && ws !== "multi") {
+        // Avoid rendering the entire editor several times per timecode frame.
+        const nowPlaying=v.currentTime;
+        if(Math.floor(nowPlaying*FPS)!==Math.floor(time*FPS))setTime(nowPlaying);
+      }
       else {
         const d = (now - lastRef.current) / 1000;
         lastRef.current = now;
@@ -7003,7 +7029,7 @@ function MediaPoolModal({ cloud, readOnly, onDrive, openProxy, media, libraryPro
                   <input type="file" accept="video/*,audio/*" multiple hidden
                     onChange={(e) => { onImport(e.target.files); e.target.value = ""; setSource("project"); }} />
                 </label>
-              ) : source === "iconik" ? <IconikImport onSignedIn={cloud.resumeIconik} reconnect={media[reconnect]?.iconik} onImport={onIconik} />
+              ) : source === "iconik" ? <IconikImport media={media} readOnly={readOnly} onSignedIn={cloud.resumeIconik} reconnect={media[reconnect]?.iconik} onImport={onIconik} />
               : source==='drive'?<DriveImport media={media} readOnly={readOnly} selected={media[reconnect]?.iconik?reconnect:''}
                 onResume={cloud.resumeDrive} onSelect={onDrive}/>
               : (
@@ -7231,7 +7257,7 @@ function Viewer({
           <MediaTag onError={()=>{if(cloudIdentity(mediaInfo)){setPlaying(false);onCloudError?.();}}} ref={videoRef} src={videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
             onDurationChange={(e) => onMeta(e.target.duration)}
-            onTimeUpdate={(e) => setTime(e.target.currentTime)} onEnded={() => { if (playing) toggle(); }} />
+            onTimeUpdate={(e) => {if(e.target.paused||e.target.seeking)setTime(e.target.currentTime);}} onEnded={() => { if (playing) toggle(); }} />
         ) : !format.audio && (
           <div className="vnone">
             <FileVideo size={22} />
@@ -7240,6 +7266,7 @@ function Viewer({
         )}
         {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>Audio</span></div>}
         {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
+        {videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl}/>}
       </div>}
 
       <div className="vbar">
@@ -7274,7 +7301,7 @@ function Viewer({
       <div className="vbar vbar2">
         <div className="vvol" onMouseLeave={() => setVolOpen(false)}>
           <button className="vb" onMouseEnter={() => setVolOpen(true)}
-            onClick={() => setMuted(!muted)} title={muted ? "Unmute" : "Mute"}>
+            onClick={() => {if(vol===0)setVol(1);setMuted(!muted&&vol>0);}} title={muted||vol===0 ? "Unmute" : "Mute"}>
             {muted || vol === 0 ? <VolumeX size={13} /> : <Volume2 size={13} />}
           </button>
           {volOpen && (

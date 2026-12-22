@@ -1,7 +1,47 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {iconikRequest} from './IconikImport.jsx';
 import DriveSetup from './DriveSetup.jsx';
-import {driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive} from './cloud-media.js';
+import {driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive,sourceSize} from './cloud-media.js';
+
+export function DrivePlayback({videoRef,url}){
+  const [open,setOpen]=useState(false);
+  const [stats,setStats]=useState({});
+  useEffect(()=>{
+    const sample=()=>{
+      const v=videoRef.current;
+      if(!v||!Number.isFinite(v.duration)||v.duration<=0)return;
+      let ahead=0,played=0;
+      for(let i=0;i<v.buffered.length;i++){
+        if(v.buffered.start(i)<=v.currentTime&&v.currentTime<=v.buffered.end(i))ahead=v.buffered.end(i)-v.currentTime;
+      }
+      for(let i=0;i<v.played.length;i++)played+=v.played.end(i)-v.played.start(i);
+      const q=v.getVideoPlaybackQuality?.(),bytes=v.webkitAudioDecodedByteCount;
+      const audio=typeof bytes!=='number'?'Unknown':bytes>0?'Decoded':played>=2?'No audio decoded':'Checking…';
+      const waiting=!v.paused&&!v.seeking&&!v.ended&&v.readyState<3;
+      setStats({ahead:ahead.toFixed(1),rate:(8*sourceSize(url)/v.duration/1e6).toFixed(1),
+        frames:q?q.droppedVideoFrames+' / '+q.totalVideoFrames:'Unknown',
+        audio,muted:v.muted||!v.volume,waiting});
+    };
+    sample();
+    const timer=setInterval(sample,750);
+    return ()=>clearInterval(timer);
+  },[url,videoRef]);
+  const silent=stats.audio==='No audio decoded';
+  return <div className="drive-playback">
+    <button type="button" aria-label="Drive playback details" aria-expanded={open} onClick={()=>setOpen(!open)}>
+      {open?'Close ×':stats.waiting?'Buffering…':silent?stats.audio:'Drive ⓘ'}
+    </button>
+    {open&&<div role="status">
+      {!stats.audio?'Reading media…':<>
+        <div>File average · {stats.rate} Mbps</div>
+        <div>Buffered · {stats.ahead} s ahead</div>
+        <div>Dropped frames · {stats.frames}</div>
+        <div>Audio · {stats.audio}{stats.muted?' (muted)':''}</div>
+        {silent?'Check for an audio track or try an MP4 with AAC audio.':stats.waiting?'Try a smaller playback proxy.':null}
+      </>}
+    </div>}
+  </div>;
+}
 
 export function useCloudMedia({media,history,patchAsset,ready,notify}){
   const entries=useRef(new Map());

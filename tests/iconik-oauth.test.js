@@ -14,6 +14,19 @@ test('Iconik sign-in binds each grant to its own browser, rejects replay and nev
       return Response.json({access_token:'user-'+fields.code,scope:'assets:read',expires_in:3600});
     }
     auth.push(opts.headers.Authorization);
+    const path=new URL(url);
+    if(path.pathname==='/API/assets/v1/assets/'||path.pathname==='/API/search/v1/search/'){
+      assert.equal(path.searchParams.get('per_page'),'20');
+      if(path.pathname.includes('/search/')){
+        assert.equal(opts.method,'POST');
+        assert.equal(JSON.parse(opts.body).query,'demo');
+        assert.deepEqual(JSON.parse(opts.body).doc_types,['assets']);
+        assert.equal(path.searchParams.get('save_search_history'),'false');
+        return new Response('',{status:403});
+      }
+      assert.equal(path.searchParams.get('page'),'2');
+      return Response.json({pages:3,objects:[{id:assetId,title:auth.at(-1).endsWith('amy')?'A':'B',status:'ACTIVE',url:'private',created_by_user_info:{email:'private'}},{id:'bogus'},{id:proxyId,status:'DELETED'}]});
+    }
     return Response.json(url.includes('proxies')?{objects:[{id:proxyId,filename:'v.mp4',url:'https://storage.test/v.mp4'}]}:{title:'Test'});
   }}});
   app.listen(0,'127.0.0.1');await once(app,'listening');
@@ -49,7 +62,16 @@ test('Iconik sign-in binds each grant to its own browser, rejects replay and nev
   assert.equal((await call('connect',{token:'fake'})).status,403);
   for(const cookie of [first,second])assert.equal((await call('resolve',{link:assetId},cookie)).status,200);
   assert.deepEqual(auth,['Bearer user-amy','Bearer user-amy','Bearer user-bob','Bearer user-bob']);
+  assert.equal((await call('library',{})).status,401);
+  assert.equal((await call('library',{page:-1},first)).status,400);
+  for(const [cookie,title] of [[first,'A'],[second,'B']]){
+    const response=await call('library',{page:2},cookie);
+    assert.equal(response.headers.get('cache-control'),'no-store');
+    assert.deepEqual(await response.json(),{assets:[{id:assetId,title,date:'',category:''}],more:true});
+  }
+  assert.equal((await call('library',{query:'demo'},second)).status,403);
   await call('oauth/logout',{},first);
+  assert.equal((await call('library',{},first)).status,401);
   assert.equal((await call('resolve',{link:assetId},first)).status,401);
   assert.equal((await call('resolve',{link:assetId},second)).status,200);
 });

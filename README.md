@@ -1,4 +1,4 @@
-# Transcriber v10.3.1
+# Transcriber v10.3.2
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 
@@ -350,6 +350,14 @@ clearing/removing its last cue remains a deletion. Story rows and timeline clips
 continue to persist across media switching and project reload.
 
 ## Connect Iconik
+
+For individual company accounts, follow the [OAuth setup](CLOUD-MEDIA.md).
+Choose **Media Pool → Iconik → Sign in with Iconik**. Browse recent assets,
+search by title, or paste a link. Choose **Add** for a new asset and
+**Reconnect** for an asset already in the project. Each editor needs access
+to the asset and a playable proxy. The shared project stores identifiers only.
+
+### Legacy setup for workspaces without OAuth
 
 1. Open **Media Pool → Iconik**.
 2. Paste a signed-in asset URL, such as

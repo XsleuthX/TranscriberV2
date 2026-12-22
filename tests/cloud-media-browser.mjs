@@ -14,6 +14,7 @@ import {createAppServer} from '../server/app.js';
 const dir=mkdtempSync(path.join(tmpdir(),'tx-cloud-'));
 const assetId='11111111-1111-1111-1111-111111111111',proxyId='22222222-2222-2222-2222-222222222222';
 const id='fixtureDriveFile';
+const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
 let metrics;
@@ -27,7 +28,7 @@ const p95=list=>Math.round(list.sort((a,b)=>a-b)[Math.ceil(list.length*.95)-1]);
 try{
   const gitSSL='C:/Program Files/Git/usr/bin/openssl.exe';
   generate(existsSync(gitSSL)?gitSSL:'openssl',['req','-newkey','rsa:2048','-nodes','-x509','-subj','/CN=storage.test','-days','1','-keyout','key.pem','-out','cert.pem']);
-  generate(ffmpeg,['-loglevel','error','-f','lavfi','-i','testsrc2=s=640x360:r=25:d=24','-f','lavfi','-i','sine=frequency=440:duration=24','-c:v','libx264','-g','25','-preset','veryfast','-pix_fmt','yuv420p','-b:v','900k','-c:a','aac','-b:a','96k','-movflags','+faststart','test.mp4']);
+  generate(ffmpeg,['-loglevel','error','-f','lavfi','-i','testsrc2=s='+(delay?'1280x720':'640x360')+':r=25:d=24','-f','lavfi','-i','sine=frequency=440:duration=24','-c:v','libx264','-g','25','-preset','veryfast','-pix_fmt','yuv420p','-b:v',delay?'9000k':'900k','-c:a','aac','-b:a','96k','-movflags','+faststart','test.mp4']);
   video=readFileSync(path.join(dir,'test.mp4'));
   metrics=fresh();
   cdn=createServer({key:readFileSync(path.join(dir,'key.pem')),cert:readFileSync(path.join(dir,'cert.pem'))},(req,res)=>{
@@ -50,7 +51,8 @@ try{
     res.setHeader('Content-Type','video/mp4');res.setHeader('Accept-Ranges','bytes');
     if(range){res.statusCode=206;res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+video.length);}
     const bytes=video.subarray(start,end+1);
-    metrics.providerBytes+=bytes.length;metrics.ranges++;res.end(bytes);
+    metrics.providerBytes+=bytes.length;metrics.ranges++;
+    if(drive&&delay)setTimeout(()=>res.end(bytes),delay);else res.end(bytes);
   });
   const port=await listen(cdn);
   server=createAppServer({COLLAB_DATA_DIR:dir,ICONIK_AUTH_TOKEN:'mock',GOOGLE_DRIVE_PROJECT_NUMBER:'1234',GOOGLE_DRIVE_CLIENT_ID:'mock',GOOGLE_DRIVE_PICKER_KEY:'test'},{
@@ -80,6 +82,8 @@ try{
       localStorage.setItem('transcriber.displayName','Editor '+n);
       window.txStats={};
       const stats=window.txStats;
+      document.addEventListener('click',e=>{if(e.target.closest?.('.viewer button[title="Play"]'))stats.click=performance.now();},true);
+      document.addEventListener('playing',e=>{if(e.target.matches?.('.viewer video'))stats.started??=performance.now();},true);
       document.addEventListener('loadstart',e=>{if(e.target.matches?.('.viewer video'))stats.loaded=performance.now();},true);
       document.addEventListener('loadeddata',e=>{if(e.target.matches?.('.viewer video'))stats.decoded=performance.now();},true);
     },i);
@@ -108,7 +112,7 @@ try{
     }
   };
   const project=async kind=>{
-    const asset={type:kind,name:'Interview',mediaKind:'video',duration:24,words:[],cues:[],cuesB:[],clips:[],
+    const asset={type:kind,name:'Interview',mediaKind:'video',duration:24,width:delay?1280:640,height:delay?720:360,words:[],cues:[],cuesB:[],clips:[],
       ...(kind==='iconik'?{iconik:{assetId,proxyId}}:{drive:{id}})};
     const document={media:{one:asset},rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
     const res=await fetch(origin+'/api/collaboration/projects',{method:'POST',body:JSON.stringify({document})});
@@ -127,24 +131,25 @@ try{
         const src=await page.locator('.viewer video').getAttribute('src');
         assert.ok(src?.startsWith('/__tx_media/'),'Expected browser range cache, got '+src);
       }));
-      await Promise.all(pages.map(p=>p.waitForFunction(()=>document.querySelector('.viewer video')?.readyState>=3)));
-      await new Promise(r=>setTimeout(r,800));
+      if(!delay)await Promise.all(pages.map(p=>p.waitForFunction(()=>document.querySelector('.viewer video')?.readyState>=3)));
+      await Promise.all(pages.map(p=>p.locator('.viewer .vbar button[title="Play"]').first().click()));
+      // Measure steady playback separately from device and decoder startup.
+      await Promise.all(pages.map(p=>p.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>=0.25)));
       const results=await Promise.all(pages.map(p=>p.evaluate(async()=>{
         const video=document.querySelector('.viewer video');
-        video.muted=true;
+        if(video.muted||!video.volume)throw Error('Unexpected muted player');
         const stats=window.txStats;
-        const start=performance.now();
         let stalled=0;
         video.addEventListener('waiting',()=>stalled++);
-        const timeout=new Promise((_,reject)=>setTimeout(()=>reject(Error('Playback timeout')),18000));
+        const timeout=new Promise((_,reject)=>setTimeout(()=>reject(Error('Playback timeout')),40000));
         return Promise.race([timeout,(async()=>{
           const baseline=video.getVideoPlaybackQuality();
-          await video.play();
-          const play=performance.now()-start;
+          if(video.paused)throw Error('Player failed to start');
           const base=video.currentTime;
           await new Promise(r=>setTimeout(r,10000));
           const elapsed=video.currentTime-base;
-          video.pause();
+          const decodedAudio=video.webkitAudioDecodedByteCount;
+          document.querySelector('.viewer .vbar button[title="Pause"]').click();
           const quality=video.getVideoPlaybackQuality();
           const playbackStalls=stalled;
           const seeks=[];
@@ -154,11 +159,15 @@ try{
             if(Math.abs(video.currentTime-time)>.1)throw Error('Seek mismatch');
             seeks.push(performance.now()-at);
           }
-          return {play,elapsed,seeks,stalled:playbackStalls,dropped:quality.droppedVideoFrames-baseline.droppedVideoFrames,frames:quality.totalVideoFrames-baseline.totalVideoFrames,
-            load:stats.decoded-stats.loaded};
+          return {elapsed,decodedAudio,seeks,stalled:playbackStalls,dropped:quality.droppedVideoFrames-baseline.droppedVideoFrames,frames:quality.totalVideoFrames-baseline.totalVideoFrames,
+            startup:stats.started-stats.click,load:stats.decoded-stats.loaded};
         })()]);
       })));
       const before=metrics.providerBytes;
+      if(kind==='drive'){
+        await pages[0].getByLabel('Drive playback details').click();
+        await expect(pages[0].locator('.drive-playback')).toContainText('Audio · Decoded');
+      }
       await Promise.all(pages.map(async p=>{
         const size=await p.evaluate(async()=>{const response=await fetch(document.querySelector('.viewer video').src,{headers:{Range:'bytes=0-65535'}});return (await response.arrayBuffer()).byteLength;});
         assert.equal(size,65536);
@@ -167,18 +176,18 @@ try{
       assert.equal(replay,0);
       assert.equal(metrics.appMedia,0);
       assert.equal(metrics.serverReads,0);
-      assert.ok(metrics.providerBytes>=video.length*n*.5);
+      if(!delay)assert.ok(metrics.providerBytes>=video.length*n*.5);
+      assert.ok(results.every(r=>r.decodedAudio>0),'Expected decoded AAC audio');
       assert.ok(metrics.connections>=n);
-      if(!results.every(r=>r.elapsed>=9&&Number.isFinite(r.load)))console.error('Unexpected playback',JSON.stringify(results));
-      assert.ok(results.every(r=>r.elapsed>=9&&Number.isFinite(r.load)));
-      console.log(JSON.stringify({kind,users:n,size:video.length,...metrics,replay,
-        loadP95:p95(results.map(r=>r.load)),playP95:p95(results.map(r=>r.play)),
+      assert.ok(results.every(r=>r.elapsed>=9&&Number.isFinite(r.load)&&Number.isFinite(r.startup)),JSON.stringify(results));
+      console.log(JSON.stringify({kind,users:n,size:video.length,...metrics,replay,delay,minAudioBytes:Math.min(...results.map(r=>r.decodedAudio)),
+        loadP95:p95(results.map(r=>r.load)),startP95:p95(results.map(r=>r.startup)),
         seekP95:p95(results.flatMap(r=>r.seeks)),minSeconds:Math.min(...results.map(r=>r.elapsed)),
         stalled:results.reduce((s,r)=>s+r.stalled,0),dropped:results.reduce((s,r)=>s+r.dropped,0),frames:results.reduce((s,r)=>s+r.frames,0)}));
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
   }
   for(const n of (process.env.CLOUD_COUNTS||'5,10').split(',').map(Number)){
-    for(const kind of ['iconik','drive'])await exercise(n,kind);
+    for(const kind of delay?['drive']:['iconik','drive'])await exercise(n,kind);
   }
   const p=await pageFor(origin,0);
   await p.getByTitle('Open Media Pool',{exact:true}).first().click();await btn(p,'Iconik').click();
@@ -204,6 +213,19 @@ try{
   assert.match(await native.locator('.viewer video').getAttribute('src'),/^\/api\/iconik\/media\//);
   assert.equal(metrics.serverReads,0);
   await native.context().close();
+  if(!delay){
+    generate(ffmpeg,['-loglevel','error','-i','test.mp4','-c:v','copy','-an','-movflags','+faststart','silent.mp4']);
+    video=readFileSync(path.join(dir,'silent.mp4'));
+    const silent=await pageFor(await project('drive'),0);
+    await expect(silent.locator('.docname')).toHaveValue('Media test');
+    await driveLogin(silent);await btn(silent,'Done').click();await ready(silent);
+    await silent.locator('.viewer button[title="Play"]').first().click();
+    await expect(silent.getByLabel('Drive playback details')).toHaveText('No audio decoded',{timeout:12000});
+    await silent.getByLabel('Drive playback details').click();
+    await expect(silent.locator('.drive-playback')).toContainText('AAC audio');
+    await silent.context().close();
+    console.log('Video-only file detected by Drive playback details.');
+  }
   assert.deepEqual(errors,[]);
   console.log('Iconik import, Drive Picker backup, access loss, reconnect and native video redirect passed.');
 }finally{
