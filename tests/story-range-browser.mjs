@@ -44,15 +44,15 @@ try {
  await open();await pop.getByRole('button',{name:'Use cue timing',exact:true}).click();await expect(button).toHaveText('00:00:00:00 → 00:00:10:00');
  await page.getByRole('button',{name:/Undo/}).first().click();await expect(button).toHaveText('00:00:01:03 → 00:00:09:07');
  // Export uses the exact range, including clipped subtitle boundaries.
- await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
+ await page.getByRole('button',{name:'Push to Timeline',exact:true}).first().click();
  await expect.poll(async()=>(await read()).mtl.clips.find(c=>c.kind==='video')?.sin).toBe(1.12);
  let doc=await read(),video=doc.mtl.clips.find(c=>c.kind==='video'),subs=doc.mtl.clips.filter(c=>c.kind==='subtitle');expect(video.trackId).toBe('STUDIO');expect(video.sout).toBe(9.28);expect(video.pout-video.pin).toBeCloseTo(8.16,6);expect(subs[0].sin).toBe(1.12);expect(subs.at(-1).sout).toBe(9.28);
  const audio=doc.mtl.clips.find(c=>c.trackId==='A3');expect([audio.sin,audio.sout]).toEqual([2.12,3.28]);expect(audio.pout-audio.pin).toBeCloseTo(1.16,6);
- await page.keyboard.press('F4');await open();await save('00:00:01:03','00:00:01:05');page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
+ await page.keyboard.press('F4');await open();await save('00:00:01:03','00:00:01:05');page.once('dialog',dialog=>dialog.accept());await page.getByRole('button',{name:'Push to Timeline',exact:true}).first().click();
  await expect.poll(async()=>{const c=(await read()).mtl.clips.find(c=>c.kind==='video');return c.pout-c.pin;}).toBeCloseTo(.08,6);
  for(const zoom of [.8,1.25]){await seed({...fixture,ui:{...fixture.ui,track:'B',uiZoom:zoom}});await open();await expect(float.locator('.tcfloat-r')).toHaveCount(3);const panel=await pop.boundingBox();expect(panel.x).toBeGreaterThanOrEqual(0);expect(panel.x+panel.width).toBeLessThanOrEqual(1601);await page.keyboard.press('Escape');}
  await seed({...fixture,media:{...fixture.media,one:{...fixture.media.one,startTc:'01:00:00:00'}}});
  await open();await page.keyboard.press('Escape');await page.locator('.drawer-tab button[title="Preferences"]').click();await page.getByRole('button',{name:'Use source TC',exact:true}).click();await page.locator('.drawer-tab button[title="Preferences"]').click();
  await expect(button).toHaveText('01:00:00:00 → 01:00:10:00');await open();await save('01:00:01:03','01:00:09:07');await expect(button).toHaveText('01:00:01:03 → 01:00:09:07');await expect.poll(async()=>(await card()).sin).toBeCloseTo(1.12,6);
- expect(errors).toEqual([]);console.log('Story mouse down/up, outside/Escape/drag dismissal, exact ranges, source preview, frame validation/nudge, text edits/reload/Undo/reset, subtitle trimming, Multi-Timeline, UI zoom and source timecode passed.');
+ expect(errors).toEqual([]);console.log('Story mouse down/up, outside/Escape/drag dismissal, exact ranges, source preview, frame validation/nudge, text edits/reload/Undo/reset, subtitle trimming, Timeline, UI zoom and source timecode passed.');
 } finally {await browser?.close();await rm(dir,{recursive:true,force:true});}

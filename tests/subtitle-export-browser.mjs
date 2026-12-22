@@ -1,0 +1,77 @@
+import {chromium,expect} from '@playwright/test';
+import {readFile,mkdir} from 'node:fs/promises';
+
+await mkdir('.test-temp',{recursive:true});
+const browser = await chromium.launch({headless:true,
+  ...(process.env.BROWSER_CHANNEL==='chromium'?{}:{channel:process.env.BROWSER_CHANNEL||'msedge'})});
+try {
+  const page = await browser.newPage({viewport:{width:1366,height:820}});
+  const errors=[],downloads=[];
+  page.on('pageerror',e=>errors.push(e.message));
+  page.on('download',d=>downloads.push(d));
+  page.on('dialog',d=>d.accept());
+  page.setDefaultTimeout(6000);
+  await page.goto(process.env.APP_URL||'http://localhost:4173');
+  await expect(page.getByText('All changes saved')).toBeVisible();
+  const button = (name,scope=page)=>scope.getByRole('button',{name,exact:true});
+  await expect(page.locator('.vtabs button')).toHaveText(['Transcript F1','Subtitle F2','Clips F3','Story F4','Timeline F5']);
+  await button('Subtitle F2').click();
+  const tracks=page.locator('.barsel[title="Which subtitle track this view reads and writes"]');
+  const load=async (tk,end,text)=>{
+    const content='1\n00:00:00,000 --> 00:00:0'+end+',000\n'+text+'\n\n2\n00:00:02,000 --> 00:00:04,000\nSecond!\n';
+    await page.getByLabel('Subtitle file for Sub '+tk).setInputFiles({
+      name:tk+'.srt',mimeType:'application/x-subrip',buffer:Buffer.from(content)});
+    await expect(page.locator('.ctext').first()).toHaveText(text);
+  };
+  await tracks.selectOption('A');
+  await load('A',2,'Hello, world!');
+  await tracks.selectOption('B');
+  await load('B',3,'你好，世界！');
+  await tracks.selectOption('DUAL');
+  const a=page.locator('[data-sub-track=A]'), b=page.locator('[data-sub-track=B]');
+  await expect(b).toHaveClass(/active/);
+  await expect(a.locator('.overlapping')).toHaveCount(0);
+  await expect(b.locator('.overlapping')).toHaveCount(2);
+  await button('No Punctuations').click();
+  await expect(b.locator('.ctext').first()).toHaveText('你好 世界');
+  await expect(a.locator('.ctext').first()).toHaveText('Hello, world!');
+  await a.locator('.ctext').first().click();
+  await button('No Punctuations').click();
+  await expect(a.locator('.ctext').first()).toHaveText('Hello world');
+  await page.screenshot({path:'.test-temp/dual-overlap.png'});
+  await page.locator('.share').click();
+  const dialog=page.getByRole('alertdialog');
+  await expect(dialog).toContainText('Sub B · 2 affected cues');
+  await expect(dialog).not.toContainText('Sub A');
+  await button('Review overlaps').click();
+  expect(downloads).toHaveLength(0);
+  await expect(b.locator('.cue.sel')).toHaveAttribute('data-cue','0');
+  await button('Overlaps #2',b).click();
+  await expect(b.locator('.cue.sel')).toHaveAttribute('data-cue','1');
+  await b.locator('.dualhead .overlap-warning').click();
+  await expect(b.locator('.cue.sel')).toHaveAttribute('data-cue','0');
+  await b.locator('.cue.sel .pill').last().click();
+  const time=b.locator('.pill input');
+  await time.fill('00:00:02:00');
+  await time.press('Enter');
+  await expect(page.locator('.overlap-warning')).toHaveCount(0);
+  await tracks.selectOption('B');
+  await page.locator('.share').click();
+  await expect.poll(()=>downloads.length).toBe(1);
+  const getText=async download=>readFile(await download.path(),'utf8');
+  expect(await getText(downloads[0])).toContain('00:00:00,000 --> 00:00:02,000');
+  await page.keyboard.press('Control+z');
+  await expect(page.locator('.cue.overlapping')).toHaveCount(2);
+  await button('Transcript F1').click();
+  await button('File',page.locator('.menus')).click();
+  await button('Export subtitles (SRT)').click();
+  await expect(dialog).toBeVisible();
+  await button('Export anyway').click();
+  await expect.poll(()=>downloads.length).toBe(2);
+  expect(await getText(downloads[1])).toContain('00:00:00,000 --> 00:00:03,000');
+  await page.locator('.share').click();
+  await button('Review overlaps').click();
+  await expect(page.locator('.cue.sel.overlapping')).toBeVisible();
+  expect(errors).toEqual([]);
+  console.log('Workspace names, Dual Sub cleanup, live warnings, time edits, Undo and SRT downloads passed.');
+} finally {await browser.close();}

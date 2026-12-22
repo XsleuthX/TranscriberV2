@@ -28,6 +28,23 @@ test('three-way merge retains different entity edits and detects same-field, del
   assert.deepEqual(mergeDocuments(base, local, remote).conflicts, ['rows / (order)']);
 });
 
+test('conflict detail supports independent choices on two fields while retaining unrelated work',()=>{
+  const base=document(),mine=structuredClone(base),shared=structuredClone(base);
+  mine.settings.projectName='My title';shared.settings.projectName='Their title';
+  mine.media.a.cues[0].textOverride='My text';shared.media.a.cues[0].textOverride='Their text';
+  mine.rows[0].label='New label';shared.settings.priming=false;
+  const {details}=mergeDocuments(base,mine,shared);
+  assert.equal(details.length,2);
+  const text=details.find(item=>item.path.at(-1)==='textOverride');
+  assert.deepEqual([text.mine,text.shared],['My text','Their text']);
+  const choices=new Map(details.map(d=>[d.id,d===text?'remote':'local']));
+  const result=mergeDocuments(base,mine,shared,choices).document;
+  assert.equal(result.settings.projectName,'My title');
+  assert.equal(result.media.a.cues[0].textOverride,'Their text');
+  assert.equal(result.rows[0].label,'New label');
+  assert.equal(result.settings.priming,false);
+});
+
 test('word streams are atomic, concurrent additions survive, and shared snapshots omit local resources', () => {
   assert.equal(equal({ title: 'A', dictionary: [], priming: true }, { priming: true, title: 'A', dictionary: [] }), true);
   const base = document(), local = structuredClone(base), remote = structuredClone(base);
@@ -37,7 +54,9 @@ test('word streams are atomic, concurrent additions survive, and shared snapshot
   assert.equal(mergeDocuments(base, local, remote).document.rows.length, 3);
   local.media.a.url = 'blob:private'; local.media.a.pcm = new ArrayBuffer(100);
   local.media.a.iconik = { assetId: 'asset', proxyId: 'proxy', token: 'SECRET' };
+  local.media.a.drive={id:'Drive_123',token:'SECRET',url:'SECRET'};
   const snapshot = sharedDocument(local, local.settings);
+  assert.deepEqual(snapshot.media.a.drive,{id:'Drive_123'});
   assert.ok(!JSON.stringify(snapshot).includes('SECRET')); assert.ok(!('url' in snapshot.media.a)); assert.ok(!('pcm' in snapshot.media.a));
 });
 
@@ -78,6 +97,8 @@ test('workspace auth, role enforcement, compare-and-swap, durable restart, prese
   assert.equal((await request(route, p.editorKey, { method: 'PUT', body: JSON.stringify({ revision: 2, document: invalid }) })).status, 400);
   const person = await (await request(route + '/presence', p.viewerKey, { method: 'POST', body: JSON.stringify({ clientId: '1'.repeat(32), participantId:'1'.repeat(32), name: '<b>Viewer</b>' }) })).json();
   assert.equal(person.people[0].role, 'viewer'); assert.equal(person.people[0].name, '<b>Viewer</b>');
+  assert.equal(person.revision,2);
+  assert.ok(Number.isSafeInteger(person.discussionRevision));
   const editorIdentity={clientId:'2'.repeat(32),participantId:'3'.repeat(32),name:'Editor'};
   const activity={workspace:'subtitle',kind:'cue',assetKey:'a',id:'a',track:'A',field:'text',start:1,end:4,textHash:'example',quote:'ell',editing:true};
   const active=await (await request(route+'/presence',p.editorKey,{method:'POST',body:JSON.stringify({...editorIdentity,activity})})).json();
@@ -104,7 +125,8 @@ test('workspace auth, role enforcement, compare-and-swap, durable restart, prese
   assert.equal((await (await request(route, p.viewerKey)).json()).revision, 2);
   assert.equal((await (await request(route+'/discussion',p.viewerKey)).json()).threads[0].messages.length,3);
   playback = await request(route + '/media/' + media.id, p.viewerKey); assert.equal(await playback.text(), '0123456789');
-  const replace = await request(route + '/links', p.editorKey, { method: 'POST', body: '{}' }); assert.equal(replace.status, 200);
+  assert.equal((await request(route+'/links',p.editorKey,{method:'POST',body:'{}'})).status,403);
+  const replace = await request(route + '/links', p.ownerKey, { method: 'POST', body: '{}' }); assert.equal(replace.status, 200);
   assert.equal((await request(route, p.viewerKey)).status, 403);
   assert.equal((await request(route, (await replace.json()).viewerKey)).status, 200);
 });

@@ -72,7 +72,11 @@ export function assembleStory(rows, tracks, sourceFor, {selection, at=0, overlay
       if (i<0) lanes.push(named);
       else lanes[i]=named;
     }
-    if (kind==='overlay' || kind==='subtitle') {
+    if(kind==='overlay' && typeof card.motionAssetKey==='string' && Number.isFinite(card.motionDuration) && card.motionDuration>0){
+      const length=timed?Math.min(duration,card.motionDuration):card.motionDuration;
+      Object.assign(base,{sin:0,sout:length,pout:pin+length});
+      addParallel({...base,trackId,kind,title:card.motionName||base.title,assetKey:card.motionAssetKey,motion:true});
+    } else if (kind==='overlay' || kind==='subtitle') {
       addParallel({...base,trackId,kind,text:card.body || card.title});
     } else {
       let clip;

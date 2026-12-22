@@ -17,9 +17,9 @@ Five workspaces over one shared document:
 |---|---|---|
 | **Transcript** | word stream, speakers | reading, correcting, aligning |
 | **Subtitle** | cues (segmentation) | timing, line-breaking, translating |
-| **Timeline** | clips on one asset | selecting segments from a single source |
+| **Clips** | clips on one asset | selecting segments from a single source |
 | **Story** | rows, cards | assembling a script from transcript + clips |
-| **Multi-Timeline** | multi-track EDL | editing the assembly across many sources |
+| **Timeline** | multi-track EDL | editing the assembly across many sources |
 
 ### 1.1 Design principles
 
@@ -123,7 +123,7 @@ StoryRow      id, project_id, index, notes, status,
 
 Cue timing is **derived** from `word_start`/`word_end` unless `detached` is set.
 
-### 3.4 Multi-Timeline EDL
+### 3.4 Timeline EDL
 
 Retained close to the existing schema, which is sound:
 
@@ -232,7 +232,7 @@ ffmpeg -i <signed_proxy_url> -vn -ac 1 -ar 16000 -c:a libopus -b:a 16k out.opus
 
 - Signed URLs expire: refresh on expiry for both extraction and playback.
 - Per-user Iconik credentials, encrypted (§3.6).
-- **Exemption:** Multi-Timeline render needs real video bytes. Iconik sources are
+- **Exemption:** Timeline render needs real video bytes. Iconik sources are
   transcribable without caching but not renderable without it.
 
 ---
@@ -339,7 +339,7 @@ Export: SRT, VTT.
 detached. Alternative: force all text edits back into Transcript Mode — cleaner, more
 annoying. Not yet settled.
 
-### 6.3 Timeline Mode
+### 6.3 Clips Mode
 
 **Owns:** clips on a **single** asset.
 
@@ -364,14 +364,14 @@ correct and is retained.
 Operations: drag cards between rows, section headers, per-row notes and status,
 card labels (shot type, caption type), Google Docs export.
 
-**Push to Multi-Timeline**: bulk-builds timeline clips from the assembly, stamping
+**Push to Timeline**: bulk-builds timeline clips from the assembly, stamping
 full source identity, routing caption cards to overlay and subtitle tracks.
 
 The reconciler survives but shrinks substantially. With words as the spine, most cue
 edits no longer orphan anything. It handles only genuine structural cases: a card's
 range split across non-adjacent runs, or referenced words deleted outright.
 
-### 6.5 Multi-Timeline Mode
+### 6.5 Timeline Mode
 
 **Owns:** the multi-track EDL. **Multi-source by design** — this is where Story blocks
 from many assets are assembled.
@@ -405,7 +405,7 @@ One persistent shell; weight distribution shifts per workspace.
 │ pool   │          work surface              │ / AI panel │
 │ rail   │                                    │            │
 ├────────┴────────────────────────────────────┴────────────┤
-│ timeline strip (Timeline / Multi-Timeline only)          │
+│ timeline strip (Clips / Timeline only)          │
 └──────────────────────────────────────────────────────────┘
 ```
 
@@ -415,9 +415,9 @@ Per-workspace emphasis:
 |---|---|---|
 | Transcript | text, dominant | docked small |
 | Subtitle | cue list, dominant | docked medium, captions overlaid |
-| Timeline | player, dominant | primary |
+| Clips | player, dominant | primary |
 | Story | card grid | docked small |
-| Multi-Timeline | player + tracks | primary |
+| Timeline | player + tracks | primary |
 
 Taken from the reference mock: shell grammar, persistent rails, avatar cluster,
 AI assistant as a **docked panel** rather than a modal.
@@ -493,9 +493,9 @@ Mandatory before any public account exists:
 | **P3** | Design system + app shell + workspace switcher | tokens documented, z-index scale under 100 |
 | **P4** | Transcript Mode (incl. Align-To-Audio) | virtualized, 90-min asset scrolls at 60fps |
 | **P5** | Subtitle Mode (incl. Dual A/B, translation, export) | re-segmentation preserves overrides |
-| **P6** | Timeline Mode | cue-boundary snapping works |
-| **P7** | Story Mode + push-to-Multi-Timeline | reconciler cases covered by tests |
-| **P8** | Multi-Timeline + multi-source render | canvas clips, queued render, resumable |
+| **P6** | Clips Mode | cue-boundary snapping works |
+| **P7** | Story Mode + push-to-Timeline | reconciler cases covered by tests |
+| **P8** | Timeline + multi-source render | canvas clips, queued render, resumable |
 | **P9** | Yjs collaboration across all workspaces | two-editor concurrent edit loses nothing |
 | **P10** | Iconik integration | proxy audio extraction, credential encryption |
 

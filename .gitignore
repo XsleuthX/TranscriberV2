@@ -15,8 +15,12 @@ public/models
 *.mp4
 *.mov
 *.m4a
+!src/canvas-demo/showcase.m4a
 *.flac
 *.webm
+!src/demo-preview/Bloom.mp4
+!src/demo-preview/Foldable.mp4
+!src/demo-preview/Starter.webm
 *.srt
 *.vtt
 *.transcriber.json

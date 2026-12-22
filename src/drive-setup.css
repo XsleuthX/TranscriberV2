@@ -1,0 +1,12 @@
+.tx .mpsource:has(.drive-setup){max-width:570px;padding:18px 22px}
+.tx .drive-setup{display:grid;gap:10px;margin-top:14px;text-align:left;padding:18px 20px;background:var(--field);border:1px solid var(--rule);border-radius:12px}
+.tx .drive-setup header,.tx .drive-actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.tx .drive-setup header{justify-content:space-between;font-size:14px}
+.tx .drive-setup header span{color:#24554b;background:#d9eee7;font-size:11px;padding:4px 9px;border-radius:14px}
+.tx .drive-setup label{display:grid;gap:5px;font-size:12px;color:var(--ink);font-weight:500}
+.tx .drive-setup input{box-sizing:border-box;width:100%;min-width:0;padding:8px 10px;background:white;border:1px solid #bdc6d2;border-radius:6px;font:400 13px system-ui;color:#213144}
+.tx .drive-setup code{font:12px var(--mono);user-select:text;color:var(--ink);overflow-wrap:anywhere}
+.tx .drive-setup .drive-actions a{margin-right:auto;font-size:12px;color:var(--now)}
+.tx .drive-setup [role=alert],.tx .drive-issue{color:#923e27;font-size:13px;line-height:1.5}
+.tx .drive-actions .btn{flex:none}
+.tx .drive-edit{color:var(--now);font-size:12px;text-decoration:underline;padding:6px}

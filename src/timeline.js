@@ -77,7 +77,9 @@ export function trimClips(doc, id, edge, delta, media = {}, magnetic = false) {
   const primary = doc.clips.find(c => c.id === id);
   if (!primary) return doc;
   if (independentText(primary) || primary.kind === 'overlay') {
-    let start = 0, end = Infinity;
+    // An attached motion graphic has finite source frames, unlike text overlays.
+    let start = primary.motion ? Math.max(0,primary.pin-primary.sin) : 0;
+    let end = primary.motion ? primary.pin-primary.sin+(media[primary.assetKey]?.duration||primary.sout) : Infinity;
     for (const c of doc.clips) {
       if (c.trackId !== primary.trackId || c.id === id) continue;
       if (c.pout <= primary.pin + 1e-5) start = Math.max(start, c.pout);
@@ -186,11 +188,12 @@ export function programClips(doc, time) {
   const on = doc.clips.filter(c => !c.planned && activeAt(c, time));
   const silence=on.some(c=>c.muteOriginal && doc.tracks.some(t=>t.id===c.trackId && !t.muted));
   const videoTracks = doc.tracks.filter(t => t.kind === 'video' && t.visible !== false)
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
+    .sort((a,b)=>Number(!!a.motion)-Number(!!b.motion)||a.name.localeCompare(b.name, undefined, { numeric: true }));
   return {
-    video: videoTracks.flatMap(t => on.filter(c => c.trackId === t.id)),
+    video: videoTracks.flatMap(t => on.filter(c => c.trackId === t.id)).concat(
+      on.filter(c=>c.kind==='overlay'&&c.motion&&doc.tracks.some(t=>t.id===c.trackId&&t.kind==='overlay'&&t.visible!==false))),
     audio: on.filter(c => c.kind === 'audio' && !c.muteOriginal && !(silence && c.trackId==='A1') && doc.tracks.some(t => t.id === c.trackId && !t.muted && (!solo || t.solo))),
-    text: on.filter(c => ['subtitle', 'overlay'].includes(c.kind) &&
+    text: on.filter(c => !c.motion && ['subtitle', 'overlay'].includes(c.kind) &&
       doc.tracks.some(t => t.id === c.trackId && t.visible !== false)),
   };
 }

@@ -1,0 +1,213 @@
+// Provider credentials and cached video remain in this tab. The player
+// consumes normal seekable URLs. The worker only transports byte ranges.
+const blockSize=512*1024,capacity=32*1024*1024;
+const sources=new Map(),blocks=new Map(),pending=new Map();
+let used=0,worker,google,config,grant;
+export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id]):'';
+export function bindFailures(path,handler){const source=sources.get(path);if(source)source.fail=handler;}
+export const sourceSize=path=>sources.get(path)?.size;
+export function clearMediaCache(){
+  blocks.clear();used=0;
+}
+export function forgetSource(path){
+  sources.delete(path);
+  for(const [id,bytes] of blocks)if(id.startsWith(path+':')){used-=bytes.length;blocks.delete(id);}
+}
+async function getBlock(path,source,start){
+  if(source.drive&&!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
+  const id=path+':'+start;
+  if(blocks.has(id)){
+    const b=blocks.get(id);blocks.delete(id);blocks.set(id,b);return b;
+  }
+  if(pending.has(id))return pending.get(id);
+  const end=Math.min(source.size,start+blockSize)-1;
+  const work=source.read(start,end).then(bytes=>{
+    if(bytes.length!==end-start+1)throw Error('Incomplete media range. Reconnect the source.');
+    if(sources.get(path)===source){
+      while(used+bytes.length>capacity){
+        const first=blocks.keys().next().value;
+        used-=blocks.get(first).length;blocks.delete(first);
+      }
+      blocks.set(id,bytes);used+=bytes.length;
+    }
+    return bytes;
+  }).finally(()=>pending.delete(id));
+  pending.set(id,work);return work;
+}
+async function answer(event){
+  const {path,start,end}=event.data;
+  const port=event.ports[0],source=sources.get(path);
+  if(!source)return port.postMessage({error:'Unknown media session'});
+  if(start===undefined)return port.postMessage({size:source.size,mime:source.mime});
+  try{
+    const offset=Math.floor(start/blockSize)*blockSize;
+    const block=await getBlock(path,source,offset);
+    const bytes=block.slice(start-offset,end-offset+1);
+    port.postMessage({bytes},[bytes.buffer]);
+  }catch(e){
+    port.postMessage({error:'Media unavailable'});source.fail?.(e.message);
+  }
+}
+if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('message',event=>{
+  if(event.data?.type==='tx-range'&&event.ports[0]&&event.source===navigator.serviceWorker.controller)void answer(event);
+});
+async function enableWorker(){
+  if(!navigator.serviceWorker)throw Error('Use HTTPS or localhost to enable Drive playback.');
+  await navigator.serviceWorker.register('/cloud-media-sw.js',{scope:'/',updateViaCache:'none'});
+  if(!navigator.serviceWorker.controller)await new Promise((resolve,reject)=>{
+    const done=()=>{
+      clearTimeout(timer);
+      navigator.serviceWorker.removeEventListener('controllerchange',done);
+      if(navigator.serviceWorker.controller)resolve();else reject(Error('Reload the app to enable Drive playback.'));
+    };
+    const timer=setTimeout(done,8000);
+    navigator.serviceWorker.addEventListener('controllerchange',done);
+    if(navigator.serviceWorker.controller)done();
+  });
+}
+async function cached(source){
+  if(!Number.isSafeInteger(source.size)||source.size<1)throw Error('Missing media size.');
+  await (worker??=enableWorker().catch(e=>{worker=null;throw e;}));
+  const path='/__tx_media/'+crypto.randomUUID();
+  sources.set(path,source);
+  try{await getBlock(path,source,0);}catch(error){forgetSource(path);throw error;}
+  return path;
+}
+async function readRange(url,start,end,headers={}){
+  const response=await fetch(url,{headers:{...headers,Range:'bytes='+start+'-'+end},cache:'no-store',
+    credentials:'same-origin',signal:AbortSignal.timeout(30000)});
+  if(response.status!==206){
+    await response.body?.cancel();
+    throw Object.assign(Error('Playback requires byte ranges (HTTP '+response.status+').'),{status:response.status});
+  }
+  const range=response.headers.get('Content-Range');
+  if(range&&!range.startsWith('bytes '+start+'-'+end+'/'))throw Error('Media changed. Reconnect in Media Pool.');
+  const length=Number(response.headers.get('Content-Length'));
+  if(length&&length!==end-start+1){await response.body?.cancel();throw Error('Unexpected range size.');}
+  const reader=response.body.getReader(),bytes=new Uint8Array(end-start+1);
+  let pos=0;
+  for(;;){
+    const {value,done}=await reader.read();
+    if(done)break;
+    if(pos+value.length>bytes.length){await reader.cancel();throw Error('Unexpected range size.');}
+    bytes.set(value,pos);pos+=value.length;
+  }
+  if(pos!==bytes.length)throw Error('Incomplete media range.');
+  return bytes;
+}
+export async function iconikSource(asset,fail){
+  // Storage without CORS can still play natively through the 307 redirect.
+  const url=asset.url;
+  if(!asset.size||!navigator.serviceWorker)return url;
+  const ext=(asset.proxyName||'').split('.').pop().toLowerCase();
+  const mime={mp4:'video/mp4',webm:'video/webm',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav'}[ext];
+  if(!mime)return url;
+  try{
+    return await cached({size:asset.size,mime,fail,read:async(a,b)=>{
+      try{return await readRange(url,a,b);}
+      catch{return readRange(url+(url.includes('?')?'&':'?')+'fresh=1',a,b);}
+    }});
+  }catch{return url;}
+}
+
+export async function driveSettings(values){
+  let response;
+  try{
+    response=await fetch('/api/drive/config',{cache:'no-store',signal:AbortSignal.timeout(10000),
+      ...(values?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(values)}:{})});
+  }catch{
+    const local=['127.0.0.1','localhost','[::1]'].includes(location.hostname);
+    throw Error(local?'Cannot reach Transcriber. Start the Windows launcher, keep its window open and retry.':'Cannot reach the workspace server. Check your connection and retry.');
+  }
+  if(response.status===401)throw Error('The workspace session expired. Reload and sign in again.');
+  const body=await response.json().catch(()=>null);
+  if(!response.ok||!body)throw Error(body?.error?.message||body?.error||'Drive setup is unavailable. Start the updated Transcriber launcher and retry.');
+  return body;
+}
+const scripts=new Map();
+function script(src){
+  if(!scripts.has(src)){
+    const pending=new Promise((resolve,reject)=>{
+      const el=document.createElement('script');el.src=src;el.async=true;
+      const timer=setTimeout(()=>el.onerror(),16000);
+      el.onload=()=>{clearTimeout(timer);resolve();};
+      el.onerror=()=>{
+        clearTimeout(timer);el.remove();scripts.delete(src);
+        reject(Error('Google sign-in could not load. Check your connection or browser content blockers and retry.'));
+      };
+      document.head.append(el);
+    });
+    scripts.set(src,pending);
+  }
+  return scripts.get(src);
+}
+async function loadGoogle(){
+  await Promise.all([script('https://accounts.google.com/gsi/client'),script('https://apis.google.com/js/api.js')]);
+  await new Promise((resolve,reject)=>{
+    const fail=()=>reject(Error('Google Picker failed to load. Check that the Picker API is enabled and retry.'));
+    if(!window.gapi?.load||!window.google?.accounts?.oauth2)return fail();
+    window.gapi.load('picker',{callback:resolve,onerror:fail,timeout:15000,ontimeout:fail});
+  });
+  return window.google;
+}
+export function prepareDrive(settings){
+  if(config&&(config.clientId!==settings.clientId||config.appId!==settings.appId||config.apiKey!==settings.apiKey)){
+    grant=null;
+    for(const [path,source] of sources)if(source.drive)forgetSource(path);
+  }
+  config=settings;
+  return google??=loadGoogle().catch(e=>{google=null;throw e;});
+}
+export const driveReady=()=>grant&&Date.now()<grant.until-10000;
+export function signInDrive(){
+  return new Promise((resolve,reject)=>{
+    const client=window.google.accounts.oauth2.initTokenClient({
+      client_id:config.clientId,scope:'https://www.googleapis.com/auth/drive.file',include_granted_scopes:false,
+      callback:r=>{
+        if(!r.access_token)return reject(Error('Drive permission was not granted.'));
+        grant={token:r.access_token,until:Date.now()+Number(r.expires_in)*1000};
+        resolve();
+      },
+      error_callback:()=>reject(Error('Google sign-in closed. Allow pop-ups and try again.'))
+    });
+    client.requestAccessToken({prompt:''});
+  });
+}
+export function pickDrive(){
+  return new Promise((resolve,reject)=>{
+    if(!driveReady())return reject(Error('Sign in to Google Drive again.'));
+    const p=window.google.picker;
+    const picker=new p.PickerBuilder().setAppId(config.appId).setDeveloperKey(config.apiKey)
+      .setOAuthToken(grant.token).setOrigin(location.origin)
+      .addView(new p.DocsView(p.ViewId.DOCS).setIncludeFolders(true).setMimeTypes('video/mp4,video/webm,audio/mp4,audio/mpeg,audio/wav'))
+      .setCallback(data=>{
+        if(data.action===p.Action.PICKED)resolve(data.docs[0].id);
+        else if(data.action===p.Action.CANCEL)resolve(null);
+      }).build();
+    picker.setVisible(true);
+  });
+}
+function authorization(){
+  if(!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
+  return {Authorization:'Bearer '+grant.token};
+}
+export async function driveSource(id,fail){
+  if(!/^[a-zA-Z0-9_-]{1,200}$/.test(id))throw Error('Invalid Google Drive file.');
+  const base='https://www.googleapis.com/drive/v3/files/'+id+'?supportsAllDrives=true';
+  const res=await fetch(base+'&fields=id,name,mimeType,size,capabilities(canDownload)',{
+    headers:authorization(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(res.status===401)grant=null;
+  if(!res.ok)throw Error(res.status===429?'Drive is busy. Retry later.':'Select the same file in Google Drive and check your access.');
+  const info=await res.json();
+  if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
+  if(!/^(video\/(mp4|webm)|audio\/(mp4|mpeg|wav))$/.test(info.mimeType))throw Error('Select an MP4, WebM or supported audio file.');
+  const url=await cached({drive:true,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
+    try{return await readRange(base+'&alt=media',a,b,authorization());}
+    catch(e){
+      if(e.status===401)grant=null;
+      if(e.status===403||e.status===429)throw Error('Check Drive access and quota. Retry later.');
+      throw Error('Drive playback interrupted. Reconnect in Media Pool.');
+    }
+  }});
+  return {url,id,name:info.name,mimeType:info.mimeType};
+}

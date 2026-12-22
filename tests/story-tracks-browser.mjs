@@ -3,7 +3,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } }), errors = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/api/keys', route => route.fulfill({ json: { anthropic: true } }));
+  await page.route('**/api/keys', route => route.fulfill({ json: { anthropic:true, openai:true } }));
   await page.goto(process.env.APP_URL || 'http://localhost:4173');
   const read = () => page.evaluate(async () => {
     const db = await new Promise(resolve => { const req = indexedDB.open('transcriber', 1); req.onsuccess = () => resolve(req.result); });
@@ -51,7 +51,7 @@ try {
   await page.getByRole('button',{name:'Google Docs',exact:true}).click();
   await expect(page.locator('.docs-preview')).toContainText('中段二改');
   await page.getByLabel('Close Google Docs').click();
-  await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
+  await page.getByRole('button',{name:'Push to Timeline',exact:true}).first().click();
   await expect.poll(async()=>JSON.stringify((await read()).mtl.clips)).toContain('中段二改');
   const doc=await read();
   expect(doc.rows[0].cards[0].cueRefs).toEqual(['cue1']);

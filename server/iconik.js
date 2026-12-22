@@ -1,3 +1,5 @@
+import {driveConfig} from './drive-config.js';
+import {iconikOAuth,callbackPath,oauthReturn} from './iconik-oauth.js';
 import { sameOrigin } from './access.js';
 import { randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns';
@@ -78,6 +80,8 @@ async function bodyJson(req) {
 }
 export function iconikMiddleware(env = {}, deps = {}) {
   const apiFetch = deps.fetch || fetch, streamMedia = deps.openMedia || openMedia;
+  const oauth=iconikOAuth(env,apiFetch);
+  const drive=driveConfig(env,deps.localDriveSetup);
   const sessions = new Map();
   const signed = new Map();
   const getSession = req => {
@@ -124,16 +128,23 @@ export function iconikMiddleware(env = {}, deps = {}) {
     }
     return response;
   }
-  return async (req, res, next) => {
+  const middleware=async (req, res, next) => {
     const pathname = new URL(req.url, 'http://localhost').pathname;
+    if(pathname==='/api/drive/config')return drive(req,res);
     if (!pathname.startsWith('/api/iconik/')) return next();
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if(pathname===callbackPath&&req.method==='GET'&&sameOrigin(req,env,true))return oauthReturn(res);
     if (!sameOrigin(req, env)) return json(res, 403, { error: 'Open the app from its configured address.' });
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
     let folder, space;
     try {
+      if(pathname.startsWith('/api/iconik/oauth/')){
+        try{return await oauth.handle(req,res,pathname);}
+        catch(error){return json(res,error.status||400,{error:'Could not complete Iconik sign-in. Check the server configuration and retry.'});}
+      }
+      if(oauth.enabled&&pathname==='/api/iconik/connect')return json(res,403,{error:'Use your own Iconik sign-in.'});
       if (pathname === '/api/iconik/connect' && req.method === 'POST') {
         const body = await bodyJson(req);
         const session = body.token ? { token: String(body.token), appId: String(body.appId || '') } : getSession(req);
@@ -145,12 +156,14 @@ export function iconikMiddleware(env = {}, deps = {}) {
         res.setHeader('Set-Cookie', `transcriber_iconik=${id}; HttpOnly; SameSite=Strict; Path=/api/iconik; Max-Age=43200${env.APP_ORIGIN?.startsWith('https:') ? '; Secure' : ''}`);
         return json(res, 200, { connected: true });
       }
-      const session = getSession(req);
+      const session = oauth.enabled?await oauth.session(req):getSession(req);
       if (pathname === '/api/iconik/resolve' && req.method === 'POST') {
         const body = await bodyJson(req), assetId = assetIdFromLink(body.link);
         const [asset, list] = await Promise.all([api(`/assets/v1/assets/${assetId}/`, session), proxies(assetId, session, true)]);
         const proxy = chooseProxy(list, body.proxyId);
-        return json(res, 200, { assetId, proxyId: proxy.id, name: asset.title || proxy.filename || assetId,
+        if(signed.size>1000)signed.clear();
+        signed.set(session.id+':'+assetId+':'+proxy.id,{url:proxy.url,until:Date.now()+60000});
+        return json(res, 200, { size:Number(proxy.size)||null, assetId, proxyId: proxy.id, name: asset.title || proxy.filename || assetId,
           url: `/api/iconik/media/${assetId}/${proxy.id}`, audioUrl: `/api/iconik/audio/${assetId}/${proxy.id}`,
           startTc: proxy.start_time_code || '', proxyName: proxy.filename || proxy.name || 'Proxy' });
       }
@@ -159,14 +172,16 @@ export function iconikMiddleware(env = {}, deps = {}) {
       if (!['GET', 'HEAD'].includes(req.method)) return json(res, 405, { error: 'GET or HEAD required.' });
       const [, kind, assetId, proxyId] = match;
       if (kind === 'media') {
-        const headers = req.headers.range ? { Range: req.headers.range } : {};
-        const response = await upstream(assetId, proxyId, session, headers, controller.signal);
-        if (![200, 206, 416].includes(response.statusCode)) { response.resume(); throw new Error(`Proxy storage returned HTTP ${response.statusCode}.`); }
-        res.statusCode = response.statusCode;
-        for (const key of ['content-type', 'content-length', 'content-range', 'accept-ranges']) if (response.headers[key]) res.setHeader(key, response.headers[key]);
-        if (req.method === 'HEAD') { response.destroy(); return res.end(); }
-        await pipeline(response, res);
-        return;
+        // The browser follows a short-lived storage URL. Never relay playback
+        // through the web service, even on a failed provider request.
+        const fresh=new URL(req.url,'http://localhost').searchParams.has('fresh');
+        const location=new URL(await proxyUrl(assetId,proxyId,session,fresh));
+        const host=location.hostname.replace(/[\[\]]/g,'');
+        if(location.protocol!=='https:'||location.username||location.password||location.port||
+          host==='localhost'||host.endsWith('.localhost')||(net.isIP(host)&&!publicAddress(host)))
+          throw Error('Iconik playback requires public HTTPS storage.');
+        res.writeHead(307,{Location:location.href,'Referrer-Policy':'no-referrer','Content-Length':0});
+        return res.end();
       }
       space = extractionBudget(env);
       space.add(1073741824 + 1024 * 1024);
@@ -201,6 +216,8 @@ export function iconikMiddleware(env = {}, deps = {}) {
       else space?.release();
     }
   };
+  middleware.logout=oauth.forget;
+  return middleware;
 }
 export function iconikPlugin(env) {
   const install = server => { server.middlewares.use(iconikMiddleware(env)); };

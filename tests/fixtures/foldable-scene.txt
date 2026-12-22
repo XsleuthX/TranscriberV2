@@ -1,0 +1,51 @@
+// iPhone Duo | 15 s, landscape. Original local scene for the Code tab.
+const T=15*t/duration;
+const open=ease(2,8,T), lock=ease(8,11,T);
+const angle=88-79*open-6*lock;
+const macro=ease(0,4.8,T), pull=ease(1.6,7.8,T);
+const glow=ease(3.7,6.5,T);
+const fade=ease(0,1,T)*(1-ease(14.45,15,T));
+const decimals=x=>Math.round(x*1000)/1000;
+const blue='#1f71f3';
+
+add("group","Duo",{p:[0,.57*lock,0],
+  r:[-9+9*lock,12*(1-lock),-14+19*open-5*lock]});
+add("cylinder","Hinge",{parent:"Duo",p:[0,0,-.117],s:[.135,3.14,.135],
+  color:"#bdcce2",metal:.96,rough:.19});
+for(const sign of [-1,1]){
+  const side=sign<0?"Left":"Right";
+  const pivot=side+" pivot";
+  add("group",pivot,{parent:"Duo",p:[.009*sign,0,0],r:[0,-sign*angle,0]});
+  const layer=(name,z,w,h,d,color,metal,rough,shine=0)=>{
+    add("box",side+" "+name,{parent:pivot,p:[sign*1.016,0,z],s:[w,h,d],
+      radius:.048,color,metal,rough,glow:shine});
+  };
+  layer("titanium",-.095,2.03,3.2,.155,"#a4b6d2",.92,.18);
+  layer("back",-.172,1.99,3.15,.013,"#384861",.73,.32);
+  layer("bezel",-.022,2.014,3.18,.038,"#090b12",.35,.15);
+  layer("glass",-.004,1.96,3.105,.007,"#071e49",.38,.21,.4*glow);
+  add("box",side+" key",{parent:pivot,p:[sign*2.031,.44,-.092],
+    s:[.036,.48,.064],radius:.26,metal:.86,rough:.14,color:"#e6edf9"});
+  for(let i=0;i<26;i+=2){
+    const points=[];
+    for(let j=0;j<=12;j++){
+      const x=sign*(.04+1.93*j/12);
+      const a=x*1.55+.085*i-.49*T;
+      const y=-.89+.07*i+.43*sin(a)+.135*cos(2.1*x+.3*T);
+      points.push([decimals(x),decimals(y),.002]);
+    }
+    add("line",side+" light "+i,{parent:pivot,points,
+      color:i%7===0?"#dbffff":i<13?blue:"#66ddff",opacity:glow*(.66+.32*sin(i*.34+T))});
+  }
+}
+add("point","Key",{p:[-2.8+5.3*macro,1.9,1.1+pull],intensity:9,color:"#c0ddff"});
+add("point","Rim",{p:[-2.7,-.65,-.7],intensity:8,color:"#5089fd"});
+add("directional","Silk",{p:[-2,3,-4],intensity:2.7,color:"#b4cafa"});
+const orbit=sin(PI*ease(4,11,T));
+const pan=2.53*(1-macro),reach=3.6+6.15*pull;
+add("camera","Camera",{p:[reach*sin(pan)-3.2*orbit,mix(2.1,0,pull),reach*cos(pan)],
+  target:[0,mix(1.16,0,pull),.39*(1-pull)],fov:32,opacity:fade});
+add("text","Title",{text:"iPhone Duo",y:81,size:6.7,bold:true,color:"#f9fbff",
+  opacity:fade*ease(10.4,11.7,T)});
+add("text","Sign off",{text:"Unfold the extraordinary.",size:3.5,y:89,color:"#b5d5ff",
+  opacity:fade*ease(11.65,12.45,T)});

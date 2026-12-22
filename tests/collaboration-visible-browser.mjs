@@ -93,7 +93,7 @@ try{
   await v.getByRole('button',{name:/^Comments /}).click();const vc=v.getByLabel('Project comments');await vc.getByRole('button',{name:'1 replies',exact:true}).click();await expect(vc.locator('.team-thread')).toContainText('Checking this now.');await expect(vc.getByRole('button',{name:'Resolve',exact:true})).toBeDisabled();await v.getByRole('button',{name:'Close comments'}).click();
   await a.bringToFront();await a.getByRole('button',{name:/^Undo/}).first().click();await expect(a.locator('.ctext').first()).toContainText('Hello');
   await a.getByRole('button',{name:/^Redo/}).first().click();await expect(a.locator('.ctext').first()).toContainText('LIVE');
-  console.log('Checking source Timeline clip/range presence.');
+  console.log('Checking Clips selection and range presence.');
   await mode(b,3);await mode(a,3);await a.locator('.tlclip[data-collab-id="clip-1"]').click({position:{x:20,y:25}});await expect(remote(b,'outline')).not.toHaveCount(0);await expect(remote(b,'playhead')).toHaveCount(1);
   const lane=await a.locator('.tllane').boundingBox();await a.mouse.move(lane.x+5,lane.y+72);await a.mouse.down();await a.mouse.move(lane.x+120,lane.y+72,{steps:8});await a.mouse.up();await expect(remote(b,'time-range')).toHaveCount(1);
   await b.screenshot({path:'.test-temp/team-timeline.png',fullPage:false});
@@ -103,7 +103,7 @@ try{
   await a.locator('[data-card-id="card-1"] .dtitle').evaluate(field=>{field.focus();field.setSelectionRange(1,4);document.dispatchEvent(new Event('selectionchange'));});await expect(remote(b,'caret')).toHaveCount(1);
   await select(a,'[data-card-id="card-1"] .dbody',2,9);
   await a.getByRole('button',{name:'Add comment',exact:true}).click();await a.getByLabel('Comment text').fill('Review this Story wording.');await a.getByRole('button',{name:'Post comment',exact:true}).click();await a.getByRole('button',{name:'Close comments'}).click();
-  console.log('Checking Multi-Timeline clip selection and playheads.');
+  console.log('Checking Timeline clip selection and playheads.');
   await mode(b,5);await mode(a,5);await a.locator('[data-multi-id="sequence-1"]').click({position:{x:20,y:15}});await expect(remote(b,'outline')).not.toHaveCount(0);await expect(remote(b,'playhead')).toHaveCount(1);
   await a.keyboard.press('i');await a.locator('[data-multi-id="sequence-2"]').click({position:{x:25,y:16}});await a.keyboard.press('o');
   await a.getByRole('button',{name:'Add comment',exact:true}).click();await a.getByLabel('Comment text').fill('Check the sequence cut.');await a.getByRole('button',{name:'Post comment',exact:true}).click();

@@ -51,7 +51,7 @@ test('local/private storage addresses are rejected', () => {
   for (const ip of ['127.0.0.1', '10.1.2.3', '169.254.169.254', '192.168.0.1', '172.20.0.1', '::1', '::ffff:127.0.0.1', 'fc00::1']) assert.equal(publicAddress(ip), false, ip);
   assert.equal(publicAddress('8.8.8.8'), true);
 });
-test('authenticated import hides credentials, forwards ranges and refreshes expired storage URLs', async () => {
+test('authenticated playback redirects directly, hides API credentials and can renew signed URLs', async () => {
   let calls = [], mediaCalls = 0, proxyCalls = 0;
   const middleware = iconikMiddleware({}, {
     fetch: async (url, options) => {
@@ -80,10 +80,11 @@ test('authenticated import hides credentials, forwards ranges and refreshes expi
     assert.equal(data.name, 'Interview');
     assert.equal(JSON.stringify(data).includes('secret'), false);
     assert.equal(JSON.stringify(data).includes('storage.test'), false);
-    const media = await fetch(base + data.url, { headers: { cookie, range: 'bytes=0-3' } });
-    assert.equal(media.status, 206); assert.equal(await media.text(), 'test');
-    assert.equal(media.headers.get('content-range'), 'bytes 0-3/20');
-    assert.equal(mediaCalls, 2);
+    const media = await fetch(base + data.url, { headers:{cookie,range:'bytes=0-3'},redirect:'manual' });
+    assert.equal(media.status,307);assert.equal(media.headers.get('location'),'https://storage.test/1.mp4');
+    assert.equal((await media.arrayBuffer()).byteLength,0);assert.equal(mediaCalls,0);
+    const fresh=await fetch(base+data.url+'?fresh=1',{headers:{cookie},redirect:'manual'});
+    assert.equal(fresh.headers.get('location'),'https://storage.test/2.mp4');
     assert.ok(calls.some(c => c.url.includes('bypass_url_cache=true')));
     assert.equal(calls[0].options.headers['Auth-Token'], 'secret');
     const denied = await fetch(base + '/api/iconik/resolve', { method: 'POST', headers: { cookie, Origin: 'https://evil.test' }, body: JSON.stringify({ link: asset }) });

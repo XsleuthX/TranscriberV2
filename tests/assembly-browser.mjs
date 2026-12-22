@@ -12,7 +12,7 @@ try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } }), errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
   await page.route('**/fixture/playback.mp4', async route => route.fulfill({ contentType: 'video/mp4', body: await fs.readFile(playback) }));
-  await page.route('**/api/keys', route => route.fulfill({ json: { anthropic: true } }));
+  await page.route('**/api/keys', route => route.fulfill({ json: { anthropic:true, openai:true } }));
   let gatewayOnce = false;
   let hold = false, held, truncate = false,malformedOnce=false;
   await page.route('**/api/ai', async route => {
@@ -70,14 +70,14 @@ try {
   const run = () => page.getByRole('button', { name: 'Run', exact: true }).click();
   const undo = () => page.getByRole('button', { name: /Undo/ }).first().click();
   await seed(); await preset('timeline_get_clips');
-  expect(await page.getByLabel('AI preset').locator('option').allTextContents()).toEqual(['Freeform chat', 'Subtitle Check', 'Subtitle Polish', 'Transcript Check', 'Timeline Get Clips', 'Transcript outline']);
-  await run(); await expect(page.getByText(/Added 1 clips to Timeline/)).toBeVisible();
+  expect(await page.getByLabel('AI preset').locator('option').allTextContents()).toEqual(['Freeform chat', 'Subtitle Check', 'Subtitle Polish', 'Transcript Check', 'Get Clips', 'Transcript outline']);
+  await run(); await expect(page.getByText(/Added 1 clip to the clip library/)).toBeVisible();
   await expect.poll(async () => (await read()).media.one.clips.length).toBe(2);
   let doc = await read(); expect(doc.media.one.clips[1].cueRefs).toEqual(['cue0', 'cue1']); expect([doc.media.one.clips[1].in, doc.media.one.clips[1].out]).toEqual([0, 7]); expect(doc.media.two.clips.length).toBe(1);
   await undo(); await expect.poll(async () => (await read()).media.one.clips.length).toBe(1);
   await seed(); await preset('timeline_get_clips'); hold = true; await run(); await expect.poll(() => !!held).toBe(true);
   await page.locator('.asset').filter({ has: page.locator('b', { hasText: /^two$/ }) }).click();
-  hold = false; await held.reply(); await expect(page.getByText(/Added 1 clips to Timeline/)).toBeVisible();
+  hold = false; await held.reply(); await expect(page.getByText(/Added 1 clip to the clip library/)).toBeVisible();
   await expect.poll(async () => (await read()).media.one.clips.length).toBe(2); expect((await read()).media.two.clips.length).toBe(1);
   await seed(); await preset('story_suggestion'); await run(); await expect(page.getByText(/Added 2 source-linked cards/)).toBeVisible();
   await expect.poll(async () => (await read()).rows.length).toBe(3);
@@ -108,14 +108,14 @@ try {
   fixture.media.one.words = Array.from({ length: 45 }, (_, i) => ({ t: 'quote ' + i, s: i * 4, e: i * 4 + 3 }));
   fixture.media.one.cues = fixture.media.one.words.map((w, i) => ({ id: 'long' + i, ws: i, we: i }));
   await seed(); await preset('timeline_get_clips'); truncate = true; const start = requests.length; await run();
-  await expect(page.getByText(/Added 3 clips to Timeline/)).toBeVisible();
+  await expect(page.getByText(/Added 3 clips to the clip library/)).toBeVisible();
   expect(requests.slice(start).map(r => r.items.length)).toEqual([40, 20, 20, 5]);
   truncate = false;
   await seed(); await preset('timeline_get_clips');
   const brief = 'Find eighteen standalone quotes, each three seconds long';
   gatewayOnce = true;
   await page.locator('textarea').filter({visible:true}).last().fill(brief);
-  await run(); await expect(page.getByText(/Added 18 clips to Timeline/)).toBeVisible();
+  await run(); await expect(page.getByText(/Added 18 clips to the clip library/)).toBeVisible();
   await expect.poll(async () => (await read()).media.one.clips.length).toBe(19);
   await undo(); await expect.poll(async () => (await read()).media.one.clips.length).toBe(1);
   await page.keyboard.press('F3');
@@ -190,13 +190,13 @@ try {
   const scrub = page.locator('.viewer .vscrub'), scrubBox = await scrub.boundingBox();
   await scrub.click({ position: { x: scrubBox.width * .85, y: scrubBox.height / 2 } });
   await page.locator('.viewer button[title="Play"]').click();
-  await expect.poll(() => page.getByLabel('Multi-Timeline tracks', { exact: true }).evaluate(el => el.scrollLeft)).toBeGreaterThan(100);
+  await expect.poll(() => page.getByLabel('Timeline tracks', { exact: true }).evaluate(el => el.scrollLeft)).toBeGreaterThan(100);
   await page.locator('.viewer button[title="Pause"]').click();
   await page.locator('.tlwrap').getByRole('button', { name: 'Fit', exact: true }).click();
-  await expect.poll(() => page.getByLabel('Multi-Timeline tracks', { exact: true }).evaluate(el => el.scrollLeft)).toBe(0);
-  const fit = await page.getByLabel('Multi-Timeline tracks', { exact: true }).evaluate(el => (el.clientWidth - 180) / 120);
+  await expect.poll(() => page.getByLabel('Timeline tracks', { exact: true }).evaluate(el => el.scrollLeft)).toBe(0);
+  const fit = await page.getByLabel('Timeline tracks', { exact: true }).evaluate(el => (el.clientWidth - 180) / 120);
   expect(Number(await page.getByLabel('Timeline zoom', { exact: true }).inputValue())).toBeCloseTo(fit, 1);
   expect(errors).toEqual([]);
   await page.screenshot({ path: '.test-temp/multi-v232.png' });
-  console.log('Adaptive AI batches, File export/import, safe validation, binary audio round-trip, restored settings and Multi-Timeline controls passed.');
+  console.log('Adaptive AI batches, File export/import, safe validation, binary audio round-trip, restored settings and Timeline controls passed.');
 } finally { await browser.close(); }

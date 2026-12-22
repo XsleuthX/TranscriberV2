@@ -1,7 +1,10 @@
+import {canEdit} from './project-delta.js';
+import {placeMotion,sourcePreview} from './motion.js';
+const MotionStudio=React.lazy(()=>import('./MotionStudio.jsx'));
 import StoryBuilder from './StoryBuilder.jsx';
 import ClipReadout from './ClipReadout.jsx';
 import {profile,framing,metadata} from './footage-log.js';
-import ClipLibrary,{ClipEditor,Destination} from './ClipLibrary.jsx';
+import ClipLibrary,{ClipEditor,ClipLibraryWindow,Destination} from './ClipLibrary.jsx';
 import {dragType,entryKey,excerpt,sourceIndex,makeLibraryCard,insertCards,storyTargets,validRange,shotOf} from './clip-library.js';
 import AlignmentRange from './AlignmentRange.jsx';
 import {retimeCue,shiftAlignment} from './alignment-selection.js';
@@ -12,7 +15,7 @@ import { storyView, changeStory, importedLinks, storyTrack } from './story-track
 import { storyDocument, storyFromDocument, copyStoryDocument } from './story-document.js';
 import Collaboration from './Collaboration.jsx';
 import useCollaboration, { sharedTarget } from './use-collaboration.js';
-import { sharedDocument } from './collaboration-core.js';
+import { equal, sharedDocument } from './collaboration-core.js';
 import CollaborationWorkspace from './CollaborationWorkspace.jsx';
 import { editTranscript } from './transcript-edit.js';
 import YouTubePlayer from './YouTubePlayer.jsx';
@@ -34,7 +37,7 @@ import { emptyVet, vetState, validVet, scanVet, applyVet, dismissVet, subtitleFi
 import { screenQuietOutro, transcriptWordsFromSegments, captionsFromSegments, sanitiseCaptionTimes, reviewCaptionQuality, appendSpeechChunk, audioActivity, missingAudioRanges, acceptableRepair, buildSpeechPrompt, correctGlossary } from './subtitle-quality.js';
 import { createAudioTasks, waitForAudio, runWhisperJob } from './audio-task.js';
 import { readMedia, serverSamples } from './media-ingest.js';
-import { ANTHROPIC_MODELS, OPENAI_MODELS, TRANSCRIPTION_MODELS } from './models.js';
+import { DEFAULT_AI_PROVIDER, DEFAULT_OPENAI_MODEL, ANTHROPIC_MODELS, OPENAI_MODELS, TRANSCRIPTION_MODELS } from './models.js';
 import { alignTranscript } from './transcript-timing.js';
 import { alignScriptLines, alignmentLines, englishScript, recognitionWords } from './script-alignment.js';
 import { textMatches, replaceText, timedText, replaceTimedWords } from './text-replace.js';
@@ -42,6 +45,7 @@ import { useDocumentHistory } from './document-history.js';
 import { splitCueText, caretText, storySplitPoint } from './cue-split.js';
 import { cleanChineseCaption, segmentWords as segment } from './subtitle-quality.js';
 import { translationPlan, translateSubtitles } from './subtitle-translation.js';
+import { subtitleRanges, subtitleOverlaps, formatSubtitles } from './subtitle-export.js';
 import { AI_PRESETS, reviewTargets, reviewBatches, parseReview } from './ai-review.js';
 import { findSourceQuotes } from './clip-search.js';
 import { assemblySources, assemblyBatches, readAssemblyJSON, parseQuotePicks, parseStoryPlan } from './ai-assembly.js';
@@ -53,6 +57,8 @@ import './editor-layout.css';
 import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
 import { defaultTracks, newMediaTrack, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
+import {useCloudMedia,DriveImport} from './CloudMedia.jsx';
+import {cloudIdentity,driveSource,sourceSize,clearMediaCache} from './cloud-media.js';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
 import React, { useState, useMemo, useRef, useEffect, useCallback, createContext, useContext } from "react";
@@ -83,9 +89,8 @@ function parseTc(str, fps = FPS) {
 }
 const clock = (s) => (!isFinite(s) || s < 0 ? "00:00" : `${pad(s / 60)}:${pad(s % 60)}`);
 const dur2 = (s) => `${pad(s)}:${pad((s % 1) * FPS + 1e-6)}`;
-const srtStamp = (s) =>
-  `${pad(s / 3600)}:${pad((s / 60) % 60)}:${pad(s % 60)},${pad(Math.round((s % 1) * 1000), 3)}`;
 const frame = 1 / FPS;
+const EMPTY_CUES = [];
 
 /* ── cue accessors — timing derived unless overridden ─────────────────── */
 function cueTime(c, words) {
@@ -152,11 +157,8 @@ function reseg(words, rules, prev) {
     return old ? { ...c, textOverride: old.textOverride, startOverride: old.startOverride, endOverride: old.endOverride } : c;
   });
 }
-const toSRT = (cues, words) =>
-  cues.map((c, i) => {
-    const t = cueTime(c, words);
-    return `${i + 1}\n${srtStamp(t.start)} --> ${srtStamp(t.end)}\n${cueText(c, words)}\n`;
-  }).join("\n");
+const toSRT = (cues, words) => formatSubtitles(
+  subtitleRanges(cues, words, cueTime), i => cueText(cues[i], words));
 
 /**
  * SRT import. A curated SRT is the user's own work — we must reproduce it
@@ -169,13 +171,6 @@ const toSRT = (cues, words) =>
  * cue pins its own timing and text and carries an `orig` snapshot, so later
  * edits can be told apart from what was imported.
  */
-const toVTT = (cues, words) =>
-  "WEBVTT\n\n" + cues.map((c, i) => {
-    const t = cueTime(c, words);
-    const st = (x) => srtStamp(x).replace(",", ".");
-    return `${i + 1}\n${st(t.start)} --> ${st(t.end)}\n${cueText(c, words)}\n`;
-  }).join("\n");
-
 function srtToProject(text) {
   const words = [];
   const cues = [];
@@ -480,7 +475,7 @@ const localX = (el, clientX) => {
 };
 const CLIP_COLORS = ["#2A6E78", "#7A5CB8", "#8A6A20", "#3D5540", "#8A3350", "#3A5A8A"];
 
-/* ── Multi-Timeline document ───────────────────────────────────────────── */
+/* ── Timeline document ───────────────────────────────────────────── */
 
 const TRACK_ORDER = { subtitle: 0, overlay: 1, video: 2, audio: 3, note: 4 };
 /** Captions stay above titles, picture and audio. */
@@ -585,11 +580,17 @@ const CSS = `
 .surface{flex:1;display:flex;flex-direction:column;min-width:0;min-height:0;position:relative}
 .viewer{flex:0 0 auto;display:flex;flex-direction:column;min-height:0;overflow:hidden;padding:4px 0 10px 12px}
 .mediadrawer{margin-top:8px;background:#fff;border:1px solid var(--rule);border-radius:10px;overflow:hidden;display:flex;flex-direction:column;min-height:0}
-.mdhead{display:flex;align-items:center;gap:6px;width:100%;padding:8px 11px;font-size:9.5px;letter-spacing:.09em;text-transform:uppercase;color:var(--ink-3);font-weight:600;border-bottom:1px solid var(--rule)}
-.mdhead:hover{background:var(--field)}
-.mdhead span{font-family:var(--mono);font-size:9px;background:var(--field);padding:1px 6px;border-radius:9px}
-.mdhead i{margin-left:auto;font-style:normal;display:grid;place-items:center;padding:2px;border-radius:5px}
-.mdhead i:hover{background:var(--field-2);color:var(--now)}
+.mdhead,.pool-tabs,.pool-tabs button,.mdhead>button{display:flex;align-items:center}
+.mdhead,.mpmodal>.pool-tabs{border-bottom:1px solid var(--rule);padding:0 5px}
+.mpmodal>.pool-tabs{padding:0 18px;flex:none}
+.mdhead>button{padding:6px 4px;color:var(--ink-3);border-radius:5px}
+.mdhead>button:hover,.pool-tabs button:hover{background:var(--field)}
+.pool-tabs{flex:1;gap:2px}
+.pool-tabs button{font-size:12px;font-weight:500;gap:4px;padding:9px 10px 7px;color:var(--ink-3);border-bottom:2px solid transparent}
+.mdhead .pool-tabs button{padding:7px 5px 5px;font-size:11px}
+.pool-tabs button[aria-pressed=true]{border-color:var(--now);color:var(--now);font-weight:600}
+.pool-tabs span{font:10px var(--mono);background:var(--field);padding:1px 5px;border-radius:10px}
+.pool-tabs [aria-pressed=true] span{background:#e6efff}
 .source-viewer{overflow-y:auto}
 .source-viewer>:is(.vhead,.vtcbar),.source-viewer .mdhead,.source-viewer .mdadd{flex:none}
 .source-viewer .mediadrawer{flex:none}
@@ -652,6 +653,11 @@ const CSS = `
 .cue:hover{box-shadow:0 1px 6px rgba(0,0,0,.09)}
 .cue.now{border-color:#BCD2F2;border-left-color:var(--now);background:#FBFDFF}
 .cue.sel{border-color:var(--now);box-shadow:0 0 0 1px var(--now)}
+.cue.overlapping{border-left:3px solid #ce7309}
+.tx .overlap-warning{display:inline-flex;align-items:center;gap:5px;background:#fff0d7;color:#864100;border-radius:5px;padding:3px 7px;font-size:11px;font-weight:600;line-height:1.4;text-transform:none;letter-spacing:normal}
+.tx button.overlap-warning:hover{background:#ffdfab}
+.cue .overlap-warning{margin-bottom:4px}
+.cue.compact .overlap-times{display:flex;align-items:center;gap:4px;flex-wrap:wrap;margin-bottom:4px}
 .cue.hot{border-left-color:var(--flag)}
 .cue.inrange{background:#F4F8FE;border-color:#C6D9F7}
 .selbadge{position:absolute;left:50%;transform:translateX(-50%);bottom:22px;z-index:12;display:flex;align-items:center;gap:10px;
@@ -850,7 +856,11 @@ const CSS = `
 .addrow b{display:block;font-size:13px;font-weight:500}
 .addrow span{color:var(--ink-dim);font-size:11.5px}
 .mpmodal{max-width:1000px;height:80vh}
-.mptabs{display:flex;gap:2px;padding:0 18px;border-bottom:1px solid var(--rule)}
+.cloud-form{display:grid;gap:13px;margin-top:18px;text-align:left}.cloud-form label{display:grid;gap:6px}.cloud-form select{max-width:100%;padding:7px;border:1px solid var(--rule);background:white;border-radius:5px}
+.cloud-state{display:flex;align-items:center;gap:5px;padding:8px 10px 0;font-size:11px;color:var(--ink-dim)}
+.cloud-state span{width:7px;height:7px;border-radius:50%;background:#bc7721}.cloud-state span.connected{background:#157562}
+.mpsource form,.mpsource>.btn{margin-top:16px}
+.mptabs{display:flex;flex-wrap:wrap;gap:2px;padding:0 18px;border-bottom:1px solid var(--rule)}
 .mptab{padding:10px 14px;font-size:12.5px;color:var(--ink-dim);border-bottom:2px solid transparent;display:flex;align-items:center;gap:7px}
 .mptab:hover{color:var(--ink)}
 .mptab.on{color:var(--now);border-bottom-color:var(--now);font-weight:500}
@@ -1030,9 +1040,9 @@ const MENUS = [
 const WORKSPACES = [
   { id: "transcript", label: "Transcript", key: "F1", icon: FileText },
   { id: "subtitle", label: "Subtitle", key: "F2", icon: FileVideo },
-  { id: "timeline", label: "Timeline", key: "F3", icon: Scissors },
+  { id: "timeline", label: "Clips", key: "F3", icon: Scissors },
   { id: "story", label: "Story", key: "F4", icon: Table },
-  { id: "multi", label: "Multi-Timeline", key: "F5", icon: Layers },
+  { id: "multi", label: "Timeline", key: "F5", icon: Layers },
 ];
 
 /* ═══════════════════════════════════════════════════════════════════════ */
@@ -1046,7 +1056,7 @@ export default function Transcriber() {
    * ASSET-SCOPED vs PROJECT-SCOPED STATE.
    * Words, cues and clips belong to ONE piece of media, so they live inside
    * `media[assetKey]` and swap wholesale when the active asset changes.
-   * Story rows and the Multi-Timeline are project-scoped: they span every
+   * Story rows and the Timeline are project-scoped: they span every
    * asset and must survive a source switch untouched.
    */
   const { doc: documentState, update: updateDocument, history } = useDocumentHistory(() => {
@@ -1092,7 +1102,7 @@ export default function Transcriber() {
       return proposal?retimeCue(c,proposal):c;
     });
   },[reviewing,cur.cues,cur.cuesB]);
-  const cuesA=reviewing?.target==="A"?previewCues:cur.cues, cuesB=reviewing?.target==="B"?previewCues:cur.cuesB||[];
+  const cuesA=reviewing?.target==="A"?previewCues:cur.cues, cuesB=reviewing?.target==="B"?previewCues:cur.cuesB||EMPTY_CUES;
   /**
    * Which track edits land on. In Dual that is the column last touched —
    * otherwise right-clicking a Sub B caption silently edited Sub A.
@@ -1117,7 +1127,7 @@ export default function Transcriber() {
   const setClips = useCallback((fn) =>
     patchAsset(activeAsset, (a) => ({ clips: typeof fn === "function" ? fn(a.clips) : fn })), [activeAsset, patchAsset]);
 
-  // Cross-asset resolvers — Story and Multi-Timeline need a card's OWN cues,
+  // Cross-asset resolvers — Story and Timeline need a card's OWN cues,
   // not whatever happens to be mounted.
   const cuesOf = useCallback((k, tk) => (tk === "B" ? media[k]?.cuesB : media[k]?.cues) || [], [media]);
   const storyCuesOf = useCallback(k=>cuesOf(k,storyTrack(media[k],editTrack,cueText)),[media,editTrack,cuesOf]);
@@ -1184,16 +1194,16 @@ export default function Transcriber() {
   const [ai, setAi] = useState({ task: "freeform", ctx: "A", input: "", out: "", busy: false, status: "" });
   const [reviewFocus, setReviewFocus] = useState(null);
   // Which model provider serves Translate and the AI Assistant.
-  const [aiProvider, setAiProvider] = useState("anthropic");
+  const [aiProvider, setAiProvider] = useState(DEFAULT_AI_PROVIDER);
   const [deepseekModels,setDeepseekModels]=useState(DEEPSEEK_MODELS),[deepseekThinking,setDeepseekThinking]=useState('off'),[modelStatus,setModelStatus]=useState('');
   const aiRequestController=useRef(null);
-  const aiFetch=(url,options)=>aiRequest(url,options,{thinking:deepseekThinking,jsonOutput:options.jsonOutput!==false,onProgress:message=>{setAi(a=>({...a,status:message}));}});
+  const aiFetch=(url,options)=>aiRequest(url,options,{thinking:deepseekThinking,jsonOutput:options.jsonOutput!==false,timeoutMs:options.creativeCode?295000:200000,onProgress:message=>{setAi(a=>({...a,status:message}));}});
   const refreshDeepseekModels=async()=>{
     setModelStatus('Fetching models…');
     try{const response=await fetch('/api/deepseek-models',{method:'POST',headers:{...(keys.deepseek?{'x-user-key':keys.deepseek}:{})},signal:AbortSignal.timeout(25000)});const data=await response.json();if(!response.ok||data.error)throw new Error(data.error?.message||'Model discovery failed.');if(!Array.isArray(data.models)||!data.models.length)throw new Error('No text models returned.');setDeepseekModels(data.models);setModelStatus('Available models refreshed from DeepSeek.');}
     catch(error){setModelStatus(error.name==='TimeoutError'?'Model refresh timed out. Documented model choices are still available.':error.message);}
   };
-  const [modelChoices, setModelChoices] = useState({ anthropic: 'claude-sonnet-4-6', openai: 'gpt-4.1-mini' });
+  const [modelChoices, setModelChoices] = useState({ anthropic: 'claude-sonnet-4-6', openai: DEFAULT_OPENAI_MODEL });
   const aiKeyName = aiProvider === "anthropic" ? "anthropic" : aiProvider;
   const aiModels = aiProvider === "deepseek" ? deepseekModels
     : aiProvider === "openai" ? OPENAI_MODELS : ANTHROPIC_MODELS;
@@ -1305,7 +1315,7 @@ export default function Transcriber() {
     applyDocument: next => {
       const media = Object.fromEntries(Object.entries(next.media).map(([id, asset]) => {
         const previous = history.current.media[id];
-        const resources = previous && previous.sharedFile?.id === asset.sharedFile?.id ?
+        const resources = previous && cloudIdentity(previous)===cloudIdentity(asset) && previous.sharedFile?.id === asset.sharedFile?.id ?
           Object.fromEntries(['url','pcm','pcmRate','offline','audioError'].filter(k => k in previous).map(k => [k,previous[k]])) : {};
         const url = asset.sharedFile ? collaboration.mediaURL(asset.sharedFile.id) : resources.url || null;
         return [id, { ...asset, ...resources, url, offline: !url }];
@@ -1314,11 +1324,30 @@ export default function Transcriber() {
       history.replace({ ...document, media });
       setProjectName(settings.projectName); setDict(settings.dictionary || { asr: [], tr: [] });
       if (typeof settings.priming === 'boolean') setPrime(settings.priming);
-      if (!media[activeAsset]) setActiveAsset(Object.keys(media)[0]);
-      setSel(null); setSelCue(null); setActiveCard(null); setMtlSel(new Set());
+      // Navigation belongs to this browser. Match selections by identity
+      // rather than leaving them on the old row numbers after a remote insert.
+      const asset=media[activeAsset];
+      if (!asset) { setActiveAsset(Object.keys(media)[0]); setTlSel(null); }
+      if (sel && !equal(words,asset?.words)) setSel(null);
+      if (selCue!=null || rowSel.size || rowAnchor.current!=null) {
+        const list=(editTrack==='B'?asset?.cuesB:asset?.cues)||[];
+        const byId=new Map(list.map((cue,i)=>[cue.id,i]));
+        const remap=i=>byId.get(cues[i]?.id)??null;
+        setSelCue(remap(selCue));
+        setRowSel(new Set([...rowSel].map(remap).filter(i=>i!=null)));
+        rowAnchor.current=remap(rowAnchor.current);
+      }
+      if (selClip && !asset?.clips?.some(c=>c.id===selClip)) setSelClip(null);
+      if (activeCard && !next.rows.some(row=>row.id===activeCard.rowId && row.cards.some(c=>c.id===activeCard.cardId))) setActiveCard(null);
+      if (mtlSel.size) {
+        const ids=new Set(next.mtl.clips.map(c=>c.id));
+        setMtlSel(new Set([...mtlSel].filter(id=>ids.has(id))));
+      }
     }
   });
-  const sharedReadOnly = !!collaboration.target && (!collaboration.ready || collaboration.role !== 'editor');
+  const sharedReadOnly = !!collaboration.target && (!collaboration.ready || !canEdit(collaboration.role));
+  const cloud=useCloudMedia({media,history,patchAsset,ready:restored&&(!collaboration.target||collaboration.ready),notify:setToast});
+  const [proxyRequest,setProxyRequest]=useState(0);
   const onSharedUpload = (assetKey, sharedFile) => setMedia(current => {
     if (!current[assetKey]) return current;
     return { ...current, [assetKey]: { ...current[assetKey], sharedFile, url: collaboration.mediaURL(sharedFile.id), offline: false } };
@@ -1415,6 +1444,16 @@ export default function Transcriber() {
       return f32;
     }
 
+    if (media[key]?.drive&&sourceSize(media[key].url)&&(!media[key].iconik||cloud.status[key]?.kind==='drive')) {
+      const url=media[key].url;
+      if(sourceSize(url)>64*1024**2)throw Error('For audio preparation use a Drive proxy below 64 MiB or import a local file.');
+      const response=await fetch(url);
+      if(!response.ok)throw Error('Reconnect Drive before preparing audio.');
+      const samples=await extractAudio(await response.blob(),onProgress,true);
+      if(history.current.media[key]?.url!==url)throw Error('Source changed during audio preparation.');
+      storeSamples(key,samples);
+      return samples;
+    }
     if (media[key]?.iconik) {
       return remoteSamples(key, media[key], onProgress);
     }
@@ -1560,7 +1599,7 @@ export default function Transcriber() {
         }
       }
 
-      // In Multi-Timeline the clock is PROJECT time, which no single source
+      // In Timeline the clock is PROJECT time, which no single source
       // file measures — so it always advances synthetically there.
       if (v && playbackSource && ws !== "multi") setTime(v.currentTime);
       else {
@@ -2516,7 +2555,7 @@ export default function Transcriber() {
     // Once audio is decoded the File is no longer required, so the upload
     // filename has to come from the asset rather than the (possibly absent) file.
     const srcName = file?.name || cur.name || "audio";
-    const hasAudio = !!file || pcmStore.current.has(key) || !!cur.pcm || !!cur.iconik;
+    const hasAudio = !!file || pcmStore.current.has(key) || !!cur.pcm || !!cur.iconik || !!(cur.drive&&cur.url);
     if (!hasAudio) {
       if (cur.offline || cur.url === null) {
         setToast(`“${cur.name}” has no media in this session. Open the Media Pool and Relink it.`);
@@ -2879,7 +2918,7 @@ export default function Transcriber() {
     const {jobs,skips}=storyQueue(doc.rows,doc.media,target,cueText,cueTime,only);
     const eligible=jobs.filter(item=>{
       const asset=doc.media[item.key];
-      if(!asset?.pcm && !asset?.iconik && !fileStore.current.has(item.key) && !pcmStore.current.has(item.key)){
+      if(!asset?.pcm && !asset?.iconik && !(asset?.drive&&asset.url) && !fileStore.current.has(item.key) && !pcmStore.current.has(item.key)){
         skips.push("Row "+item.row+" · relink the source media");return false;
       }
       item.file=fileStore.current.get(item.key);
@@ -2951,7 +2990,7 @@ export default function Transcriber() {
     if (!lines.length || lines.some(l=>!l.trim())) { setToast("Each line needs spoken text."); return; }
     const signature=alignmentSignature(history.current.media[activeAsset]);
     const file = fileStore.current.get(activeAsset);
-    const hasAudio = !!file || pcmStore.current.has(activeAsset) || !!cur.pcm || !!cur.iconik;
+    const hasAudio = !!file || pcmStore.current.has(activeAsset) || !!cur.pcm || !!cur.iconik || !!(cur.drive&&cur.url);
 
     if (!TRANSCRIBE_URL || !hasAudio) {
       setToast("Align-To-Audio needs the media. Add or relink it in the Media Pool.");
@@ -3222,13 +3261,16 @@ export default function Transcriber() {
     const source=selectedTrack==='B'?{...asset,cues:asset.cuesB||[]}:asset;
     return assemblySources({media:{[key]:source}},key,false,cueText,cueTime);
   };
-  const askForQuotes = async (prompt, signal) => {
+  const askForQuotes = async (prompt, signal, frames, jsonOutput=true,creativeCode=false) => {
     const send = () => aiFetch(AI_URL, {
+      jsonOutput,creativeCode,
       method: 'POST', signal,
       headers: { 'Content-Type': 'application/json', 'x-ai-provider': aiProvider, 'x-ai-model': aiModel,
+        ...(creativeCode?{'x-creative-code':'1'}:{}),
         ...(keys[aiKeyName] ? { 'x-user-key': keys[aiKeyName] } : {}) },
-      body: JSON.stringify({ model: aiModel,
-        max_tokens: aiProvider === 'openai' && aiModel === 'gpt-3.5-turbo' ? 4096 : 8192,
+      body: JSON.stringify({ model: aiModel,...(Array.isArray(frames)&&frames.length?{frames}:{}),
+        max_tokens: creativeCode&&aiProvider==='openai'&&aiModel==='gpt-4.1-mini'?32768:
+          aiProvider === 'openai' && aiModel === 'gpt-3.5-turbo' ? 4096 : 8192,
         messages: [{ role: 'user', content: prompt }] })
     });
     let response;
@@ -3241,8 +3283,10 @@ export default function Transcriber() {
     }
     const data = await response.json();
     if (!response.ok || data.error) throw Error(data.error?.message || 'AI request failed.');
-    if (data.incomplete) throw Object.assign(Error('The model returned an incomplete response. Try a smaller section.'), { incomplete:true });
-    return (data.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
+    const output=(data.content || []).filter(block => block.type === 'text').map(block => block.text).join('\n');
+    if (data.incomplete || data.stop_reason==='max_tokens') throw Object.assign(Error(creativeCode?
+      'The model stopped before finishing the composition.':'The model returned an incomplete response. Try a smaller section.'), { incomplete:true,partial:output });
+    return output;
   };
   useEffect(() => {
     return () => clipFinderController.current?.abort();
@@ -3272,7 +3316,8 @@ export default function Transcriber() {
   };
 
 
-  const [libraryOpen,showLibrary]=useState(false);
+  const [libraryVisible,setLibraryVisible]=useState(false);
+  const clipCount=useMemo(()=>Object.values(media).reduce((n,m)=>n+(m.clips?.length||0),0),[media]);
   const [reviewQuote,setReviewQuote]=useState(null);
   const [quoteTarget,setQuoteTarget]=useState('new');
   const finderCount=useMemo(()=>modal?.kind==='clipfind'?finderItems(activeAsset,editTrack).length:0,
@@ -3382,7 +3427,23 @@ export default function Transcriber() {
     if(sharedReadOnly||ai.busy)return;
     pauseSource();setModal({kind:'story-builder',initial,brief});
   };
-  const libraryProps={openBuilder,builderBusy:ai.busy,activate:key=>openSource(key),askForQuotes,quoteModel:aiModel,hasQuoteKey:!!(envKeys[aiKeyName]||keys[aiKeyName]||!TRANSCRIBE_URL),
+  const openMotion = (card,director=false) => {
+    const preview=sourcePreview(card,rows,media,activeAsset,time,c=>cardRange(c,storyCuesOf(c.assetKey),wordsOf(c.assetKey)));
+    setMenu(null); pauseSource(); setPlaying(false); setModal({kind:'motion',card,preview,creative:typeof director==='string'?director:media[card?.motionAssetKey]?.creative?'creative':null,director:director===true||!!media[card?.motionAssetKey]?.director});
+  };
+  const registerMotion = (file,meta) => {
+    if(sharedReadOnly)throw Error('This project is read only.');
+    const offline=meta.motionId && Object.entries(history.current.media).find(([,a])=>
+      !a.url && a.motionId===meta.motionId && a.motionVersion===meta.motionVersion);
+    const key=offline?.[0] || 'a_'+crypto.randomUUID();
+    fileStore.current.set(key,file);
+    const asset={words:[],cues:[],cuesB:[],clips:[],...offline?.[1],...meta,
+      name:file.name,type:'local',url:URL.createObjectURL(file),offline:false,size:file.size,mimeType:file.type};
+    setMedia(m=>({...m,[key]:asset}));
+    return key;
+  };
+  const libraryProps={useVisionModel:()=>{setAiProvider('openai');setModelChoices(prev=>({...prev,openai:'gpt-4.1-mini'}));},
+    openBuilder,builderBusy:ai.busy,activate:key=>openSource(key),askForQuotes,quoteModel:aiModel,hasQuoteKey:!!(envKeys[aiKeyName]||keys[aiKeyName]||!TRANSCRIBE_URL),
     setupQuoteKey:()=>setKeyModal({provider:aiKeyName}),keyDialog:!!keyModal,fileFor:key=>fileStore.current.get(key),classify:classifySources,updateLogs,readOnly:sharedReadOnly,media,activeAsset,track:editTrack,text:cueText,time:cueTime,format:formatClipTime,rows,
     send:sendToStory,save:saveToLibrary,change:changeLibrary,selClip,pause:pauseSource,tlSel,
     file:fileStore.current.get(activeAsset),apiKey:keys.openai,hasKey:!!(keys.openai||envKeys.openai),setup:()=>setKeyModal({provider:'openai'}),
@@ -3716,7 +3777,7 @@ export default function Transcriber() {
           id: 'ai_clip_' + crypto.randomUUID(), in: pick.in, out: pick.out, label: pick.label, cueRefs: pick.cueRefs,
           shot:profile(m[sourceKey])||"Interview", shotSize:framing(m[sourceKey]), notes: pick.why, color: CLIP_COLORS[(m[sourceKey].clips.length + index) % CLIP_COLORS.length], enabled: true }))] } }));
         setActiveAsset(sourceKey); setWs('timeline');
-        setAi(a => ({ ...a, busy: false, status: 'Added ' + candidates.length + ' clips to Timeline for ' + history.current.media[sourceKey].name + '. ' + note + ' Undo is available.' }));
+        setAi(a => ({ ...a, busy: false, status: 'Added ' + candidates.length + (candidates.length===1?' clip':' clips') + ' to the clip library for ' + history.current.media[sourceKey].name + '. ' + note + ' Undo is available.' }));
       }
     } catch (error) { setAi(a => ({ ...a, busy: false, status: 'Assembly failed: ' + error.message + ' Existing work kept.' })); }
   };
@@ -3920,18 +3981,40 @@ export default function Transcriber() {
     setToast(all ? 'Replaced all matches in this media. Undo is available.' : 'Replaced this match. Undo is available.');
   };
 
-  const importIconik = async (remote) => {
-    const key = Object.keys(media).find(k => media[k].iconik?.assetId === remote.assetId) || 'iconik_' + remote.assetId;
-    if (audioTasks.current.current?.assetKey === key) cancelAudioTask();
-    pcmStore.current.delete(key);
-    const asset = { pcm: null, audioError: null, name: remote.name, type: 'iconik', url: remote.url, offline: false,
-      iconik: { assetId: remote.assetId, proxyId: remote.proxyId, audioUrl: remote.audioUrl }, startTc: remote.startTc };
-    setMedia(m => ({ ...m, [key]: { words: [], cues: [], cuesB: [], clips: [], ...m[key], ...asset } }));
-    setActiveAsset(key);
-    setToast('Iconik proxy connected. Extracting audio…');
-    remoteSamples(key, asset).then(() => {
-      if (!audioTasks.current.current) setToast('Iconik audio ready. Use Transcribe, Subtitles, and Story as usual.');
-    }).catch(error => { if (error.name !== 'AbortError') { patchAsset(key, { audioError: error.message }); if (!audioTasks.current.current) setToast(error.message); } });
+  const importIconik = async remote => {
+    const known=Object.keys(media).find(k=>media[k].iconik?.assetId===remote.assetId);
+    if(!known&&sharedReadOnly)throw Error('Only an editor can add a source. Reconnect an existing asset.');
+    const key=known||'iconik_'+remote.assetId;
+    if(known&&media[key].sharedFile)throw Error('This asset already plays from a hosted upload.');
+    if(known&&media[key].iconik.proxyId!==remote.proxyId&&sharedReadOnly)throw Error('Reconnect the original proxy.');
+    if(!known||media[key].iconik.proxyId!==remote.proxyId){
+      if(audioTasks.current.current?.assetKey===key)cancelAudioTask();
+      pcmStore.current.delete(key);
+      const iconik={assetId:remote.assetId,proxyId:remote.proxyId};
+      setMedia(m=>({...m,[key]:{words:[],cues:[],cuesB:[],clips:[],name:remote.name,...m[key],
+        type:'iconik',iconik,url:null,offline:true,pcm:null,audioError:null,startTc:remote.startTc}}));
+    }
+    await cloud.connect(key,{remote});
+    setActiveAsset(key);setToast('Iconik proxy connected. Audio is prepared on demand.');
+  };
+  const importDrive=async(id,backup)=>{
+    const known=Object.keys(media).find(k=>media[k].drive?.id===id);
+    if(sharedReadOnly&&!known)throw Error('Choose the Drive file already linked to this project.');
+    const key=backup||known||'drive_'+id;
+    if(sharedReadOnly&&media[key]?.drive?.id!==id)throw Error('Select the existing backup.');
+    if(backup&&media[key]?.drive&&media[key].drive.id!==id&&!window.confirm('Replace the Drive backup for this project?'))return;
+    if(media[key]?.sharedFile)throw Error('This asset already has a hosted upload. Choose a different source.');
+    const prepared=await driveSource(id);
+    if(media[key]?.drive?.id!==id){
+      setMedia(m=>({...m,[key]:{words:[],cues:[],cuesB:[],clips:[],name:prepared.name,type:'drive',
+        mimeType:prepared.mimeType,mediaKind:prepared.mimeType.startsWith('audio/')?'audio':'video',
+        ...m[key],drive:{id},url:null,offline:true}}));
+    }
+    // Keep an available primary on first attachment. An explicit selection
+    // of an existing backup switches only this browser to Drive.
+    const attach=backup&&media[key]?.drive?.id!==id;
+    await cloud.connect(key,{driveFirst:!attach,prepared});
+    setActiveAsset(key);setToast(attach?'Google Drive backup linked.':'Google Drive connected.');
   };
 
   const runTranscribeBatch=async (keysToRun,folder)=>{
@@ -4071,8 +4154,51 @@ export default function Transcriber() {
     }
     setToast("Imported "+cs.length+" cues into Sub "+tk+".");
   };
+  const subtitleJobs = useMemo(() => {
+    const tracks = track === 'DUAL' ? [['A', cuesA], ['B', cuesB]] : [[track, track === 'B' ? cuesB : cuesA]];
+    return tracks.map(([tk, list]) => {
+      const ranges = subtitleRanges(list, words, cueTime, tcOffsetVal);
+      return { tk, list, ranges, overlaps: subtitleOverlaps(ranges) };
+    });
+  }, [track, cuesA, cuesB, words, tcOffsetVal]);
+  const conflicts = subtitleJobs.filter(job => job.overlaps.size);
+  useEffect(() => {
+    if (modal?.kind === 'overlaps' && (!conflicts.length || modal.asset !== activeAsset)) setModal(null);
+  }, [modal, conflicts.length, activeAsset]);
+  const overlapsFor = tk => subtitleJobs.find(job => job.tk === tk).overlaps;
+  const revealOverlap = (tk, index) => {
+    const list = tk === 'A' ? cuesA : cuesB;
+    pauseSource();
+    setModal(null);
+    setVetOnly(false);
+    setWs('subtitle');
+    setOverlayTrack(tk);
+    setSelCue(index);
+    hold();
+    const scroll = track !== 'DUAL' ? setFollowTarget : tk === 'A' ? setFollowA : setFollowB;
+    scroll(null);
+    requestAnimationFrame(() => {
+      scroll(index);
+      const start = cueTime(list[index], words).start;
+      setTime(start);
+      if (videoRef.current && playbackSource) videoRef.current.currentTime = start;
+    });
+  };
+  const nextOverlap = tk => {
+    const affected = [...overlapsFor(tk).keys()].sort((a,b) => a-b);
+    const current = tk === editTrack ? selCue : null;
+    revealOverlap(tk, affected.find(i => i > (current ?? -1)) ?? affected[0]);
+  };
+  const overlapButton = (tk, includeTrack = false) => {
+    const count = overlapsFor(tk).size;
+    return count > 0 && <button className="overlap-warning" aria-live="polite"
+      title={'Jump to next overlapping cue in Sub ' + tk} onClick={() => nextOverlap(tk)}>
+      {includeTrack && 'Sub ' + tk + ' · '}{count} overlapping cues ↓
+    </button>;
+  };
   const subHeader=(tk,list,dual=false)=><div className="dualhead sub-tools">
     <span>Sub {tk} · {list.length}</span>
+    {overlapButton(tk)}
     {dual && overlayTrack===tk && <em>driving playback</em>}
     <span className="sub-actions">
       <button aria-label={"Load Sub "+tk} disabled={sharedReadOnly} onClick={e=>e.currentTarget.nextElementSibling.click()}>Load</button>
@@ -4118,22 +4244,16 @@ export default function Transcriber() {
     }
   };
 
-  const exportSubs = (fmt = "srt") => {
-    const build = fmt === "vtt" ? toVTT : toSRT;
-    const off = useSrcTc ? (parseTc(cur.startTc || "") ?? 0) : 0;
-    const jobs = track === "DUAL"
-      ? [["A", cuesA], ["B", cuesB]]
-      : [[editTrack, cues]];
+  const exportSubs = (fmt = "srt", confirmed = false) => {
+    if (conflicts.length && !confirmed) {
+      setModal({kind:'overlaps', fmt, asset:activeAsset});
+      return;
+    }
     let n = 0;
-    for (const [tk, list] of jobs) {
+    for (const {tk, list, ranges} of subtitleJobs) {
       if (!list.length) continue;
-      const shifted = off
-        ? list.map((c) => {
-            const t = cueTime(c, words);
-            return { ...c, startOverride: t.start + off, endOverride: t.end + off };
-          })
-        : list;
-      save(`${baseName()}_Sub${tk}.${fmt}`, build(shifted, words),
+      const content = formatSubtitles(ranges, i => cueText(list[i], words), fmt);
+      save(`${baseName()}_Sub${tk}.${fmt}`, content,
         fmt === "vtt" ? "text/vtt" : "text/plain");
       n++;
     }
@@ -4182,7 +4302,7 @@ export default function Transcriber() {
       const typing = e.target.isContentEditable || /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
       if (menu && e.key === 'Escape') { setMenu(null); return; }
       if (keyModal) { if (e.key === "Escape") setKeyModal(null); return; }
-      if (modal?.kind === "reference" || modal?.kind === "reference-script" || modal?.kind === "story-builder") return;
+      if (modal?.kind === "reference" || modal?.kind === "reference-script" || modal?.kind === "story-builder" || modal?.kind === "motion") return;
       if (modal) { if (e.key === "Escape") setModal(null); return; }
       if (mtlCtx && e.key === "Escape") { setMtlCtx(null); return; }
       if (ctx && e.key === "Escape") { setCtx(null); return; }
@@ -4360,7 +4480,7 @@ export default function Transcriber() {
   if(ws==='timeline'){const clip=clips.find(c=>c.id===selClip);Object.assign(teamContext,{kind:selClip?'clip':'range',id:selClip||'source-range',timeStart:tlSel?.start??clip?.in??time,timeEnd:tlSel?.end??clip?.out});}
   if(ws==='multi'){const clip=mtl.clips.find(c=>mtlSel.has(c.id));const start=mtlMarks.in??clip?.pin??time;Object.assign(teamContext,{kind:mtlSel.size?'multi':'range',id:[...mtlSel][0]||'sequence-range',selectionIds:[...mtlSel].slice(0,100),timeStart:start,timeEnd:mtlMarks.out!=null&&mtlMarks.out>start?mtlMarks.out:clip?.pout});}
 
-  const player = (<Viewer poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
+  const player = (<Viewer onCloudError={()=>cloud.failed(activeAsset,videoUrl)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
                 mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
                 videoRef={videoRef} videoUrl={videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
@@ -4422,7 +4542,7 @@ export default function Transcriber() {
             {envKeys.workspaceProtected && <form method="post" action="/auth/logout" style={{ margin: 0 }}>
               <button className="btn sm" type="submit">Sign out</button>
             </form>}
-            <Collaboration collaboration={collaboration} media={media} fileFor={id => fileStore.current.get(id)} onUploaded={onSharedUpload} onBackup={exportProjectFile} />
+            <Collaboration proxyRequest={proxyRequest} collaboration={collaboration} media={media} fileFor={id => fileStore.current.get(id)} onUploaded={onSharedUpload} onBackup={exportProjectFile} />
             <button className="share" onClick={() => exportSubs("srt")}>
               <Download size={13} /> Export
             </button>
@@ -4440,7 +4560,11 @@ export default function Transcriber() {
 
           {ws !== "multi" && (
             <>
-              <select className="barsel" value={track} onChange={(e) => setTrack(e.target.value)}
+              <select className="barsel" value={track} onChange={e => {
+                const next = e.target.value;
+                setOverlayTrack(next === "DUAL" ? editTrack : next);
+                setTrack(next);
+              }}
                 title="Which subtitle track this view reads and writes">
                 <option value="A">Sub A</option>
                 <option value="B">Sub B</option>
@@ -4471,7 +4595,7 @@ export default function Transcriber() {
               <button className="tb" disabled={sharedReadOnly || tr.busy || !cues.length}
                 title={'Sub ' + editTrack + ' · Replace Chinese and English commas with two spaces and remove other punctuation across this track'}
                 onClick={cleanSubtitlePunctuation}>
-                中文去标点 · Sub {editTrack}
+                No Punctuations
               </button>
             </>
           )}
@@ -4502,7 +4626,7 @@ export default function Transcriber() {
                 <Plus size={15} /> Section
               </button>
               <span className="sep" />
-              <button className={'tb'+(libraryOpen?' on':'')} aria-pressed={libraryOpen} onClick={()=>showLibrary(v=>!v)}><Scissors size={14}/>Clip library</button>
+
               <button className="tb" onClick={() => setModal({ kind: "storydoc" })}>
                 <FileText size={15} /> Google Docs
               </button>
@@ -4517,7 +4641,7 @@ export default function Transcriber() {
                   setToast('Story cleared. Use Undo to restore it.');
                 }}><Trash2 size={14}/> Clear Story</button>
               <button className="tb pri" onClick={()=>pushToMulti()} disabled={!rows.some((r) => r.cards.length)}>
-                <Layers size={15} /> Push to Multi-Timeline
+                <Layers size={15} /> Push to Timeline
               </button>
             </>
           )}
@@ -4592,12 +4716,20 @@ export default function Transcriber() {
               {/* Media lives directly under the player it feeds, not in a
                   separate rail competing with the document for width. */}
               <div className="mediadrawer">
-                <button className="mdhead" onClick={() => setPoolOpenV((v) => !v)}>
-                  <ChevronRight size={11} style={{ transform: poolOpenV ? "rotate(90deg)" : "none" }} />
-                  Media <span>{assets.length}</span>
-                  <i onClick={(e) => { e.stopPropagation(); setModal({ kind: "pool" }); }}
-                     title="Open Media Pool"><Maximize2 size={11} /></i>
-                </button>
+                <div className="mdhead">
+                  <button aria-label={poolOpenV?'Collapse Media Pool':'Expand Media Pool'}
+                    aria-expanded={poolOpenV} onClick={() => setPoolOpenV(v=>!v)}>
+                    <ChevronRight size={13} style={{ transform: poolOpenV ? "rotate(90deg)" : "none" }} />
+                  </button>
+                  <PoolTabs tab={libraryVisible?'clips':'media'} select={tab=>{
+                    if(tab==='clips')setLibraryVisible(v=>!v);
+                    else {setLibraryVisible(false);setPoolOpenV(true);}
+                  }}
+                    mediaCount={assets.length} clipCount={clipCount}/>
+                  <button title="Open Media Pool" onClick={()=>setModal({kind:'pool',tab:libraryVisible?'clips':'media'})}>
+                    <Maximize2 size={12} />
+                  </button>
+                </div>
                 {poolOpenV && (<>
                   <div className="mdlist">
                     {assets.map((a) => {
@@ -4650,6 +4782,9 @@ export default function Transcriber() {
 
         {/* surface */}
         <div className="surface" data-collab-workspace={ws} data-collab-asset={activeAsset} data-collab-track={editTrack} data-ac={String(activeCue)} data-at={String(activeTurn)} data-follow={String(follow)}>
+          {vetOnlyView && ws==='subtitle' && conflicts.length>0 && <div className="dualhead sub-tools">
+            {conflicts.map(({tk}) => <React.Fragment key={tk}>{overlapButton(tk,true)}</React.Fragment>)}
+          </div>}
           {vetOnlyView && <><VetIssues flags={visibleVet} onReveal={revealVet} onApply={applyVetFlags} onDismiss={dismissVetFlags}/><Transport {...{ playing, toggle, time, duration, seek }} /></>}
           {!vetOnlyView && ws === "transcript" && (
             <>
@@ -4705,7 +4840,7 @@ export default function Transcriber() {
               <div className="paper dual">
                 {[["A", cuesA], ["B", cuesB]].map(([tk, list]) => (
                   <div className={`dualcol${overlayTrack === tk ? " active" : ""}`} key={tk} data-sub-track={tk}
-                    onMouseDown={() => setOverlayTrack(tk)}>
+                    onMouseDown={() => setOverlayTrack(tk)} onFocusCapture={() => setOverlayTrack(tk)}>
                     {subHeader(tk,list,true)}
                     {list.length ? (
                       <VirtualList count={list.length} estimate={62}
@@ -4720,6 +4855,7 @@ export default function Transcriber() {
                           return (
                             <div className="cues" style={{ padding: "0 14px" }}>
                               <CueRow c={c} i={i} words={words} rules={rules} compact
+                                overlap={overlapsFor(tk).get(i)} onReveal={index => revealOverlap(tk, index)}
                                 now={i === (tk === "B" ? activeB : activeA)}
                                 selected={overlayTrack === tk && selCue === i} used={undefined}
                                 onSelect={() => { setSelCue(i); setOverlayTrack(tk); hold(); }}
@@ -4766,6 +4902,7 @@ export default function Transcriber() {
                     return (
                       <div className="cues" style={{ padding: "0 24px" }}>
                         <CueRow c={c} i={i} words={words} rules={rules}
+                          overlap={overlapsFor(track).get(i)} onReveal={index => revealOverlap(track, index)}
                           proposed={reviewing?.target===editTrack && reviewing.changes.has(c.id)} reviewTrack={editTrack}
                           now={i === activeCue} selected={selCue === i} used={used.get(canonRef(c.id))}
                           inRange={rowSel.has(i)}
@@ -4813,7 +4950,7 @@ export default function Transcriber() {
 
           {ws === "story" && (
             <div className="storywrap">
-              {libraryOpen&&<ClipLibrary story lib={libraryProps} close={()=>showLibrary(false)}/>}
+
               <div className={'storydoc '+(productionView?'production':'writing')}>
                 <div className="story-heading">
                   <div className="story-heading-main">
@@ -4853,6 +4990,7 @@ export default function Transcriber() {
                         });
                         setDragRow(null); setOverRow(null);
                       }}
+                      onMotion={sharedReadOnly||ai.busy?null:openMotion}
                       onAlignCard={!job && !sharedReadOnly ? id=>alignStory(id) : null}
                       onSplitCue={splitStoryCue}
                       onSelectCard={(cardId, cueStart) => {
@@ -4916,7 +5054,7 @@ export default function Transcriber() {
                   {notesOption}
                   <button className="btn sm pri" onClick={()=>pushToMulti()}
                     disabled={!rows.some((r) => r.cards.length)}>
-                    <Layers size={12} /> Push to Multi-Timeline
+                    <Layers size={12} /> Push to Timeline
                   </button>
                 </div>
               </div>
@@ -5122,7 +5260,7 @@ export default function Transcriber() {
                     </label>
                     <button className="btn pri" style={{ justifyContent: "center" }}
                       title="Replace the selected subtitle track. Hosted engines may charge for audio." disabled={sharedReadOnly || !!job || !alignText.trim() ||
-        (!words.length && !fileStore.current.get(activeAsset) && !pcmStore.current.has(activeAsset) && !cur.pcm && !cur.iconik)}
+        (!words.length && !fileStore.current.get(activeAsset) && !pcmStore.current.has(activeAsset) && !cur.pcm && !cur.iconik && !(cur.drive&&cur.url))}
                       onClick={()=>runAlign()}>
                       Align-To-Audio → Sub {alignTarget}
                     </button>
@@ -5540,6 +5678,7 @@ export default function Transcriber() {
         </div>
       </div>
 
+      {libraryVisible && <ClipLibraryWindow lib={libraryProps} draggable={ws==='story'} close={()=>setLibraryVisible(false)}/>}
       {/* ── footer: VIEW MODE tabs + transport ─────────────────────── */}
       <div className="foot">
         <div className="vtabs">
@@ -5624,7 +5763,8 @@ export default function Transcriber() {
               <button onClick={() => { setShowHelp((v) => !v); setMenu(null); }}>
                 <Info size={14} /> {showHelp ? "Hide help text" : "Show help text"}</button>
             </>)}
-            {menu === "plugin" && <button disabled>No plug-ins installed</button>}
+            {menu === "plugin" && <><button disabled={sharedReadOnly||ai.busy} onClick={()=>openMotion(null,'creative')}>Creative Studio</button>
+              <button disabled={sharedReadOnly||ai.busy} onClick={()=>openMotion(null)}>Motion Studio</button></>}
             {menu === "media" && (<>
               <button onClick={() => { setDrawer("transcribe"); setMenu(null); }}>
                 <Mic size={14} /> Transcribe…</button>
@@ -5691,6 +5831,25 @@ export default function Transcriber() {
         </div>
       )}
 
+      {modal?.kind==="motion"&&<React.Suspense fallback={<div role="status">Opening Motion Studio…</div>}>
+        <MotionStudio lib={libraryProps} data={mtl.motionProjects} director={modal.director} productions={mtl.directorProjects}
+          creative={modal.creative} films={mtl.creativeFilms}
+          storeFilm={film=>setMtl(d=>({...d,creativeFilms:[...(Array.isArray(d.creativeFilms)?d.creativeFilms:[]).filter(x=>x?.id!==film.id),film]}))}
+          switchStudio={director=>setModal(m=>({...m,director:director===true,creative:typeof director==='string'?director:null}))}
+          saveProduction={project=>setMtl(d=>({...d,directorProjects:[...(Array.isArray(d.directorProjects)?d.directorProjects:[]).filter(p=>p?.id!==project.id),project]}))} card={modal.card} preview={modal.preview}
+          close={()=>setModal(null)} register={registerMotion}
+          save={project=>setMtl(d=>({...d,motionProjects:[...(Array.isArray(d.motionProjects)?d.motionProjects:[]).filter(p=>p?.id!==project.id),project]}))}
+          insert={(key,asset)=>{
+            const next=placeMotion(history.current.mtl,key,asset,time);
+            setMtl(next);setMtlSel(new Set([next.clips.at(-1).id]));setTime(next.clips.at(-1).pin);
+            setModal(null);setWs('multi');setToast('Motion added at playhead.');
+          }}
+          attach={(key,asset)=>{
+            setRows(rs=>rs.map(r=>({...r,cards:r.cards.map(c=>c.id===modal.card.id?
+              {...c,motionAssetKey:key,motionDuration:asset?.duration,motionName:asset?.name}:c)})));
+            setModal(null);setToast(key?'Animation linked. Push the card to Timeline to preview.':'Card now uses its original text.');
+          }}/>
+      </React.Suspense>}
       {modal?.kind === "story-builder" && (
         <StoryBuilder lib={libraryProps} initial={modal.initial} brief={modal.brief} provider={aiProvider}
           close={()=>setModal(null)} openLibrary={()=>{setModal(null);setDrawer(null);setWs('timeline');}}
@@ -5700,7 +5859,7 @@ export default function Transcriber() {
             if(added.some(r=>r.cards.some(c=>c.col==='audio')))setStoryAudio(true);
             setActiveCard({rowId:added[1].id,cardId:added[1].cards[0].id});
             if(added.some(row=>row.cards.some(card=>card.notes)))setProductionView(true);
-            showLibrary(false);setModal(null);setWs('story');
+            setModal(null);setWs('story');
             setToast('Added '+(added.length-1)+' story rows. Undo removes this section.');
             requestAnimationFrame(()=>document.querySelector('[data-story-row="'+added[1].id+'"]')?.scrollIntoView({block:'start'}));
           }}/>
@@ -5760,7 +5919,7 @@ export default function Transcriber() {
             return;
           }
           if (kind === "clips") {
-            if (!Object.values(media).some(a=>a.clips?.length)) { setModal(null); setToast("No clips yet — mark one in Timeline first."); return; }
+            if (!Object.values(media).some(a=>a.clips?.length)) { setModal(null); setToast("No clips yet — mark one in Clips first."); return; }
             // Pick which ones. Importing the whole clip list at once was almost
             // never what anyone wanted.
             setModal({ kind: "clippick", rowId, col });
@@ -5966,14 +6125,38 @@ export default function Transcriber() {
         onStart={runTranscribeBatch} onCancel={cancelTranscribeBatch} busy={batchBusy} items={batchItems}
         disabled={!!job} job={job} onClose={()=>setModal(null)}
         settings={[engine==='local'?localModel:engine==='openai'?speechModel:'Groq',lang,'Sub A'].join(' · ')}
-        available={key=>!!(fileStore.current.has(key)||pcmStore.current.has(key)||media[key]?.pcm||media[key]?.iconik)}/>}
+        available={key=>!!(fileStore.current.has(key)||pcmStore.current.has(key)||media[key]?.pcm||media[key]?.iconik||(media[key]?.drive&&media[key].url))}/>}
       {modal?.kind==="realign" && modal.key===activeAsset && <AlignmentRange
         track={alignTarget} cues={alignCues} time={c=>cueTime(c,words)} text={c=>cueText(c,words)}
         pcm={cur.pcm} samples={pcmStore.current.get(activeAsset)} format={Tapp} initial={alignTarget===editTrack ? selCue ?? -1 : -1} url={videoUrl} mediaName={cur.name}
         duration={cur.duration || mediaDur || alignCues.reduce((d,c)=>Math.max(d,cueTime(c,words).end),duration)} audioOnly={cur.mediaKind==="audio"}
         onClose={()=>setModal(null)} onStart={windows=>{setModal(null);runAlign(windows);}}/>}
+      {modal?.kind === 'overlaps' && conflicts.length > 0 && modal.asset === activeAsset && (
+        <div className="ovl" onClick={() => setModal(null)}>
+          <div className="modal" role="alertdialog" aria-label="Overlapping subtitles"
+            style={{maxWidth:480}} onClick={e => e.stopPropagation()}>
+            <div className="mhead">
+              <div>
+                <strong>Overlapping subtitles</strong>
+                <p>These cues may appear together in the {modal.fmt.toUpperCase()} export.</p>
+                {conflicts.map(({tk,overlaps}) => <p key={tk}>
+                  Sub {tk} · {overlaps.size} affected cues · #{[...overlaps.keys()].slice(0,6).map(i=>i+1).join(', #')}{overlaps.size>6?'…':''}
+                </p>)}
+              </div>
+            </div>
+            <div className="mfoot">
+              <button className="btn" onClick={() => setModal(null)}>Cancel</button>
+              <div className="spacer"/>
+              <button className="btn" onClick={() => {setModal(null);exportSubs(modal.fmt,true);}}>Export anyway</button>
+              <button className="btn pri" autoFocus onClick={() => nextOverlap(conflicts[0].tk)}>Review overlaps</button>
+            </div>
+          </div>
+        </div>
+      )}
       {modal?.kind === "pool" && (
-        <MediaPoolModal media={media} activeAsset={activeAsset} rows={rows}
+        <MediaPoolModal cloud={cloud} readOnly={sharedReadOnly} onDrive={importDrive}
+          openProxy={()=>{setModal(null);setProxyRequest(n=>n+1);}} media={media} activeAsset={activeAsset} rows={rows}
+          libraryProps={libraryProps} clipCount={clipCount} initialTab={modal.tab}
           onClose={() => setModal(null)}
           onActivate={openSource}
           onRemove={(k, used) => removeAsset(k, used)}
@@ -6347,7 +6530,7 @@ function KeyModal({ provider, keys, envKeys, onSave, onClose }) {
  * the provider throws away, and the 25 MB cap is a file-size limit, so this is
  * the difference between two minutes of video and an hour of audio.
  */
-async function extractAudio(file, onProgress) {
+async function extractAudio(file, onProgress, browserOnly=false) {
   onProgress?.("Reading file", 5);
 
   if (!file.size) throw new Error('This media file is empty.');
@@ -6363,6 +6546,7 @@ async function extractAudio(file, onProgress) {
   try {
     decoded = await ctx.decodeAudioData(buf);
   } catch {
+    if(browserOnly)throw Error('This Drive file cannot be decoded locally. Choose an MP4 proxy with AAC audio.');
     return await serverSamples(file, onProgress);
   } finally {
     ctx.close?.();
@@ -6514,7 +6698,7 @@ async function clearProject() {
  * File does not, and only needs relinking to show picture again.
  */
 const serialisable = (media) =>
-  Object.fromEntries(Object.entries(media).map(([k, m]) => [k, { ...m, url: m.iconik ? m.url : null, offline: !m.iconik }]));
+  Object.fromEntries(Object.entries(media).map(([k, m]) => [k, { ...m, url: null, offline: true }]));
 
 /* ═══ story document interchange ════════════════════════════════════════ */
 
@@ -6666,14 +6850,22 @@ function StoryDocModal({ storedRows, sourceTimecode, rows, media, cuesOf, wordsO
   );
 }
 
-/* ═══ media pool modal ══════════════════════════════════════════════════ */
+function PoolTabs({tab,select,mediaCount,clipCount}) {
+  return <div className="pool-tabs" role="group" aria-label="Media Pool views">
+    <button aria-pressed={tab==='media'} onClick={()=>select('media')}>Media <span aria-hidden="true">{mediaCount}</span></button>
+    <button aria-pressed={tab==='clips'} onClick={()=>select('clips')}>Clips <span aria-hidden="true">{clipCount}</span></button>
+  </div>;
+}
 
 /**
  * Gallery-style asset browser. Source tabs mirror the original's ingest paths;
  * only Local is wired here, the rest describe what the backend will provide so
  * the shape is right when those routes land.
  */
-function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveReference, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
+function MediaPoolModal({ cloud, readOnly, onDrive, openProxy, media, libraryProps, clipCount, initialTab='media', youtubeConfigured, initialReference, onSaveReference, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
+  const [tab,setTab] = useState(initialTab);
+  const [reconnect,setReconnect]=useState('');
+  const [cleared,setCleared]=useState(false);
   const [source, setSource] = useState(initialReference?'youtube':'project');
   const [reference,setReference] = useState(initialReference);
   const watch = id => {setReference(id);setSource('youtube');};
@@ -6684,14 +6876,15 @@ function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveRefe
   const entries = Object.entries(media)
     .filter(([, m]) => !q.trim() || m.name.toLowerCase().includes(q.trim().toLowerCase()));
 
-  const usage = (key) => rows.reduce((n, r) => n + r.cards.filter((c) => c.assetKey === key).length, 0);
+  const usage = (key) => rows.reduce((n, r) => n + r.cards.filter((c) => c.assetKey === key || c.motionAssetKey === key).length, 0);
 
   const TABS = [
     ["project", "Project pool", null],
-    ["local", "Local", "Import files from this machine. Large files or unsupported audio may be uploaded to the app server to prepare audio."],
-    ["iconik", "Iconik", "Import a signed-in asset link. Stream its proxy and extract audio for transcription."],
+    ["iconik", "Iconik", "Primary source · direct proxy playback"],
+    ["drive", "Google Drive", "Secondary source · direct playback or an Iconik backup"],
+    ["local", "Local", "Import from this computer. Large files may upload for audio preparation."],
+    ["proxy", "Shared proxy", "Hosted playback uses server bandwidth. Create or open a shared project to upload a smaller playback copy."],
     ["youtube", "YouTube", null],
-    ["drive", "Google Drive", "Pick a file from Drive under your own OAuth grant."],
   ];
 
   return (
@@ -6705,10 +6898,12 @@ function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveRefe
           <button className="btn sm gh" onClick={onClose}><X size={13} /></button>
         </div>
 
+        <PoolTabs tab={tab} select={setTab} mediaCount={Object.keys(media).length} clipCount={clipCount}/>
+        {tab==='clips' ? <ClipLibrary pool lib={libraryProps}/> : <>
         <div className="mptabs">
           {TABS.map(([k, label]) => (
-            <button key={k} className={`mptab${source === k ? " on" : ""}`} onClick={() => setSource(k)}>
-              {label}{k === "project" ? <span className="mpn">{Object.keys(media).length}</span> : null}
+            <button key={k} className={`mptab${source === k ? " on" : ""}`} onClick={() => {setReconnect("");setSource(k);}}>
+              {label}
             </button>
           ))}
         </div>
@@ -6746,8 +6941,11 @@ function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveRefe
                           <FileVideo size={22} color={on ? "#35A7B8" : "#4A5560"} />}
                         {on && <span className="mpbadge">Active</span>}
                         {m.offline && m.type!=='youtube' && <span className="mpbadge off">Offline</span>}
-                        <span className="mptype">{SOURCE_LABEL[m.type] || m.type}</span>
+                        <span className="mptype">{m.sharedFile?'Hosted':SOURCE_LABEL[m.type] || m.type}</span>
                       </div>
+                      {cloudIdentity(m)&&!m.sharedFile&&<div className="cloud-state" title={cloud.status[key]?.error}>
+                        <span className={m.url?'connected':''}/>{cloud.status[key]?.label||'Sign in to reconnect'}
+                        {m.iconik&&m.drive?' · backup linked':''}</div>}
                       {renaming === key ? (
                         <input className="mprename" autoFocus value={draft}
                           onChange={(e) => setDraft(e.target.value)}
@@ -6770,7 +6968,11 @@ function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveRefe
                       </div>
                       <div className="mpacts">
                         {m.youtubeId && <button onClick={()=>watch(m.youtubeId)}>YouTube</button>}
-                        {m.type==='youtube' ? <button onClick={()=>{onActivate(key);onClose();}}>Open</button> : m.type === "iconik"  && m.iconik ? <button className="btn sm" onClick={() => setSource("iconik")}>Reconnect</button> : m.offline ? (
+                        {m.type==='youtube' ? <button onClick={()=>{onActivate(key);onClose();}}>Open</button> : cloudIdentity(m)&&!m.sharedFile ? <>
+                          {m.url&&<button onClick={()=>{onActivate(key);onClose();}}>Open</button>}
+                          {m.iconik&&<button onClick={()=>{setReconnect(key);setSource('iconik');}}>Reconnect</button>}
+                          {m.drive&&<button onClick={()=>{setReconnect(key);setSource('drive');}}>Drive</button>}
+                        </> : m.offline ? (
                           <label className="relink">
                             Relink
                             <input type="file" accept={m.mediaKind==='image' ? 'image/png,image/jpeg,image/webp' : 'video/*,audio/*'} hidden
@@ -6801,15 +7003,20 @@ function MediaPoolModal({ media, youtubeConfigured, initialReference, onSaveRefe
                   <input type="file" accept="video/*,audio/*" multiple hidden
                     onChange={(e) => { onImport(e.target.files); e.target.value = ""; setSource("project"); }} />
                 </label>
-              ) : source === "iconik" ? <IconikImport onImport={onIconik} /> : (
-                <div className="mpstub">Needs the backend — not wired in this prototype.</div>
+              ) : source === "iconik" ? <IconikImport onSignedIn={cloud.resumeIconik} reconnect={media[reconnect]?.iconik} onImport={onIconik} />
+              : source==='drive'?<DriveImport media={media} readOnly={readOnly} selected={media[reconnect]?.iconik?reconnect:''}
+                onResume={cloud.resumeDrive} onSelect={onDrive}/>
+              : (
+                <button className="btn pri" disabled={readOnly} onClick={openProxy}>Open project sharing</button>
               )}
             </div>
           </div>
         )}
 
+        </>}
         <div className="mfoot">
-          {source==='project' && <span style={{fontSize:11,color:"var(--chrome-dim)"}}>
+          {tab==='media'&&<button className="btn sm" onClick={()=>{clearMediaCache();setCleared(true);}}>{cleared?'Cache cleared':'Clear playback cache'}</button>}
+          {tab==='media' && source==='project' && <span style={{fontSize:11,color:"var(--chrome-dim)"}}>
             Double-click a card to open it. Double-click its name to rename.
           </span>}
           <div className="spacer" />
@@ -6970,7 +7177,7 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
 function Viewer({
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
-  tcMain, tcDur, stage, poolOpen, assetCount, mediaInfo = {}, youtubeId, setPlaying, notify,
+  tcMain, tcDur, stage, poolOpen, assetCount, onCloudError, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
@@ -7021,7 +7228,7 @@ function Viewer({
       {stage || <div ref={stageRef} className="vstage" aria-label="Source player" style={{ width: stageWidth, height: youtubeId ? Math.max(200, stageWidth / ratio) : stageWidth / ratio, aspectRatio: String(ratio), alignSelf: 'center' }}>
         {youtubeId ? <YouTubePlayer key={youtubeId} id={youtubeId} videoRef={videoRef}
           {...{vol,muted,rate,setRate,time,setTime,setPlaying,onMeta,notify}}/> : videoUrl ? (
-          <MediaTag ref={videoRef} src={videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
+          <MediaTag onError={()=>{if(cloudIdentity(mediaInfo)){setPlaying(false);onCloudError?.();}}} ref={videoRef} src={videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
             onDurationChange={(e) => onMeta(e.target.duration)}
             onTimeUpdate={(e) => setTime(e.target.currentTime)} onEnded={() => { if (playing) toggle(); }} />
@@ -7137,7 +7344,7 @@ function TranscriptLine({ turn, time, sel, dragging, onSeek, onSelect, onCommit,
 
 /* ═══ subtitle cue row ══════════════════════════════════════════════════ */
 
-function CueRow({ c, i, words, proposed, reviewTrack, rules, now, selected, used, onSelect, onSeek, onPatch, onCtx, onSplitAtCaret, compact, rowRef, onFocusRow, onBlurRow, inRange, onRowDown, onRowEnter }) {
+function CueRow({ c, i, words, overlap, onReveal, proposed, reviewTrack, rules, now, selected, used, onSelect, onSeek, onPatch, onCtx, onSplitAtCaret, compact, rowRef, onFocusRow, onBlurRow, inRange, onRowDown, onRowEnter }) {
   const editorRef = useRef(null);
   const dirtyRef = useRef(false);
   const T = useTcd();
@@ -7174,7 +7381,7 @@ function CueRow({ c, i, words, proposed, reviewTrack, rules, now, selected, used
 
   return (
     <div ref={rowRef} data-cue={i} data-collab-kind="cue" data-collab-id={c.id} data-collab-track={reviewTrack||'A'} data-collab-start={t.start} data-collab-end={t.end}
-      className={`cue${proposed?" proposed":""}${now ? " now" : ""}${selected ? " sel" : ""}${compact ? " compact" : ""}${inRange ? " inrange" : ""}`}
+      className={`cue${overlap != null ? " overlapping" : ""}${proposed?" proposed":""}${now ? " now" : ""}${selected ? " sel" : ""}${compact ? " compact" : ""}${inRange ? " inrange" : ""}`}
       onMouseEnter={onRowEnter}
       onMouseDown={onSelect}
       onContextMenu={(e) => { e.preventDefault(); onSelect(); onCtx(e.clientX, e.clientY); }}>
@@ -7196,7 +7403,16 @@ function CueRow({ c, i, words, proposed, reviewTrack, rules, now, selected, used
       </div>}
       <div>
         <ReviewHint kind="cue" id={c.id} track={reviewTrack} />
-        {compact && <div className="ctc">{T(t.start)} → {T(t.end)}</div>}
+        {overlap != null && <button className="overlap-warning" onClick={() => onReveal(overlap)}
+          title="Jump to the overlapping cue">Overlaps #{overlap + 1}</button>}
+        {compact && (overlap == null ? <div className="ctc">{T(t.start)} → {T(t.end)}</div> :
+          <div className="overlap-times">
+            <TimePill value={t.start} onSeek={onSeek}
+              onChange={v => onPatch({startOverride:Math.max(0, Math.min(v, t.end - frame))})} />
+            →
+            <TimePill value={t.end} onSeek={onSeek}
+              onChange={v => onPatch({endOverride:Math.max(t.start + frame, v)})} />
+          </div>)}
         <div ref={editorRef} data-collab-field="text" className={`ctext${text ? "" : " blank"}`} contentEditable suppressContentEditableWarning
           onMouseDown={() => onSeek(t.start)}
           onFocus={() => { onSelect(); onFocusRow?.(); }}
@@ -7632,7 +7848,7 @@ function ClipPreview({ clip, videoUrl, cues, words, onClose }) {
 /* ═══ story doc table ═══════════════════════════════════════════════════ */
 
 function StoryRow({
-  onAlignCard,
+  onMotion, onAlignCard,
   continued, row, ri, number=ri+1, showRefs=false, showAudio=true, sourceTimecode=false, cues, words, activeCard, over, onDragStart, onDragOver, onDrop,
   onSelectCard, onSplitCue, onPatchCard, onCommitBody, onCommitCue, onDropCue, onDeleteCard, onMoveCard,
   onCueCtx, onNudge,
@@ -7682,7 +7898,7 @@ function StoryRow({
             setOverCell(null); onDropCard(col);
           }}>
           {row.cards.filter((c) => column(c) === col).map((c) => (
-            <DocCard onAlignCard={onAlignCard} key={c.id} continued={continued.get(c.id)} c={c} cues={cues} words={words}
+            <DocCard onMotion={onMotion} onAlignCard={onAlignCard} key={c.id} continued={continued.get(c.id)} c={c} cues={cues} words={words}
               on={activeCard?.cardId === c.id}
               onSelect={() => onSelectCard(c.id)}
               onSplitCue={(id,editor,paragraph,position)=>onSplitCue(c,id,editor,paragraph,position)}
@@ -7711,7 +7927,7 @@ function StoryRow({
 }
 
 function DocCard({
-  onAlignCard,
+  onMotion, onAlignCard,
   continued, c, cues, words, on, onSelect, onSplitCue, onPatch, onCommitBody, onCommitCue, onDropCue, onDelete, onSeek, onMove,
   onCueCtx, onNudge,
   assets, activeAsset, onOpenTc, onDragStart, cuesOf, wordsOf, sourceTimecode=false,
@@ -7790,6 +8006,9 @@ function DocCard({
           value={storyRole(c).label} onClick={e=>e.stopPropagation()} onChange={e=>onPatch(labelPatch(c,e.target.value))}>
           {storyLabels(c).map(l=><option key={l} value={l}>{storyLabelText(l)}</option>)}
         </select>
+        {['gfx','super'].includes(storyRole(c).family)&&<button className="align-cell" disabled={!onMotion}
+          title={c.motionName || 'Create an animation from this card'} onClick={e=>{e.stopPropagation();onMotion?.(c);}}>
+          {c.motionAssetKey?'Motion Studio ✓':'Motion Studio'}</button>}
         {onSource && (isSourceCard(c) || c.kind==="vo") && range.end>range.start &&
           <button className="align-cell" disabled={!onAlignCard} title="Align dialogue to this card’s source audio. Hosted recognition may incur charges."
             onClick={e=>{e.stopPropagation();onAlignCard?.(c.id);}}>Align audio</button>}
@@ -8354,7 +8573,7 @@ function MultiTimeline({
         <button className="btn sm" onClick={fitTimeline}>Fit</button>
       </div>
       {hint && <span className="cut-hint" style={{left:hint.x/elScale(lanesRef.current)+8,top:hint.y/elScale(lanesRef.current)-38}}>{hint.text}</span>}
-      <div ref={timelineScroll} onDragOver={scrollDuringDrop} aria-label="Multi-Timeline tracks" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "auto", alignItems: "flex-start" }}>
+      <div ref={timelineScroll} onDragOver={scrollDuringDrop} aria-label="Timeline tracks" style={{ flex: 1, display: "flex", minHeight: 0, overflow: "auto", alignItems: "flex-start" }}>
         <div style={{ width: headW, flex: "0 0 auto", position: "sticky", left: 0, zIndex: 10, background: "var(--bay2)", borderRight: "1px solid var(--rule)", overflow: "hidden" }}>
           <div className="cut-time">{tc(time)}</div>
           {ordered.map((t) => (

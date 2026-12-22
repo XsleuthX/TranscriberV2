@@ -1,0 +1,139 @@
+# Direct media playback in Transcriber v10.3.1
+
+Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
+a second copy or supply a separate video. The collaboration project stores
+the provider IDs. Each participant needs permission to play the media.
+Sharing a Transcriber link does not grant access to the original file.
+
+## Company Iconik accounts
+
+For a trusted local test, launch **Start Live Test.cmd** and open
+[connection setup](http://127.0.0.1:3420/live-setup). Use **Server-side app**
+with only **Read your assets** (`assets:read`). Register exactly
+`http://127.0.0.1:3420/api/iconik/oauth/callback`. Copy the Application ID
+and one-time client secret into the local setup form. Settings remain in
+this server process until it stops. Each provider can be configured once
+per run. Restart to change the settings. This form is disabled in production.
+
+Open **Media Pool → Iconik → Sign in with Iconik**. Authorize the application
+in the Iconik window and open a permitted asset. The scope, signed-in user's
+roles and asset permissions must all allow access. Membership in the same
+Iconik domain is required. Shared project links do not grant Iconik rights.
+Disconnecting clears the app session. Previously buffered media and issued
+storage URLs may still be usable. Close the tab to release its cache.
+
+For a hosted pilot create a separate registration using the exact HTTPS
+`APP_ORIGIN` followed by `/api/iconik/oauth/callback`. On the trusted server
+set `ICONIK_OAUTH_CLIENT_ID` and `ICONIK_OAUTH_CLIENT_SECRET`. Do not bundle
+the client secret in an installer or give it to teammates. With OAuth
+configured, the app disables shared-token fallback and manual API tokens.
+The workspace password is still separate. Different users should use
+independent browser profiles. Iconik sessions last up to 12 hours or until
+server restart. See [Iconik authentication](https://app.iconik.io/docs/authentication.html).
+
+## Legacy token setup without OAuth
+
+1. Open **Add media → Iconik** and paste the signed-in asset URL or UUID.
+   Use an Iconik read token or leave the field blank for a configured server.
+   Older integrations also need the application ID.
+2. Choose **Import / reconnect asset**. The app selects an available video
+   proxy and follows a temporary redirect to the storage provider. Video
+   bytes travel from storage to the browser. Storage providers can charge
+   for downloads. Render still serves the app, metadata, redirects and edits.
+3. On reopening the project, Transcriber tries to recover the same asset
+   and proxy. If it cannot, use **Project pool → Reconnect** and sign in
+   again. Browser sessions expire, and a server restart clears them.
+
+For trusted shared workspaces, a host can configure `ICONIK_AUTH_TOKEN` and
+optionally `ICONIK_APP_ID`. Everyone signed into that workspace can use
+that integration. Prefer separate read-only credentials where access differs.
+Keep credentials out of source control. A signed media URL is visible to
+its recipient in browser network tools. Treat it as confidential until expiry.
+
+## Google Drive
+
+On a trusted Windows PC, use **Start Live Test.cmd** or **Start Transcriber.cmd**.
+Keep that launcher open. In **Media Pool → Google Drive**, enter the web client ID,
+numeric project number and restricted Google Picker API key from the same Google
+Cloud project, then choose **Save settings**. The form shows the exact JavaScript
+origin to register. Use **Edit Drive settings** before sign-in to correct a value.
+The settings apply to this local server until it stops. They are never written
+to the project or browser storage by Transcriber. Each user signs in separately.
+If the tab cannot reach the local server, restart the launcher and choose
+**Retry connection**. Reload an older browser tab to load this build.
+
+The shared hosted app accepts settings from the server environment only. The
+configuration form is disabled for hosted or password-protected workspaces.
+The Picker key is used in browsers, so restrict it to the Picker API and trusted
+website origins. Keep the OAuth client secret out of the app.
+See [Google Picker setup](https://developers.google.com/workspace/drive/picker/guides/sample).
+
+Use a browser-compatible MP4 with H.264 and AAC for the widest compatibility.
+Use **Google Drive → Sign in to Google Drive → Choose from Google Drive**.
+Google Picker grants the app access to the selected file. For other users,
+share the file in Drive, allow downloads and have each participant authorize
+the same file. Restricted previews alone are insufficient.
+
+- Choose **Separate media asset** for a new source.
+- Choose **Backup for …** to link a second copy to an Iconik asset. Match
+  the edit, duration and first frame before linking. The app does not compare
+  the video content. An incorrect copy can offset every subtitle and cut.
+- Iconik stays primary when a backup is first linked. To use the backup on
+  one computer, select **Drive** on that asset and choose its existing file.
+  The other participants keep their own playback sessions.
+- If Iconik fails, the app can switch to the linked Drive file when this
+  browser already has permission. Otherwise open the Drive tab and sign in.
+  Previously authorized files reconnect after sign-in. Choose the file again
+  if Google needs a fresh grant. Reloading the app clears the in-memory token.
+
+### Host configuration
+
+In one Google Cloud project enable the Drive API and Google Picker API.
+Configure Google OAuth consent, including test users if needed. Create a Web
+application OAuth client and add the exact JavaScript origins you use,
+including the scheme and port. For example, the Windows launcher uses
+`http://127.0.0.1:3420`. Add the HTTPS staging origin separately. Create
+a browser API key restricted to Picker and your app's allowed origins.
+
+Populate these settings in the host environment or a private `app/.env`
+file and restart the app. All three values are visible to the browser.
+Never supply an OAuth client secret or service account key here.
+
+| Setting | Value |
+| --- | --- |
+| `GOOGLE_DRIVE_CLIENT_ID` | Web client ID ending in apps.googleusercontent.com |
+| `GOOGLE_DRIVE_PROJECT_NUMBER` | Numeric project number, distinct from the project name |
+| `GOOGLE_DRIVE_PICKER_KEY` | Restricted Google Picker browser key |
+
+The app uses the [Google token model](https://developers.google.com/identity/oauth2/web/guides/use-token-model)
+and the file-specific `drive.file` scope with [Google Picker](https://developers.google.com/workspace/drive/picker/guides/overview).
+It requests metadata and [byte ranges](https://developers.google.com/workspace/drive/api/guides/manage-downloads)
+directly from Drive. A sign-in gesture may be needed after the token expires.
+[Drive quotas](https://developers.google.com/workspace/drive/api/guides/quotas)
+can affect busy projects. No public sharing link is required.
+
+## Cache and processing
+
+Use a current desktop Chrome or Edge browser on HTTPS or localhost. Allow the
+app's service worker, Google sign-in pop-ups and the storage origin. The worker
+serves virtual media URLs only. The tab caches recent 512 KiB blocks, up to
+32 MiB across sources, in memory. **Clear playback cache** evicts those blocks.
+The browser can also buffer media separately. This is not an offline library.
+
+If Iconik storage does not permit browser range reads across origins or does
+not supply a size, native playback follows the redirect without the app cache.
+Canvas operations may require CORS. Drive requires browser range access.
+No provider failure silently switches to a paid hosted relay.
+
+**Shared proxy** opens the existing project sharing panel. Explicitly uploading
+a proxy or original makes the hosted file the shared playback source and
+uses server storage and bandwidth. Use local relinking for an offline copy.
+
+Playback and transcription have different costs. Iconik audio preparation
+downloads the proxy to the app server and returns decoded audio on demand.
+Drive audio preparation uses local browser decoding for files up to 64 MiB.
+For larger files, use a smaller copy or import locally. AI and transcription
+requests still use the selected provider. No hosted plan change is included.
+
+See [the playback test report](PERFORMANCE-v10.3.1.md) for measured results
+and the live staging checks to run before rollout.

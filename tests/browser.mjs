@@ -120,9 +120,9 @@ try {
   await page.route('**/api/iconik/connect', route => route.fulfill({ json: { connected: true } }));
   await page.route('**/api/iconik/resolve', route => route.fulfill({ json: {
     assetId, proxyId: '22222222-2222-2222-2222-222222222222', name: 'Iconik test footage',
-    url: '/fixtures/blue.mp4', audioUrl: '/api/iconik/audio/test-fixture',
+    url: '/fixtures/blue.mp4', audioUrl: '/api/iconik/audio/'+assetId+'/22222222-2222-2222-2222-222222222222',
   } }));
-  await page.route('**/api/iconik/audio/test-fixture', route => route.fulfill({
+  await page.route('**/api/iconik/audio/**', route => route.fulfill({
     contentType: 'application/octet-stream', body: Buffer.from(new Float32Array(16000).fill(.05).buffer),
   }));
   let transcriptBytes = 0;
@@ -138,7 +138,7 @@ try {
   await page.getByLabel('Iconik API token').fill('fixture-token');
   await page.getByRole('button', { name: 'Import / reconnect asset', exact: true }).click();
   await expect(page.getByLabel('Iconik API token')).toHaveValue('');
-  await expect(page.getByText('Iconik audio ready. Use Transcribe, Subtitles, and Story as usual.')).toBeVisible();
+  await expect(page.getByText('Iconik proxy connected. Audio is prepared on demand.')).toBeVisible();
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.keyboard.press('F2');
   await page.locator('.drawer-tab button[title="Transcribe"]').click();

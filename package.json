@@ -1,7 +1,7 @@
 {
   "name": "transcriber",
   "private": true,
-  "version": "9.6.1",
+  "version": "10.3.1",
   "type": "module",
   "scripts": {
     "dev": "node scripts/run.mjs dev",
@@ -18,29 +18,50 @@
     "test:review-browser": "node tests/review-browser.mjs",
     "test:story-review-browser": "node tests/story-review-browser.mjs",
     "test:multi-browser": "node tests/multi-browser.mjs",
+    "test:director-repair-browser": "node tests/director-repair-browser.mjs",
+    "test:canvas-browser": "node tests/canvas-browser.mjs",
+    "test:showcase-browser": "node tests/showcase-browser.mjs",
+    "test:creative-browser": "node tests/creative-browser.mjs",
+    "test:director-browser": "node tests/director-browser.mjs",
+    "test:custom-motion-browser": "node tests/custom-motion-browser.mjs",
+    "test:motion-browser": "node tests/motion-browser.mjs",
     "test:story-builder-browser": "node tests/story-builder-browser.mjs",
     "test:assembly-browser": "node tests/assembly-browser.mjs",
     "test:reference-browser": "node tests/reference-browser.mjs",
     "test:subtitle-quality-browser": "node tests/subtitle-quality-browser.mjs",
+    "test:subtitle-export-browser": "node tests/subtitle-export-browser.mjs",
     "test:subtitle-vet-browser": "node tests/subtitle-vet-browser.mjs",
     "test:transcript-copy-browser": "node tests/transcript-copy-browser.mjs",
     "test:deepseek-browser": "node tests/deepseek-browser.mjs",
     "test:batch-media-browser": "node tests/batch-media-browser.mjs",
     "test:story-layout-browser": "node tests/story-layout-browser.mjs",
     "test:story-range-browser": "node tests/story-range-browser.mjs",
+    "test:cloud-media": "node tests/cloud-media-browser.mjs",
+    "benchmark:collaboration": "node scripts/benchmark-collaboration.mjs",
     "test:collaboration-browser": "node tests/collaboration-browser.mjs",
     "test:collaboration-visible-browser": "node tests/collaboration-visible-browser.mjs"
   },
   "dependencies": {
+    "@jitl/quickjs-wasmfile-release-sync": "0.31.0",
+    "@remotion/player": "4.0.550",
+    "@remotion/web-renderer": "4.0.550",
     "ffmpeg-static": "^5.3.0",
     "lucide-react": "^0.383.0",
+    "mediabunny": "1.66.0",
     "pdfjs-dist": "5.4.624",
+    "pg": "^8.23.1",
+    "quickjs-emscripten-core": "0.31.0",
     "react": "^18.3.1",
-    "react-dom": "^18.3.1"
+    "react-dom": "^18.3.1",
+    "remotion": "4.0.550",
+    "sucrase": "3.35.0",
+    "three": "0.180.0",
+    "ws": "^8.23.4"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
     "@vitejs/plugin-react": "^4.3.1",
+    "esbuild": "0.21.5",
     "vite": "^5.4.0"
   }
 }

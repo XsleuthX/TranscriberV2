@@ -1,11 +1,12 @@
-# Host Transcriber v2.42
+# Host Transcriber v10.3.1
 
-The source repository is https://github.com/XsleuthX/TranscriberV2.
-The current test app is https://transcriberv2.onrender.com, using one Docker web
-service on Render with automatic deployments from `main`. Its free instance uses
-temporary storage. Shared projects, comments and uploaded footage need a paid
-instance with a persistent disk at `/app/data` to survive restarts/redeploys.
-See [Render's disk requirements](https://render.com/docs/disks).
+Use one web service for collaboration. For the 5–10 editor pilot, target
+1 CPU and 2 GB RAM. See [local performance results](PERFORMANCE-v10.3.md).
+Enable HTTPS and WebSocket upgrades on the same origin. Keep auto-deploy
+off during staging checks. Configure a dedicated PostgreSQL database and
+use a [persistent disk](https://render.com/docs/disks) at `/app/data` for
+hosted media or file-based projects. A temporary filesystem loses those
+files on redeploy. Check storage and outbound bandwidth costs separately.
 
 ## How it works
 
@@ -35,9 +36,15 @@ Set these **runtime environment variables in the hosting service**:
 | `PORT` | Port assigned by the host; default 3000 |
 | `APP_ORIGIN` | Exact public HTTPS origin, e.g. `https://transcriber.example.com`, without a trailing slash |
 | `APP_PASSWORD` | A unique workspace password, at least 16 characters |
-| `COLLAB_DATA_DIR` | Persistent writable directory for shared projects and uploaded media; Docker default `/app/data/collaboration` |
+| `COLLAB_DATABASE_URL` | Private PostgreSQL URL for hosted projects and comments. Omit for local file storage. |
+| `COLLAB_DATA_DIR` | Writable persistent media directory, also holds projects in file mode. Docker default `/app/data/collaboration`. |
 | `COLLAB_MAX_MEDIA_BYTES` | Optional maximum shared upload size; default 2147483648 bytes (2 GiB) |
 | `OPENAI_API_KEY` | Optional server key; users may instead enter a session key in the app |
+| `GOOGLE_DRIVE_CLIENT_ID` | Web OAuth client ID for the exact browser origin |
+| `GOOGLE_DRIVE_PROJECT_NUMBER` | Numeric Google Cloud project number for Picker |
+| `GOOGLE_DRIVE_PICKER_KEY` | Restricted browser key for the Google Picker API |
+| ICONIK_OAUTH_CLIENT_ID | Application ID of the company server-side OAuth app |
+| ICONIK_OAUTH_CLIENT_SECRET | Client secret stored in Render only. Register the exact HTTPS app origin followed by /api/iconik/oauth/callback. |
 | `ICONIK_AUTH_TOKEN`, `ICONIK_APP_ID` | Optional shared workspace integration credentials; users can instead connect in Media Pool |
 
 Other optional settings are listed in `.env.example`. The server refuses to
@@ -69,7 +76,9 @@ The Dockerfile enables production mode and includes FFmpeg.
 - One password-protected private workspace, with 12-hour HttpOnly sessions,
   bounded login attempts, same-origin API checks, and protected server keys.
 - Per-browser Iconik connections held in server memory, completed proxy
-  streaming, range playback, expired URL refresh, and audio extraction.
+  redirects, range playback, signed URL renewal and on-demand audio extraction.
+- Direct Google Drive range reads using each participant's authorization. See
+  [cloud media setup](CLOUD-MEDIA.md) for account configuration and limitations.
 - Local media decoding in the browser when supported; large/unsupported media
   is sent in bounded chunks to this app server. The extraction queue processes
   one local job at a time, isolates upload ownership, and removes temporary files.
@@ -83,18 +92,12 @@ before moving from the local app to the hosted URL, then import it there. Local
 video playback needs relinking after reload; short decoded audio may remain in
 the browser cache. Transcripts, story references, and timeline edits persist.
 
-**Share project** explicitly creates a shared project with editor/viewer links,
-live presence, revision-checked edits and optional shared media. These projects
-and their uploaded footage persist in `COLLAB_DATA_DIR`; mount durable storage
-and back up this directory. See [COLLABORATION.md](COLLABORATION.md) for access,
-conflict resolution, upload/proxy settings and storage limits.
-
-Use exactly one process/instance: project transactions use in-process locks.
-There are no individual accounts, distributed database, durable extraction queue
-or autoscaling. Restarting expires login and Iconik sessions and interrupts
-unfinished jobs; reconnect/reimport afterward. Shared project data and footage
-survive when their data directory is on persistent storage. Server-side Iconik
-credentials are shared by people with the workspace password.
+**Share project** creates a copy with a private owner URL and role invitations.
+See [the collaboration guide](COLLABORATION.md) for storage, backups and access.
+Maintain a single process with either storage backend. Multi-instance rooms
+and sessions are unsupported. A restart expires sessions and interrupts live
+jobs. Sign back in and reconnect Iconik afterward. Server-side Iconik credentials
+are shared by people with the workspace password.
 
 The CI/container files have been prepared locally. GitHub Actions execution,
 the Docker image, HTTPS reverse-proxy behavior, and your live Iconik/OpenAI

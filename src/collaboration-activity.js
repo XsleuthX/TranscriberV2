@@ -1,4 +1,4 @@
-export const WORKSPACE_NAMES = { transcript: 'Transcript', subtitle: 'Subtitle', timeline: 'Timeline', story: 'Story', multi: 'Multi-Timeline' };
+export const WORKSPACE_NAMES = { transcript: 'Transcript', subtitle: 'Subtitle', timeline: 'Clips', story: 'Story', multi: 'Timeline' };
 export const PARTICIPANT_COLOURS = ['#2563eb','#b45309','#9333ea','#047857','#be185d','#0e7490','#c2410c','#4f46e5','#15803d','#a21caf','#9f1239','#475569'];
 const idPattern = /^[a-f0-9]{32}$/;
 const fail = message => { throw new Error(message); };

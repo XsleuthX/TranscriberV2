@@ -12,6 +12,7 @@ let browser;
 const errors = [];
 const requests = [], pages = [];
 const expect = baseExpect.configure({ timeout: 18000 });
+await mkdir('.test-temp', { recursive: true });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
 const base = `http://127.0.0.1:${server.address().port}`;
 try {
@@ -19,8 +20,9 @@ try {
   const generated = spawnSync(ffmpeg, ['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:d=3','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',movie], { windowsHide: true });
   if (generated.status !== 0) throw Error(generated.stderr.toString());
   browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_CHANNEL === 'chromium' ? {} : { channel: process.env.BROWSER_CHANNEL || 'msedge' }) });
-  async function pageAt(url) {
+  async function pageAt(url,fallback=false) {
     const context = await browser.newContext({ viewport: { width: 1600, height: 1000 } });
+    if(fallback)await context.addInitScript(()=>{window.WebSocket=class{constructor(){throw Error('WebSocket blocked');}};});
     const page = await context.newPage(); page.on('pageerror', e => errors.push(e.message));
     pages.push(page);
     page.on('requestfailed', request => {if(request.url().includes('/api/collaboration/')){requests.push({path:new URL(request.url()).pathname,error:request.failure()?.errorText});if(requests.length>20)requests.shift();}});
@@ -44,7 +46,7 @@ try {
   const blur = page => page.locator('.logo').click();
   await open(a); await a.getByLabel('Your display name').fill('Alice');
   await a.getByRole('button',{name:'Create shared project',exact:true}).click();
-  await expect(a).toHaveURL(/#project=/); await synced(a); const editorLink = a.url();
+  await expect(a).toHaveURL(/#project=/); await synced(a); await open(a); const editorLink = await a.getByLabel('Editor link',{exact:true}).inputValue(); expect(editorLink).not.toBe(a.url()); await close(a);
   const b = await pageAt(editorLink); await expect(b.locator('.docname')).toHaveValue('Local original'); await synced(b);
   await open(b); await b.getByLabel('Your display name').fill('Bob'); await close(b);
   await open(a); await expect(a.locator('.collab-people')).toContainText('Bob');
@@ -55,8 +57,11 @@ try {
   // Real edits cross two independent browser storage/session contexts.
   await a.keyboard.press('F2'); await b.keyboard.press('F2'); await v.keyboard.press('F2');
   const cue = (page, index) => page.locator('.ctext').nth(index);
+  await b.locator('.cue .cn').nth(1).click();
+  await expect(b.locator('.cue.sel')).toHaveAttribute('data-cue','1');
   await cue(a,0).fill('Alice first subtitle'); await blur(a); await synced(a);
   await expect(cue(b,0)).toHaveText('Alice first subtitle'); await expect(cue(v,0)).toHaveText('Alice first subtitle');
+  await expect(b.locator('.cue.sel')).toHaveAttribute('data-cue','1');
   await cue(v,0).click(); await v.keyboard.press('Control+a'); await v.keyboard.type('Forbidden viewer edit'); await blur(v);
   await expect(cue(v,0)).toHaveText('Alice first subtitle');
   // A temporary disconnect cannot overwrite another editor's different cue.
@@ -69,13 +74,25 @@ try {
   // Same-field edits pause for a visible choice, retaining both versions.
   await a.route('**/api/collaboration/**', route => route.abort());
   await a.locator('.docname').fill('Alice offline title'); await blur(a);
+  await cue(a,0).fill('Alice selected wording');await blur(a);
   await expect(a.locator('.collab-status')).toContainText('Offline');
   await b.locator('.docname').fill('Bob online title'); await blur(b); await synced(b);
+  await cue(b,0).fill('Bob alternate wording');await blur(b);await synced(b);
   await a.unroute('**/api/collaboration/**');
   await expect(a.getByRole('button',{name:'Review sync issue'})).toBeVisible(); await open(a);
   await expect(a.getByText('Two people changed the same content')).toBeVisible();
-  await a.getByRole('button',{name:'Use shared versions',exact:true}).click(); await close(a);
+  await expect(a.locator('.team-overlay')).toBeHidden();
+  const fields=a.locator('.collab-field');
+  await expect(fields).toHaveCount(2);
+  await fields.filter({hasText:'Project title'}).getByRole('button',{name:/Shared.*Bob online title/}).click();
+  await expect(a.getByRole('button',{name:/Apply choices/})).toBeDisabled();
+  await fields.filter({hasText:'Sub A'}).getByRole('button',{name:/Mine.*Alice selected wording/}).click();
+  await a.screenshot({path:'.test-temp/field-review.png'});
+  await a.getByRole('button',{name:/Apply choices/}).click(); await close(a);
   await expect(a.locator('.docname')).toHaveValue('Bob online title'); await synced(a);
+  await expect(cue(b,0)).toHaveText('Alice selected wording');
+  await expect(v.locator('.docname')).toHaveValue('Bob online title');
+  await expect(cue(v,0)).toHaveText('Alice selected wording');
   // Pending offline work survives a full reload via a saved merge baseline.
   await a.route('**/api/collaboration/**', route => route.abort());
   await cue(a,0).fill('Recovered after reload'); await blur(a);
@@ -85,16 +102,40 @@ try {
   sameDeviceViewer.on('pageerror', error => errors.push(error.message));
   await sameDeviceViewer.goto(viewerLink); await expect(sameDeviceViewer.locator('.collab-status')).toHaveText('Live · view only');
   await sameDeviceViewer.keyboard.press('F2');
-  await expect(cue(sameDeviceViewer,0)).toHaveText('Alice offline subtitle');
+  await expect(cue(sameDeviceViewer,0)).toHaveText('Alice selected wording');
   await sameDeviceViewer.close();
   await a.reload(); await expect(cue(a,0)).toHaveText('Recovered after reload');
   await a.unroute('**/api/collaboration/**'); await synced(a);
   await expect(cue(b,0)).toHaveText('Recovered after reload');
   // Uploaded footage plays from the durable store in a viewer's browser.
   await open(a); await a.getByLabel('Upload shared media for Interview').setInputFiles(movie);
-  await expect(a.getByText('Available to teammates',{exact:true})).toBeVisible(); await close(a); await synced(a);
+  await expect(a.getByText('Shared original',{exact:true})).toBeVisible(); await close(a); await synced(a);
   await expect.poll(() => v.locator('.viewer video').evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
   await expect(v.locator('.viewer video')).toHaveJSProperty('videoWidth',160);
+  await open(a); await a.getByLabel('Upload proxy for Interview').setInputFiles(movie);
+  await expect(a.getByText('Shared proxy',{exact:true})).toBeVisible();
+  await expect(a.locator('.collab-sync').first()).toContainText('WebSocket');
+  await close(a);await synced(a);
+  await expect.poll(()=>v.locator('.viewer video').evaluate(video=>video.readyState)).toBeGreaterThanOrEqual(2);
+  await open(a);
+  await a.getByRole('button',{name:'Create / replace reviewer link',exact:true}).click();
+  const reviewerLink=await a.getByLabel('Reviewer link',{exact:true}).inputValue();
+  const reviewer=await pageAt(reviewerLink,true);
+  await expect(reviewer.locator('.collab-status')).toHaveText('Live · review only');
+  await expect(reviewer.locator('.docname')).not.toBeEditable();
+  await open(reviewer);
+  await expect(reviewer.locator('.collab-sync').first()).toContainText('HTTP fallback');
+  await expect(reviewer.getByRole('button',{name:'Show versions'})).toHaveCount(0);
+  await close(reviewer);
+  await close(a);
+  await a.locator('.docname').fill('Before rollback');await blur(a);
+  await expect(reviewer.locator('.docname')).toHaveValue('Before rollback');await synced(a);
+  await open(a);await a.getByRole('button',{name:'Show versions',exact:true}).click();
+  a.once('dialog',dialog=>dialog.accept());
+  await a.locator('.version-list button').first().click();await close(a);
+  await expect(a.locator('.docname')).toHaveValue('Bob online title');
+  await expect(reviewer.locator('.docname')).toHaveValue('Bob online title');
+  await expect(b.locator('.docname')).toHaveValue('Bob online title');
   // Personal workspace navigation never moves another participant's view.
   await b.keyboard.press('F4'); await expect(a.locator('.ctext').first()).toBeVisible();
   await open(a); await a.getByRole('button',{name:'Return to my local project',exact:true}).click();
@@ -103,7 +144,7 @@ try {
   await mkdir('.test-temp', { recursive: true });
   await open(b); await b.screenshot({ path: '.test-temp/collaboration.png', fullPage: false });
   expect(errors).toEqual([]);
-  console.log('Collaboration passed: password-link handoff, separate editor/viewer sessions, live presence, subtitles, nonconflicting merge, conflict resolution, offline reload recovery, shared video playback, personal navigation and local-project preservation.');
+  console.log('Collaboration passed: password-link handoff, separate editor/viewer sessions, WebSocket and fallback presence, reviewer access, owner restore, proxy playback, subtitles, nonconflicting merge, conflict resolution, offline reload recovery, shared video playback, personal navigation and local-project preservation.');
 } catch(error) {
   console.error('Collaboration browser errors:',errors,'Recent request failures:',requests);
   await mkdir('.test-temp',{recursive:true});

@@ -1,0 +1,76 @@
+.tx dialog.ds{box-sizing:border-box;margin:auto;padding:0;width:min(1280px,96vw);height:min(846px,94vh);max-width:98vw;max-height:96vh;overflow:hidden;border:1px solid #dbe2ec;border-radius:17px;background:white;color:#162640;box-shadow:0 24px 95px #10284b38;font:14px/1.45 "Segoe UI",Arial,sans-serif}
+.ds::backdrop{background:#091a35a1}
+.tx dialog.ds[open]{display:flex;flex-direction:column}
+.tx .ds .ds-row,.tx .ds button,.tx .ds a,.tx .ds .ds-check,.tx .ds nav{display:flex;align-items:center;gap:9px;min-width:0}
+.tx .ds button,.tx .ds a,.tx .ds .ds-upload{border:0;flex:none;cursor:pointer;white-space:nowrap;border-radius:8px;justify-content:center;padding:8px 11px;font:600 13px/1.4 "Segoe UI",Arial,sans-serif;text-decoration:none;color:#2c5195;background:#eff4fc}
+.tx .ds .ds-primary{background:#3361db;color:white}
+.tx .ds button:hover,.tx .ds a:hover{filter:brightness(.94)}
+.tx .ds :disabled{opacity:.55;cursor:default}
+.tx .ds :focus-visible{outline:2px solid #5085ff;outline-offset:1px}
+.tx .ds .ds-right{margin-left:auto}
+.tx .ds header,.tx .ds footer{flex:none;padding:14px 20px}
+.tx .ds header{border-bottom:1px solid #dae0eb}
+.tx .ds header strong{font-size:20px;white-space:nowrap;margin-right:9px;letter-spacing:-.5px}
+.tx .ds footer{border-top:1px solid #dce2ed;flex-wrap:wrap}
+.tx .ds footer small{max-height:56px;overflow:auto;flex:1;min-width:130px}
+.tx .ds label{display:grid;gap:5px;font-size:13px;color:#36506e;min-width:0;text-transform:none;letter-spacing:0;font-weight:600}
+.tx .ds :is(input:not([type=checkbox],[type=range]),textarea,select){min-width:0;width:100%;background:white;box-sizing:border-box;color:#192b42;font:400 14px/1.4 "Segoe UI",Arial,sans-serif;border:1px solid #ced9e6;border-radius:8px;padding:8px 9px}
+.tx .ds header select,.tx .ds footer select,.tx .ds .ds-prompt select{width:auto;max-width:28%;text-overflow:ellipsis}
+.tx .ds .ds-prompt select{max-width:60%}
+.tx .ds textarea{resize:vertical;display:block}
+.tx .ds small{color:#5a6b84;font-size:12px;overflow-wrap:anywhere;line-height:1.42}
+.tx .ds .ds-error{color:#b0362d}
+.tx .ds main{flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr) minmax(340px,32%);overflow:hidden}
+.ds .ds-left{display:flex;flex-direction:column;min-height:0;gap:10px;background:#f3f6fb;padding:10px 18px 16px;min-width:0}
+.ds .ds-left strong{max-width:50%;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.ds .ds-monitor{display:flex;flex:1;min-height:0;background:#111b2b;overflow:hidden;border-radius:12px;flex-direction:column}
+.ds .ds-view{flex:1;container-type:size;display:grid;place-items:center;min-height:0;position:relative}
+.ds .ds-view canvas{display:block;cursor:crosshair;background:repeating-conic-gradient(#c6cdd6 0 25%,#e5e9ee 0 50%) 0 0/32px 32px}
+.ds .ds-empty{position:absolute;inset:0;display:flex;justify-content:center;align-items:center;flex-direction:column;color:#deebff;background:radial-gradient(ellipse at 50% 15%,#243e61,transparent 90%);gap:10px}
+.ds .ds-empty b{font-size:23px;color:white}
+.tx .ds .ds-transport{padding:7px 12px;gap:4px}
+.tx .ds .ds-transport button{background:none;color:white;padding:6px}
+.ds .ds-transport input{flex:1;min-width:0;margin:0 10px;accent-color:#6291fd}
+.tx .ds .ds-transport small{color:white;white-space:nowrap;font-variant-numeric:tabular-nums}
+.ds .ds-beats{display:flex;gap:4px;min-height:34px}
+.tx .ds .ds-beats button{display:block;text-overflow:ellipsis;overflow:hidden;text-align:left;background:#e4ebf6;padding:6px 9px;font-size:12px}
+.tx .ds .ds-beats button[aria-pressed=true]{background:#d9e5ff;color:#244eaa;box-shadow:inset 0 -3px #4f7ce8}
+.ds .ds-prompt{background:white;padding:12px 14px;border:1px solid #dce3ed;border-radius:12px;display:grid;gap:8px}
+.tx .ds .ds-prompt textarea{resize:none}
+.ds .ds-prompt .ds-row small{flex:1}
+.tx .ds aside{display:flex;flex-direction:column;min-width:0;min-height:0;border-left:1px solid #dce3ed}
+.tx .ds nav{flex:none;border-bottom:1px solid #dce3ed;padding:10px;gap:1px;justify-content:space-between}
+.tx .ds nav button,.tx .ds .ds-tree button{background:none;color:#485e7d}
+.tx .ds nav button[aria-pressed=true],.tx .ds .ds-tree button[aria-pressed=true]{color:#164dbc;background:#e9f0ff}
+.tx .ds fieldset{padding:14px 16px;display:flex;min-inline-size:0;flex-direction:column;gap:12px;overflow:auto;margin:0;border:none}
+.tx .ds fieldset>*{flex-shrink:0}
+.tx .ds fieldset .ds-row label{flex:1}
+.tx .ds input[type=color]{height:38px;padding:3px}
+.ds .ds-shot{padding:9px;border:1px solid #d6e0ec;border-radius:11px;display:grid;gap:7px}
+.ds .ds-shot.ds-on{border-color:#7298f3;background:#f6f9ff}
+.tx .ds .ds-shot button{padding:5px 6px}
+.tx .ds .ds-shot .ds-row{gap:5px}
+.tx .ds .ds-shot .ds-row input[type=number]{width:64px;flex:none}
+.tx .ds .ds-shot .ds-row input{padding:6px 4px}
+.tx .ds .ds-shot textarea{font-size:13px}
+.tx .ds .ds-tree{display:grid;gap:2px;min-width:0}
+.tx .ds .ds-tree button{justify-content:flex-start;white-space:normal;text-align:left;overflow-wrap:anywhere;word-break:break-word}
+.ds .ds-tree i{width:10px;height:10px;display:block;flex:none;border-radius:3px;border:1px solid #0002}
+.ds .ds-tree small{margin-left:auto}
+.ds .ds-repair{display:grid;gap:9px;min-width:0;background:#fff8ef;border:1px solid #efdbc8;padding:13px;border-radius:10px;overflow-wrap:anywhere}
+.ds .ds-repair textarea{margin:8px 0}
+.tx .ds .ds-code,.ds code{font:12px/1.6 Consolas,monospace;overflow-wrap:anywhere;white-space:pre-wrap;background:#f5f8fc}
+.ds summary{cursor:pointer;color:#2552a2}
+.ds details{overflow-wrap:anywhere}
+.ds .ds-upload{position:relative;overflow:hidden}
+.ds .ds-upload input{position:absolute;inset:0;opacity:0;cursor:pointer}
+.ds video{width:100%;max-height:190px}
+.tx .ds-expanded main{grid-template-columns:1fr}
+.tx .ds-expanded :is(.ds-prompt,aside){display:none}
+@media(max-width:940px),(max-height:640px){
+.tx .ds header{flex-wrap:wrap;padding:8px}
+.tx .ds main{display:block;overflow:auto}
+.tx .ds .ds-left{min-height:560px}
+.tx .ds footer{padding:8px}
+.tx .ds aside{border:0}
+}

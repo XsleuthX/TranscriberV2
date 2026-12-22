@@ -43,6 +43,7 @@ export function exportProjectJSON(project) {
   const media = Object.fromEntries(Object.entries(project.media).map(([id, asset]) => {
     const copy = { ...asset, url: null, offline: true };
     // Iconik session/proxy routes expire. Only persistent asset identity travels.
+    if (copy.drive) copy.drive={id:copy.drive.id};
     if (copy.iconik) copy.iconik = { assetId: copy.iconik.assetId, proxyId: copy.iconik.proxyId };
     if (asset.pcm instanceof ArrayBuffer) copy.pcm = encodePCM(asset.pcm);
     else delete copy.pcm;
@@ -79,6 +80,10 @@ export function importProjectJSON(text) {
     }
     for (const clip of asset.clips) if (!Number.isFinite(clip.in) || !Number.isFinite(clip.out) || clip.in < 0 || clip.out <= clip.in) fail('Invalid source clip timing.');
     asset.url = null; asset.offline = true;
+    if(asset.drive!=null){
+      if(!object(asset.drive)||typeof asset.drive.id!=='string'||!/^[a-zA-Z0-9_-]{1,200}$/.test(asset.drive.id))fail('Invalid Drive identity.');
+      asset.drive={id:asset.drive.id};
+    }
     if (asset.iconik) {
       if (!object(asset.iconik) || typeof asset.iconik.assetId !== 'string') fail('Invalid Iconik identity.');
       asset.iconik = { assetId: asset.iconik.assetId, proxyId: asset.iconik.proxyId };
@@ -111,7 +116,7 @@ export function importProjectJSON(text) {
       for (const field of ['sin', 'sout']) if (card[field] != null && (!Number.isFinite(card[field]) || card[field] < 0)) fail('Invalid Story timing.');
     }
   }
-  if (!object(p.mtl)) fail('Multi-Timeline is missing.');
+  if (!object(p.mtl)) fail('Timeline is missing.');
   const tracks = ids(p.mtl.tracks, 'Tracks'); ids(p.mtl.clips, 'Timeline clips'); array(p.mtl.markers, 'Markers');
   for (const track of p.mtl.tracks) {
     if (!['video', 'audio', 'subtitle', 'overlay', 'note'].includes(track.kind) || typeof track.name !== 'string') fail('Invalid track.');

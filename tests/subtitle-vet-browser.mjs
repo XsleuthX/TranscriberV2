@@ -5,7 +5,7 @@ const browser=await chromium.launch({headless:true,...(process.env.BROWSER_CHANN
 try {
  const page=await browser.newPage({viewport:{width:1600,height:1000}}),errors=[],api=[];
  page.on('pageerror',e=>errors.push(e.message));
- await page.route('**/api/keys',r=>r.fulfill({json:{anthropic:true}}));
+ await page.route('**/api/keys',r=>r.fulfill({json:{anthropic:true, openai:true }}));
  await page.route('**/api/ai',r=>{api.push('ai');return r.fulfill({status:500,json:{}});});
  await page.route('**/api/transcribe',r=>{api.push('transcribe');return r.fulfill({status:500,json:{}});});
  await page.goto(process.env.APP_URL||'http://localhost:4173');

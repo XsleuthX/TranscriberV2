@@ -6,7 +6,7 @@ try {
   const page = await browser.newPage({viewport:{width:1650,height:970}});
   const errors = [], calls = [];
   page.on('pageerror', e => errors.push(e.message));
-  await page.route('**/api/keys', route => route.fulfill({json:{anthropic:true}}));
+  await page.route('**/api/keys', route => route.fulfill({json:{anthropic:true, openai:true }}));
   let interrupt = true;
   await page.route('**/api/ai', route => {
     const prompt = route.request().postDataJSON().messages[0].content;
@@ -59,6 +59,8 @@ try {
   await page.keyboard.press('F2');
   const translate = page.locator('.drawer-tab button[title="Translate"]');
   await translate.click();
+  await expect(page.getByLabel('AI provider',{exact:true})).toHaveValue('openai');
+  await expect(page.getByLabel('AI model',{exact:true})).toHaveValue('gpt-6-luna');
   const button = name => page.getByRole('button',{name,exact:true});
   await button('Translate missing · 521').click();
   await expect(page.locator('.drawer')).toContainText('Test provider interrupted');
@@ -80,8 +82,8 @@ try {
   await button('Subtitle F2').click();
   await page.locator('.barsel[title="Which subtitle track this view reads and writes"]').selectOption('B');
 
-  await expect(button('中文去标点 · Sub B')).toBeVisible();
-  await button('中文去标点 · Sub B').click();
+  await expect(button('No Punctuations')).toBeVisible();
+  await button('No Punctuations').click();
   await expect.poll(async () => (await asset()).cuesB[646].textOverride).toBe('第646句  继续  再见');
   expect((await asset()).cues).toEqual(cues);
   await page.getByRole('button',{name:/Undo/}).first().click();

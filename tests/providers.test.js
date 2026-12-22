@@ -11,6 +11,15 @@ async function serve(t, upstream, options={}) {
   t.after(() => { server.closeAllConnections(); return new Promise(r => server.close(r)); });
   return `http://127.0.0.1:${server.address().port}`;
 }
+test('unspecified text provider and model default to GPT-6 Luna', async t => {
+  const base = await serve(t, async (url, options) => {
+    assert.equal(url, 'https://api.openai.com/v1/responses');
+    return Response.json({output:[{type:'message', content:[{type:'output_text',text:JSON.parse(options.body).model}]}]});
+  });
+  const res = await fetch(base + '/api/ai', {method:'POST',headers:{'x-user-key':'fixture'},
+    body:JSON.stringify({messages:[{role:'user',content:'Example'}]})});
+  assert.equal((await res.json()).content[0].text, 'gpt-6-luna');
+});
 test('GPT-6.1 Sol uses Responses, preserves instructions, and returns only answer text', async t => {
   const base = await serve(t, async (url, options) => {
     assert.equal(url, 'https://api.openai.com/v1/responses');
@@ -134,4 +143,24 @@ test('HTML gateway responses produce a retryable HTTP error even if labelled JSO
   const {aiRequest}=await import('../src/ai-request.js');
   t.mock.method(globalThis,'fetch',async()=>new Response('<!DOCTYPE html><title>Bad Gateway</title>',{status:502,headers:{'Content-Type':'application/json'}}));
   await assert.rejects(aiRequest('/api/ai',{body:'{}'}),e=>e.transient && /HTTP 502/.test(e.message) && !e.message.includes('<'));
+});
+
+test('Creative GPT-4.1 mini code retains incomplete output without changing the usual batch response',async t=>{
+  const base=await serve(t,async(url,options)=>{
+    const body=JSON.parse(options.body);
+    assert.equal(body.max_tokens,32768);
+    assert.equal(body.messages[0].content.filter(x=>x.type==='image_url').length,6);
+    return Response.json({choices:[{message:{content:'export function Scene(){'},finish_reason:'length'}]});
+  });
+  const invoke=(headers={})=>fetch(base+'/api/ai',{
+    method:'POST',headers:{'x-ai-provider':'openai','x-ai-model':'gpt-4.1-mini','x-user-key':'fixture',...headers},
+    body:JSON.stringify({max_tokens:32768,messages:[{role:'user',content:'Create showcase'}],
+      frames:Array.from({length:6},(_,i)=>({id:'frame'+i,image:'data:image/jpeg;base64,YQ=='}))})
+  });
+  const result=await invoke({'x-creative-code':'1'});
+  assert.equal(result.status,200);
+  assert.deepEqual(await result.json(),{incomplete:true,content:[{type:'text',text:'export function Scene(){'}]});
+  const standard=await invoke();
+  assert.equal(standard.status,502);
+  assert.match((await standard.json()).error.message,/output limit/);
 });

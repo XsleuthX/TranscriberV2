@@ -1,7 +1,8 @@
+import {callbackPath,oauthReturn} from './iconik-oauth.js';
 import http from 'node:http';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
 import { realpath, stat } from 'node:fs/promises';
-import { createReadStream } from 'node:fs';
+import { createReadStream, readFileSync } from 'node:fs';
 import path from 'node:path';
 import { iconikMiddleware } from './iconik.js';
 import { mediaMiddleware } from './media.js';
@@ -9,6 +10,7 @@ import { providerMiddleware } from './providers.js';
 import { sameOrigin, json, readBody } from './access.js';
 import { collaborationMiddleware } from './collaboration.js';
 
+const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
 const loginPage = (failed = false) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sign in · Transcriber</title><style>body{background:#eef1f5;font:16px system-ui;color:#24313d;margin:0;display:grid;min-height:100vh;place-items:center}main{background:white;padding:36px;border-radius:12px;width:min(360px,80vw)}input,button{box-sizing:border-box;padding:12px;width:100%;margin-top:12px;font:inherit}button{background:#267181;color:white;border:0;border-radius:5px}</style><main><h1>Transcriber</h1><p>Enter your workspace password to continue.</p>${failed ? '<p role="alert">Sign-in failed. Try again shortly.</p>' : ''}<form method="post" action="/auth/login"><label>Workspace password<input type="password" name="password" required autocomplete="current-password" maxlength="256"></label><button>Sign in</button></form></main><script>document.querySelector("form").addEventListener("submit",()=>{if(location.hash)sessionStorage.setItem("transcriber.returnHash",location.hash)})</script></html>`;
 export function createAppServer(env = {}, options = {}) {
   const hosted = env.NODE_ENV === 'production';
@@ -24,18 +26,23 @@ export function createAppServer(env = {}, options = {}) {
   const salt = randomBytes(16), passwordHash = env.APP_PASSWORD ? scryptSync(env.APP_PASSWORD, salt, 32) : null;
   const failures = []; // One shared workspace; bound login attempts without trusting proxy headers.
   const collaboration = collaborationMiddleware(env, options.collaboration);
-  const middleware = [mediaMiddleware(env, options.providers), iconikMiddleware(env, options.iconik), providerMiddleware(env, options.providers), collaboration];
+  const iconik=iconikMiddleware(env,options.iconik);
+  const middleware = [mediaMiddleware(env, options.providers), iconik, providerMiddleware(env, options.providers), collaboration];
   const server = http.createServer(async (req, res) => {
     res.setHeader('X-Content-Type-Options', 'nosniff'); res.setHeader('Referrer-Policy', 'same-origin');
     res.setHeader('X-Frame-Options', 'DENY'); res.setHeader('Cache-Control', 'no-store');
     if (env.APP_ORIGIN?.startsWith('https:')) res.setHeader('Strict-Transport-Security', 'max-age=31536000');
     try {
       const url = new URL(req.url, 'http://localhost');
-      if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { ok: true });
+      if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { ok: true, version });
+      if(url.pathname===callbackPath&&req.method==='GET'&&sameOrigin(req,env,true))return oauthReturn(res);
       if (!sameOrigin(req, env, !url.pathname.startsWith('/api/'))) return json(res, 403, { error: 'Open the configured app address.' });
+      if(options.liveSetup&&url.pathname==='/live-setup'&&!hosted&&!passwordHash&&env.APP_ORIGIN==='http://127.0.0.1:3420')
+        return await options.liveSetup(req,res);
       for (const [id, expiry] of sessions) if (expiry < Date.now()) sessions.delete(id);
       const session = /(?:^|;\s*)transcriber_session=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
       if (url.pathname === '/auth/logout' && req.method === 'POST') {
+        iconik.logout(req);
         sessions.delete(session); res.setHeader('Set-Cookie', 'transcriber_session=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0');
         res.statusCode = 303; res.setHeader('Location', '/'); return res.end();
       }
@@ -67,7 +74,7 @@ export function createAppServer(env = {}, options = {}) {
         catch { if (path.extname(name)) return json(res, 404, { error: 'Not found.' }); file = path.join(dist, 'index.html'); }
         file = await realpath(file);
         if (!file.startsWith((await realpath(dist)) + path.sep)) return json(res, 404, { error: 'Not found.' });
-        const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.mp4': 'video/mp4', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream';
+        const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.mp4': 'video/mp4', '.webm': 'video/webm', '.m4a': 'audio/mp4', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream';
         res.setHeader('Content-Type', mime); res.setHeader('Content-Length', (await stat(file)).size);
         if (file.includes(path.sep + 'assets' + path.sep)) res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
         if (req.method === 'HEAD') return res.end();
@@ -77,6 +84,10 @@ export function createAppServer(env = {}, options = {}) {
     } catch (error) { if (!res.headersSent) json(res, error.status || 500, { error: 'The server could not complete this request.' }); else res.destroy(); }
   });
   server.requestTimeout = 30 * 60 * 1000;
+  collaboration.attach(server, req => {
+    const session=/(?:^|;\s*)transcriber_session=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie||'')?.[1];
+    return !passwordHash || sessions.get(session)>Date.now();
+  });
   server.once('close', () => { void middleware[0].close(); collaboration.close(); });
   return server;
 }

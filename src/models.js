@@ -1,3 +1,5 @@
+export const DEFAULT_AI_PROVIDER = 'openai';
+export const DEFAULT_OPENAI_MODEL = 'gpt-6-luna';
 export const OPENAI_MODELS = [
   { id: 'gpt-6.3-astra', label: 'GPT-6.3 Astra', note: 'complex story and script work' },
   { id: 'gpt-6.2-sol', label: 'GPT-6.2 Sol', note: 'translation, editing and review' },

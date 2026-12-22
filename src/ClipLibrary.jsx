@@ -232,7 +232,70 @@ function Visuals({lib,asset,index,inspect,save}){
     </footer>
   </>;
 }
-export default function ClipLibrary({lib,children,expanded,expand,story=false,picker=false,close}){
+const windowKey = 'transcriber.clipLibraryBounds';
+function fitLibrary(box, parent) {
+  const w = parent.clientWidth, h = parent.clientHeight;
+  const width = Math.min(w-12, Math.max(330, box?.width ?? 432));
+  const height = Math.min(h-12, Math.max(340, box?.height ?? Math.min(680,h-190)));
+  return {width,height,left:Math.max(6,Math.min(w-width-6,box?.left ?? w-width-40)),
+    top:Math.max(6,Math.min(h-height-6,box?.top ?? 128))};
+}
+
+export function ClipLibraryWindow({lib,draggable,close}) {
+  const panel=useRef(null), gesture=useRef(null);
+  const [box,place]=useState(null);
+  React.useLayoutEffect(()=>{
+    const parent=panel.current.parentElement;
+    let saved;
+    try {
+      const value=JSON.parse(localStorage.getItem(windowKey));
+      if (['width','height','left','top'].every(k=>Number.isFinite(value?.[k]))) saved=value;
+    } catch { /* Storage is optional. */ }
+    place(fitLibrary(saved,parent));
+    const observer=new ResizeObserver(()=>place(current=>fitLibrary(current,parent)));
+    observer.observe(parent);
+    return ()=>observer.disconnect();
+  },[]);
+  function move(start,dx,dy,resize) {
+    const next=resize ? {...start,width:start.width+dx,height:start.height+dy}
+      : {...start,left:start.left+dx,top:start.top+dy};
+    place(fitLibrary(next,panel.current.parentElement));
+  }
+  function remember(){
+    try { localStorage.setItem(windowKey,JSON.stringify(box)); } catch { /* Private browsing. */ }
+  }
+  function handle(resize) {
+    return {
+      onPointerDown(e){
+        if(e.button!==0 || e.target.closest('button'))return;
+        const parent=panel.current.parentElement;
+        gesture.current={x:e.clientX,y:e.clientY,box,scale:parent.getBoundingClientRect().width/parent.offsetWidth};
+        e.currentTarget.setPointerCapture(e.pointerId);
+      },
+      onPointerMove(e){
+        const g=gesture.current;
+        if(!g || !e.currentTarget.hasPointerCapture(e.pointerId))return;
+        move(g.box,(e.clientX-g.x)/g.scale,(e.clientY-g.y)/g.scale,resize);
+      },
+      onLostPointerCapture(){gesture.current=null;remember();},
+      onKeyDown(e){
+        if(e.target!==e.currentTarget || !e.key.startsWith('Arrow'))return;
+        e.preventDefault();e.stopPropagation();
+        move(box,e.key==='ArrowLeft'?-12:e.key==='ArrowRight'?12:0,e.key==='ArrowUp'?-12:e.key==='ArrowDown'?12:0,resize);
+      },
+      onKeyUp(e){if(e.key.startsWith('Arrow'))remember();}
+    };
+  }
+  return <aside ref={panel} className="cl-window" role="dialog" aria-label="Clip library" style={box}
+    onDragStart={e=>{if(e.target.closest('article[draggable=true]'))panel.current.classList.add('cl-dropping');}}
+    onDragEnd={()=>panel.current.classList.remove('cl-dropping')}
+    onKeyDown={e=>{if(e.key==='Escape'&&!e.target.closest('dialog')){e.stopPropagation();close();}}}>
+    <ClipLibrary pool lib={lib} draggable={draggable} moveHandle={handle(false)} close={close}/>
+    <div className="cl-resize" tabIndex={0} role="group" aria-label="Resize clip library" title="Drag or use arrow keys to resize" {...handle(true)}/>
+  </aside>;
+}
+
+export default function ClipLibrary({lib,children,expanded,expand,pool=false,moveHandle,draggable=false,picker=false,close}){
   const {media,activeAsset,track,text,time,format,rows,send,change,save,select,selClip,pause}=lib;
   const [logging,log]=useState(null),[extra,combine]=useState([]);
   const [tab,switchTo]=useState('Library'),[query,search]=useState(''),[scope,source]=useState(''),[facet,filter]=useState('');
@@ -262,24 +325,17 @@ export default function ClipLibrary({lib,children,expanded,expand,story=false,pi
   function navigate(name){switchTo(name);reset();}
   const destination=storyTargets(rows).some(r=>r.id===target)?target:'new';
   const canJoin=transcript&&picked.length>1&&picked.every(e=>e.key===picked[0].key);
-  const [position,place]=useState(null);
-  const drag=e=>{
-    if(e.target.closest('button')||!story)return;
-    const box=e.currentTarget.parentElement.getBoundingClientRect(),x=e.clientX-box.left,y=e.clientY-box.top;
-    e.currentTarget.setPointerCapture(e.pointerId);
-    e.currentTarget.onpointermove=m=>{if(m.buttons)place({left:Math.max(0,Math.min(innerWidth-box.width,m.clientX-x)),top:Math.max(0,Math.min(innerHeight-box.height,m.clientY-y))});};
-    e.currentTarget.onlostpointercapture=()=>{e.currentTarget.onpointermove=null;};
-  };
-  return <section className={'cl-lib cl-ui'+(story?' cl-floating':'')} style={position} aria-label="Clip library">
-    <header onPointerDown={story?drag:undefined}>
-      {story&&<GripVertical size={15}/>}<strong>Clip library</strong>
-      {!story&&!picker&&<nav>{['Library','Collections','Transcript','Visuals','Export order'].map(name=>
+  return <section className="cl-lib cl-ui" aria-label="Clip library">
+    <header {...moveHandle} tabIndex={moveHandle?0:undefined} title={moveHandle?'Drag or use arrow keys to move':undefined}>
+      {moveHandle&&<GripVertical size={16}/>}
+      <strong>Clip library</strong>
+      {!pool&&!picker&&<nav>{['Library','Collections','Transcript','Visuals','Export order'].map(name=>
         <button key={name} aria-pressed={name===tab} onClick={()=>navigate(name)}>{name}</button>)}</nav>}
-      {!story&&!picker&&<button className="btn sm pri" disabled={lib.readOnly} onClick={()=>log({})}><Clapperboard size={13}/> Log footage</button>}
+      {!pool&&!picker&&<button className="btn sm pri" disabled={lib.readOnly} onClick={()=>log({})}><Clapperboard size={13}/> Log footage</button>}
       {!picker&&tab==='Library'&&lib.openBuilder&&<button className="btn sm" disabled={lib.readOnly||lib.builderBusy}
         onClick={()=>lib.openBuilder(picked.map(e=>e.uid))}><Sparkles size={13}/> Story Builder</button>}
-      {(story||picker)?<button className="btn sm" aria-label="Close clip library" onClick={close}><X size={15}/></button>:
-        <button className="btn sm" aria-pressed={expanded} onClick={()=>expand(!expanded)}>{expanded?"Show timeline":"Expand library"}</button>}
+      {(!pool||moveHandle) && (picker||moveHandle?<button className="btn sm" aria-label="Close clip library" onClick={close}><X size={15}/></button>:
+        <button className="btn sm" aria-pressed={expanded} onClick={()=>expand(!expanded)}>{expanded?"Show timeline":"Expand library"}</button>)}
     </header>
     {tab==='Collections'?<div className="log-gallery">
       {!facets.length?<div className="cl-empty"><strong>No collections yet</strong>Save clips to build collections automatically.</div>:
@@ -313,19 +369,19 @@ export default function ClipLibrary({lib,children,expanded,expand,story=false,pi
           })}
           {facet&&<button className="btn sm" onClick={()=>{combine([...extra,facet]);filter('');}}>+ Combine filters</button>}
         </div>}
-        {story&&<div className="cl-tip">Drag a clip into a Story cell, or select clips to add them together.</div>}
+        {draggable && !!results.length && <div className="cl-tip">Drag a clip into a Story cell.</div>}
         {!results.length?<div className="cl-empty">
           {entries.length||query||facet||scope||extra.length?<><strong>No matches</strong><button className="btn" onClick={reset}>Reset filters</button></>:
            transcript?'Load subtitles or transcribe a source to find dialogue.':<>
             <Clapperboard size={26}/><strong>Save your first clip</strong>
-            {story?'Open Timeline to collect footage.':'Mark In and Out on the timeline, or browse dialogue and shots.'}
-            {!story&&<div><button className="btn" onClick={()=>navigate('Transcript')}>Browse transcript</button>
+            {pool?'Open Clips (F3) to collect footage.':'Mark In and Out on the timeline, or browse dialogue and shots.'}
+            {!pool&&<div><button className="btn" onClick={()=>navigate('Transcript')}>Browse transcript</button>
             <button className="btn" onClick={()=>navigate('Visuals')}>Browse visuals</button></div>}</>}
         </div>:<div className={'cl-grid'+(transcript?' cl-lines':'')}>
           {results.slice(0,limit).map(entry=>{
             const {clip,asset,key,uid,speakers,text}=entry;
             return <article key={uid} data-current={key===activeAsset&&clip.id===selClip} data-picked={selected.has(uid)}
-              draggable={story} onDragStart={e=>{
+              draggable={draggable} onDragStart={e=>{
                 e.dataTransfer.setData(dragType,JSON.stringify((selected.has(uid)?picked:[entry]).map(x=>[x.key,x.clip.id])));
                 e.dataTransfer.effectAllowed='copy';
               }}>
@@ -345,7 +401,7 @@ export default function ClipLibrary({lib,children,expanded,expand,story=false,pi
               <div className="cl-row">
                 <button className="btn sm" onClick={()=>inspect(entry)}><Scissors size={12}/>Review</button>
                 {transcript?<button className="btn sm" onClick={()=>save([entry])}>+ Save</button>:
-                  !story&&!picker&&<button className="btn sm" onClick={()=>{expand(false);select(entry);}}>Locate</button>}
+                  !pool&&!picker&&<button className="btn sm" onClick={()=>{expand(false);select(entry);}}>Locate</button>}
                 {!transcript&&<button className="btn sm" onClick={()=>send([entry],destination)}>+ Story</button>}
               </div>
             </article>;
@@ -358,7 +414,7 @@ export default function ClipLibrary({lib,children,expanded,expand,story=false,pi
           {transcript?<>{canJoin&&<button className="btn" onClick={()=>inspect({...picked[0],clip:{...picked[0].clip,out:Math.max(...picked.map(e=>e.clip.out))}})}>Review as one range</button>}
             <button className="btn pri" disabled={!picked.length} onClick={()=>{save(picked);pick(new Set());}}>Save clips</button></>:
           <>
-            {!story&&!picker&&!!picked.length&&<button className="btn sm" disabled={lib.readOnly} onClick={()=>log({initial:picked})}>Log selected</button>}
+            {!pool&&!picker&&!!picked.length&&<button className="btn sm" disabled={lib.readOnly} onClick={()=>log({initial:picked})}>Log selected</button>}
             {!picker&&!!picked.length&&<button className="btn sm" onClick={()=>{
               if(window.confirm('Remove '+picked.length+' from the library and source export? Story cards and media will remain.')){change(picked,null);pick(new Set());}
             }}>Remove</button>}

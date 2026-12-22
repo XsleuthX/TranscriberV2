@@ -1,6 +1,6 @@
 import { deepSeekRequest } from './deepseek.js';
 import { discoveredDeepSeek } from '../src/deepseek-models.js';
-import { OPENAI_MODELS, TRANSCRIPTION_MODELS, usesResponses } from '../src/models.js';
+import { DEFAULT_AI_PROVIDER, DEFAULT_OPENAI_MODEL, OPENAI_MODELS, TRANSCRIPTION_MODELS, usesResponses } from '../src/models.js';
 import { sameOrigin, json, readBody } from './access.js';
 
 export function providerMiddleware(env = {}, deps = {}) {
@@ -48,8 +48,8 @@ export function providerMiddleware(env = {}, deps = {}) {
         return json(res,200,{models:discoveredDeepSeek(await response.json())});
       }
       if (route === '/api/ai') {
-        const provider = String(req.headers['x-ai-provider'] || 'anthropic');
-        const conf = { openai: ['OPENAI_API_KEY', 'gpt-4.1-mini', 'https://api.openai.com/v1/chat/completions'],
+        const provider = String(req.headers['x-ai-provider'] || DEFAULT_AI_PROVIDER);
+        const conf = { openai: ['OPENAI_API_KEY', DEFAULT_OPENAI_MODEL, 'https://api.openai.com/v1/chat/completions'],
           deepseek: ['DEEPSEEK_API_KEY', 'deepseek-flash', 'https://api.deepseek.com/chat/completions'],
           anthropic: ['ANTHROPIC_API_KEY', null, 'https://api.anthropic.com/v1/messages'] }[provider];
         if (!conf) throw new Error('Unknown AI provider.');
@@ -92,6 +92,9 @@ export function providerMiddleware(env = {}, deps = {}) {
           ? (data.output || []).filter(o => o.type === 'message').flatMap(o => o.content || []).filter(c => c.type === 'output_text').map(c => c.text).join('\n')
           : data.choices?.[0]?.message?.content;
         if (data.status === 'incomplete' || data.choices?.[0]?.finish_reason === 'length') {
+          if(req.headers['x-creative-code']==='1'&&text&&(data.choices?.[0]?.finish_reason==='length'||data.incomplete_details?.reason==='max_output_tokens')){
+            return json(res,200,{incomplete:true,content:[{type:'text',text}]});
+          }
 
           return json(res, 502, { error: { message: `${model} reached its output limit. Try a smaller batch.` } });
         }

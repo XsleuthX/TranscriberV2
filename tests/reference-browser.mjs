@@ -125,7 +125,7 @@ try {
   await apply();
   await expect(page.locator('[data-story-row^="ref_"] .dsrc select').first()).toHaveValue('');
   await page.getByLabel('Include producer notes').first().check();
-  await button('Push to Multi-Timeline').first().click();
+  await button('Push to Timeline').first().click();
   await expect(page.locator('[data-track-id=NOTES] .mtlclip')).toHaveCount(2);
   await expect(page.locator('[data-track-id=SUB] .mtlclip')).toHaveCount(0);
   await page.keyboard.press('Control+z');

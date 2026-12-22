@@ -1,4 +1,18 @@
-# Transcriber v2.42 - visible collaboration and comments
+# Transcriber v10.3.1
+
+See [direct media setup and testing](CLOUD-MEDIA.md).
+
+Use **Transcript** (F1), **Subtitle** (F2), **Clips** (F3), **Story** (F4)
+and **Timeline** (F5). **Clips** in the sidebar opens a floating library.
+Drag its title bar to move it or the lower-right corner to resize it. In Story,
+drop saved clips directly into a row, even behind the library. AI Assistant and
+Translate start with OpenAI — GPT and GPT-6 Luna.
+
+In Subtitle, **No Punctuations** acts on the active column. The amber overlap
+count jumps to the next affected cue. Select a cue's overlap badge to see
+its partner. The two tracks are checked independently at export precision.
+SRT and WebVTT exports pause for review if any selected track has conflicts.
+**Export anyway** preserves the overlapping times.
 
 ## Story Assembly
 
@@ -13,7 +27,7 @@ put the caret inside a line, then use Split cue or Ctrl/Cmd+Enter. Splitting
 changes the source subtitle and updates the references on other Story cards.
 Removing a complete cue from the script trims or splits its Story card while
 keeping the source cue. A manually timed shot keeps its picture boundaries.
-Push the Story to Multi-Timeline to build a sequence from the current edits.
+Push the Story to Timeline to build a sequence from the current edits.
 The existing timeline is independent until you choose to rebuild it.
 
 ## YouTube references
@@ -30,7 +44,7 @@ internet access and permission to embed the video. If embedding is disabled,
 **Open on YouTube** opens the watch page.
 
 Saved references contain a video ID and label. The player streams from YouTube.
-For transcription, analysis and Multi-Timeline editing, use **Attach video file**
+For transcription, analysis and Timeline editing, use **Attach video file**
 to import an authorized local copy as a separate editable asset. This preserves
 the online reference. The project JSON does not include original video files.
 
@@ -71,12 +85,12 @@ using a generated test clip, real FFmpeg and a simulated provider.
 
 The **Live collaboration** strip shows participant colours and their current
 workspace. Click a participant to locate their selection. Transcript, Subtitle
-and Story support coloured text selections/carets; Timeline and Multi-Timeline
+and Story support coloured text selections/carets; Clips and Timeline
 show selected clips, ranges and playheads. **Add comment** anchors a floating
 thread to your selection, with replies, @mentions, action owners and Resolve/Reopen.
 **Comments → For me** collects your mentions and assigned actions.
 
-**Share project** creates a server-backed copy with editor/viewer links, live
+**Share project** creates a server-backed copy with an owner URL and editor, reviewer and viewer links, live
 presence, edit syncing, conflict review and optional shared footage. It uses
 the existing workspace sign-in. Local projects remain available separately.
 See [collaboration setup and usage](COLLABORATION.md), including persistent
@@ -137,20 +151,20 @@ persist. Iconik asset/proxy IDs persist and can be reconnected.
 
 ## New in v2.33
 
-Timeline Get Clips reads timed Sub A cues from the active source in bounded
-batches and adds punchy source-linked ranges to that source's Timeline clip list.
+Get Clips reads timed Sub A cues from the active source in bounded
+batches and adds punchy source-linked ranges to that source's clip library.
 Story Suggestion reads Sub A separately for every available source, shortlists
 quotes, then arranges them in new AI suggestion sections in Story. Enter an
 editorial brief in Instructions before Run. Text and timing always come from
 actual source cues; the model supplies selections, section order and labels.
 Existing work stays intact, and each addition is one Undo action. A source edit
 while the request is running rejects the stale result. Switching footage cannot
-redirect clips to a different source. Multi-Timeline Review has been removed.
+redirect clips to a different source. Timeline Review has been removed.
 Get Clips and Story Suggestion use transcript text. Analyze Reference Video
 uses audiovisual input. Review every cut.
 
 File → Export Project JSON saves source metadata, words, both subtitle tracks,
-source clips, Story cards and references, Multi-Timeline tracks/clips/markers,
+source clips, Story cards and references, Timeline tracks/clips/markers,
 subtitle rules, AI flags, project display settings and persisted PCM audio.
 File → Import Project JSON validates the version and document before replacing
 the browser's saved project and reopening it. Invalid files leave that project
@@ -162,7 +176,7 @@ usable for transcription. Expiring playback/session URLs and API credentials
 are not included. Audio makes project JSON larger; this is a project backup,
 not a video export. Missing-source placeholders retain their original links.
 
-Multi-Timeline adds a dockable Story cards panel, a Program Monitor and a
+Timeline adds a dockable Story cards panel, a Program Monitor and a
 magnetic main video track. Use **View** to reveal empty tracks, adjust track
 heights or follow the playhead. The Media tab follows an
 active-media change and falls back to an unlocked destination track.
@@ -218,7 +232,7 @@ Open AI Assistant, choose a provider/model and preset, then Run:
 | Subtitle Check | Active media, selected A/B/both context; cue explanations and text suggestions. |
 | Subtitle Polish | Active media, selected tracks; proposed cue text improvements. |
 | Transcript Check | Active media; suspect words and timestamp-preserving corrections. |
-| Timeline Get Clips | Active media Sub A; automatically creates source-linked Timeline clips. |
+| Get Clips | Active media Sub A; automatically creates source-linked clips in the library. |
 | Story Suggestion | All media Sub A; automatically adds a sample Story in new sections. |
 
 Check/Polish flags appear as yellow AI buttons on relevant transcript lines
@@ -343,7 +357,7 @@ continue to persist across media switching and project reload.
 3. Enter an Iconik API token. Include the Application ID for legacy
    App-ID/Auth-Token authentication, or leave it blank for a bearer token.
 4. Choose **Import / reconnect asset**. Close the pool to preview the footage.
-   Audio extraction runs in the background.
+   Transcription or alignment requests audio extraction on demand.
 
 The token must have read access to the asset and its proxies. An Iconik browser
 login alone does not grant access to this app. Your administrator can supply a
@@ -354,9 +368,9 @@ memory for up to 12 hours and are not saved with the project. Reconnect after a
 server restart or credential expiry.
 
 The app chooses a completed video proxy, preferring a smaller MP4/WebM, with
-audio-only proxies as a fallback. Playback streams through a same-origin route
-with byte-range support; it does not wait for full audio extraction. Expired
-storage URLs are refreshed and retried. Extraction downloads the proxy to a
+audio-only proxies as a fallback. The app authenticates requests and redirects
+the browser to the provider. See [cloud playback](CLOUD-MEDIA.md) for caching,
+access, and Drive fallback. Extraction downloads the proxy to a
 temporary file, uses FFmpeg to create 16 kHz mono samples, then removes temporary
 files. It does not alter or upload anything to Iconik.
 
@@ -391,7 +405,7 @@ directions and editing instructions. These stay out of subtitles. For text
 the audience should see, add a Caption and choose **Subtitle** or a graphic
 label. VO subtitles are opt-in and require linked cues or a timed script.
 
-## Multi-Timeline
+## Timeline
 
 Press **F5** and open **Story cards**. Search by title, dialogue or source.
 Click **+** to append a shot or select several and choose **Add selected**.
@@ -406,7 +420,7 @@ The Story label determines the destination for all three actions.
   audio cards reserve time silently until you add a recording.
 - **Subtitle** goes to Subtitles. Other captions go to Overlay.
 - **Include producer notes** starts off. Turn it on before dragging or adding
-  cards, using **Push to Multi-Timeline** or choosing **Build from Story**.
+  cards, using **Push to Timeline** or choosing **Build from Story**.
   **View → Producer notes** controls visibility. Imported notes follow their
   shots. Double-click a note to edit its timeline copy, or drag its edges to
   adjust its timing. Notes never play or appear on the monitor.
@@ -518,4 +532,4 @@ The **Audio** button shows/hides the optional audio column. Audio appears automa
 
 Timecode popovers open on click completion and dismiss on a new outside press, Escape or Cancel. Saved In/Out points take precedence over linked cues. Cue text can be updated independently using **Update linked cue text to this range**; authored manual/VO text is preserved by default. Saving a speech-gap range preserves the existing copy. **Use cue timing** explicitly returns a linked card to automatic cue boundaries.
 
-Manual ranges survive text edits, autosave, Project JSON and Story document export. Deleting/splitting linked text keeps explicit outer bounds while unpinned cards retain their existing cue-derived behavior. Multi-Timeline uses the exact duration, including short cuts, and clips subtitle overlays to those bounds. Frame input uses the app's current fixed 25fps timecode convention; invalid minute/second/frame fields are rejected. Popovers and drags account for UI zoom.
+Manual ranges survive text edits, autosave, Project JSON and Story document export. Deleting/splitting linked text keeps explicit outer bounds while unpinned cards retain their existing cue-derived behavior. Timeline uses the exact duration, including short cuts, and clips subtitle overlays to those bounds. Frame input uses the app's current fixed 25fps timecode convention; invalid minute/second/frame fields are rejected. Popovers and drags account for UI zoom.

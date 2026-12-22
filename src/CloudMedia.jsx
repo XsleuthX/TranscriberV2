@@ -1,0 +1,157 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {iconikRequest} from './IconikImport.jsx';
+import DriveSetup from './DriveSetup.jsx';
+import {driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive} from './cloud-media.js';
+
+export function useCloudMedia({media,history,patchAsset,ready,notify}){
+  const entries=useRef(new Map());
+  const [status,setStatus]=useState({});
+  const show=(key,value)=>setStatus(old=>({...old,[key]:value}));
+  async function connect(key,{remote,prepared,driveFirst=false,renew=false}={}){
+    const asset=history.current.media[key],identity=cloudIdentity(asset);
+    if(!identity||asset.sharedFile){if(prepared)forgetSource(prepared.url);return;}
+    const previous=entries.current.get(key);
+    const entry={identity,renew};
+    entries.current.set(key,entry);
+    const current=()=>entries.current.get(key)===entry&&cloudIdentity(history.current.media[key])===identity;
+    const fail=message=>{
+      if(!current())return;
+      if(entry.kind==='iconik'&&asset.drive&&driveReady())return void connect(key,{driveFirst:true});
+      forgetSource(entry.url);entry.url=null;
+      patchAsset(key,{url:null,offline:true});
+      show(key,{label:'Reconnect',error:message});
+    };
+    show(key,{label:'Connecting…'});
+    let url;
+    try{
+      if(asset.iconik&&!driveFirst){
+        try{
+          const info=remote||await iconikRequest('resolve',{link:asset.iconik.assetId,proxyId:asset.iconik.proxyId});
+          if(!current())return;
+          entry.kind='iconik';
+          url=await iconikSource(renew?{...info,url:info.url+'?retry='+Date.now()}:info,fail);
+        }catch(e){
+          if(!asset.drive||!driveReady())throw e;
+        }
+      }
+      if(!url&&asset.drive){
+        entry.kind='drive';
+        url=(prepared||await driveSource(asset.drive.id,fail)).url;
+      }
+      if(!current()){forgetSource(url);return;}
+      if(!url)throw Error('Reconnect this source in Media Pool.');
+      bindFailures(url,fail);
+      entry.url=url;
+      patchAsset(key,{url,offline:false});
+      show(key,{label:(entry.kind==='drive'?'Drive':'Iconik')+(url.startsWith('/__tx_media/')?' · cached ranges':' · direct'),kind:entry.kind});
+    }catch(e){
+      fail(e.message);
+    }finally{
+      if(prepared?.url&&prepared.url!==url)forgetSource(prepared.url);
+      if(previous?.url&&previous.url!==url)forgetSource(previous.url);
+    }
+  }
+  function failed(key,url){
+    const entry=entries.current.get(key);
+    if(!entry||entry.url!==url)return;
+    if(entry.kind==='iconik'&&!entry.renew)return void connect(key,{renew:true});
+    if(entry.kind==='iconik'&&history.current.media[key]?.drive&&driveReady())return void connect(key,{driveFirst:true});
+    forgetSource(url);entry.url=null;
+    patchAsset(key,{url:null,offline:true});
+    show(key,{label:'Reconnect',error:'Playback failed. Reconnect or select a compatible MP4.'});
+    notify('Playback failed. Open Media Pool to reconnect.');
+  }
+  useEffect(()=>{
+    if(!ready)return;
+    for(const [key,entry] of entries.current){
+      const asset=media[key];
+      if(entry.identity!==cloudIdentity(asset)||asset?.sharedFile){
+        forgetSource(entry.url);entries.current.delete(key);
+      }
+    }
+    for(const [key,m] of Object.entries(media)){
+      const entry=entries.current.get(key);
+      if(!cloudIdentity(m)||m.sharedFile||m.url?.startsWith('blob:'))continue;
+      if(entry){
+        if(entry.url&&m.url!==entry.url)patchAsset(key,{url:entry.url,offline:false});
+        continue;
+      }
+      if(m.iconik||driveReady())void connect(key);
+      else if(m.url||!m.offline)patchAsset(key,{url:null,offline:true});
+    }
+  },[media,ready]);
+  const resumeDrive=async()=>{
+    for(const [key,m] of Object.entries(history.current.media)){
+      if(m.drive&&!m.sharedFile&&(!m.iconik||!m.url||entries.current.get(key)?.kind==='drive'))
+        await connect(key,{driveFirst:true});
+    }
+  };
+  async function resumeIconik(){
+    for(const [key,m] of Object.entries(history.current.media)){
+      if(m.iconik&&!m.sharedFile)await connect(key);
+    }
+  }
+  return {connect,status,failed,resumeDrive,resumeIconik};
+}
+
+export function DriveImport({onSelect,onResume,media,selected,readOnly}){
+  const [state,setState]=useState('loading'),[message,setMessage]=useState('');
+  const [backup,setBackup]=useState(selected||'');
+  const [attempt,retry]=useState(0);
+  const [settings,setSettings]=useState(null);
+  const reload=()=>retry(n=>n+1);
+  useEffect(()=>{
+    let active=true;
+    setState('loading');setMessage('');setSettings(null);
+    async function load(){
+      const data=await driveSettings();
+      if(!active)return;
+      setSettings(data);
+      if(!data.clientId||!data.apiKey||!/^\d+$/.test(data.appId)){
+        if(data.canConfigure){setState('setup');return;}
+        throw Error('Google Drive is not configured for this workspace. Ask the host to set the web client ID, project number and restricted Picker key.');
+      }
+      await prepareDrive(data);
+      if(active)setState(driveReady()?'ready':'login');
+    }
+    load().catch(e=>{if(active){setMessage(e.message);setState('error');}});
+    return ()=>{active=false;};
+  },[attempt]);
+  if(state==='setup')return <DriveSetup initial={settings} onSaved={reload}
+    onCancel={settings?.apiKey&&settings?.clientId&&settings?.appId?reload:null}/>;
+  const run=async fn=>{
+    setState('busy');setMessage('');
+    try{await fn();}catch(e){setMessage(e.message);}
+    finally{setState(driveReady()?'ready':'login');}
+  };
+  return <div className="cloud-form">
+    <p>Each editor signs in separately. Share the file in Drive and allow downloads. Select the same file to reconnect it.</p>
+    {state==='loading'&&<span>Preparing Google Drive…</span>}
+    {state==='error'&&<>
+      <div role="alert" className="drive-issue">{message}</div>
+      <button type="button" className="btn pri" onClick={reload}>Retry connection</button>
+    </>}
+    {state==='login'&&<button className="btn pri" onClick={()=>run(async()=>{
+      await signInDrive();await onResume();
+      setMessage('Signed in. Select a file to grant access if needed.');
+    })}>Sign in to Google Drive</button>}
+    {state==='ready'&&<>
+      {!readOnly&&<label>Use this file as
+        <select value={backup} onChange={e=>setBackup(e.target.value)}>
+          <option value="">Separate media asset</option>
+          {Object.entries(media).filter(([,m])=>m.iconik&&!m.sharedFile).map(([id,m])=>
+            <option value={id} key={id}>Backup for {m.name}</option>)}
+        </select>
+      </label>}
+      {backup&&<p>Use the same edit with matching duration and start frame. Iconik stays primary.</p>}
+      <button className="btn pri" onClick={()=>run(async()=>{
+        const id=await pickDrive();if(!id)return;
+        await onSelect(id,backup);setMessage('Source connected.');
+      })}>Choose from Google Drive</button>
+    </>}
+    {state==='busy'&&<span>Connecting…</span>}
+    {state!=='error'&&message&&<span role="status">{message}</span>}
+    {settings?.canConfigure&&['login','error'].includes(state)&&
+      <button type="button" className="drive-edit" onClick={()=>setState('setup')}>Edit Drive settings</button>}
+  </div>;
+}

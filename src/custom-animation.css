@@ -1,0 +1,33 @@
+.tx .ms .ca-blank{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:9px;text-align:center;padding:12px;background:radial-gradient(ellipse at top,#244769,#102235 85%);color:#fafcff}
+.ms .ca-blank strong{font-size:clamp(15px,3.4cqw,26px);letter-spacing:-.5px}
+.ms .ca-blank>span{color:#c6d6e7;font-size:13px}
+.tx .ms .ca-blank button{background:#ffffff14;color:#d7e7ff;border:1px solid #ffffff40;margin-top:6px}
+.ms .ca-targets{position:absolute;inset:0;overflow:hidden}
+.tx .ms .ca-targets button{position:absolute;padding:0;margin:0;min-height:5px;min-width:5px;cursor:move;border:0;background:none;border-radius:0;touch-action:none;outline-offset:1px}
+.tx .ms .ca-targets button:hover{outline:1px dashed white;box-shadow:0 0 0 2px #2566da}
+.tx .ms .ca-targets button[aria-pressed=true]{outline:2px solid #50c9ff;box-shadow:0 0 0 1px #183c68}
+.tx .ms .ca-targets button[aria-pressed=true]:after{content:'';position:absolute;inset:-4px auto auto -4px;width:6px;height:6px;background:white;border:1px solid #187fd0}
+.tx .ms .ca-scope button{padding:3px 9px;max-width:220px;overflow:hidden;text-overflow:ellipsis}
+.tx .ms .ca-toolbar,.tx .ms .ca-tools{gap:4px}
+.tx .ms :is(.ca-toolbar,.ca-tools,.ca-head) button{padding:7px 8px;background:transparent}
+.tx .ms :is(.ca-toolbar,.ca-tools,.ca-head) button:hover{background:#f3f6fb}
+.tx .ms :is(.ca-toolbar,.ca-head) button[aria-pressed=true]{background:#e6eeff;color:#1646be}
+.tx .ms .ca-head{justify-content:space-between}
+.tx .ms .ca-head select{width:auto;font-size:13px;padding:7px}
+.tx .ms .ca-list{flex:none;border:1px solid #d8e1ed;background:#fff;border-radius:10px;overflow:auto;max-height:184px;scrollbar-width:thin}
+.tx .ms .ca-list button{display:grid;grid-template-columns:10px 1fr auto 52px;justify-items:start;width:100%;font-weight:500;background:white;border-radius:0;color:#1c3248;text-align:left;gap:8px;padding:8px 9px}
+.ms .ca-list button>span:first-of-type,.ms .ca-tools strong{white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:100%;min-width:0}
+.ms .ca-list button>i{display:block;width:10px;height:10px;border-radius:3px;border:1px solid #0002}
+.tx .ms .ca-list button[aria-pressed=true]{background:#eaf1ff;color:#1646be;box-shadow:inset 3px 0 #4579e0}
+.ms .ca-track{width:100%;height:5px;position:relative;border-radius:5px;background:#e7edf4}
+.ms .ca-track i{position:absolute;border-radius:inherit;background:#819ec5;height:100%}
+.ms .ca-list [aria-pressed=true] .ca-track i{background:#3865db}
+.ms .ca-properties,.ms .ca-chat{display:flex;flex-direction:column;gap:12px}
+.ms .ca-properties textarea{resize:vertical;min-height:52px}
+.ms .ca-tools strong{margin-right:auto}
+.ms .ca-chat{overflow-wrap:anywhere;font-size:13px;white-space:pre-wrap;line-height:1.55}
+.ms .ca-chat p{margin:5px 0 10px;padding:10px 13px;background:#edf3ff;border-radius:12px 12px 2px 12px}
+.ms .ca-chat>div{border-bottom:1px solid #e0e7f0;padding:0 0 14px}
+.ms .ms-screen:has(.ca-blank){container-type:size}
+@container (max-height:175px){.ms .ca-blank>svg,.ms .ca-blank>span{display:none}}
+@media(max-width:1000px){.tx .ms header{flex-wrap:wrap}.tx .ms .ca-scope button{max-width:140px}}

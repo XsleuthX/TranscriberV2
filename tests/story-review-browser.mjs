@@ -3,7 +3,7 @@ const browser = await chromium.launch({ headless: true, ...(process.env.BROWSER_
 try {
   const page = await browser.newPage({ viewport: { width: 1600, height: 1000 } }), errors = [], requests = [];
   page.on('pageerror', error => errors.push(error.message));
-  await page.route('**/api/keys', route => route.fulfill({ json: { anthropic: true } }));
+  await page.route('**/api/keys', route => route.fulfill({ json: { anthropic:true, openai:true } }));
   let answer = items => ({ flags: [] });
   await page.route('**/api/ai', route => {
     const prompt = route.request().postDataJSON().messages[0].content;
@@ -44,7 +44,7 @@ try {
   const editCues=page.getByTitle('Edit cues individually');
   const push=async()=>{
     if ((await read()).mtl.clips.length) page.once('dialog',d=>d.accept());
-    await page.getByRole('button',{name:'Push to Multi-Timeline',exact:true}).first().click();
+    await page.getByRole('button',{name:'Push to Timeline',exact:true}).first().click();
     await expect.poll(async()=>(await read()).mtl.clips.length).toBeGreaterThan(0);
     return (await read()).mtl.clips;
   };

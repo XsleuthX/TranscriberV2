@@ -1,3 +1,4 @@
+import {canComment} from './project-delta.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { WORKSPACE_NAMES, anchorStatus } from './collaboration-activity.js';
 
@@ -16,7 +17,7 @@ function Composer({ c, onSubmit, label, draftKey, allowAssign = false, onCancel 
   const textarea = useRef(null), operationId = useRef(initial.operationId||crypto.randomUUID().replaceAll('-',''));
   const self = {id:c.participantId,name:c.name,colour:'#2563eb'};
   const members = c.members.some(m=>m.id===c.participantId) ? c.members : [...c.members,self];
-  const canWrite = !c.target || (c.ready && c.role==='editor' && c.presenceOnline);
+  const canWrite = !c.target || (c.ready && canComment(c.role) && c.presenceOnline);
   useEffect(() => { textarea.current?.focus(); }, []);
   useEffect(()=>{if(text||chosen.length||assignee)localStorage.setItem(draftKey,JSON.stringify({text,chosen,assignee,operationId:operationId.current}));else localStorage.removeItem(draftKey);},[text,chosen,assignee,draftKey]);
   const change = value => {
@@ -44,7 +45,7 @@ function Composer({ c, onSubmit, label, draftKey, allowAssign = false, onCancel 
     {!!chosen.length&&<small>Mentioning {chosen.map(id=>members.find(m=>m.id===id)?.name).filter(Boolean).join(', ')}</small>}
     {allowAssign&&<label className="team-assignment">Action owner<select aria-label="Assign comment action" value={assignee} onChange={e=>{operationId.current=crypto.randomUUID().replaceAll('-','');setAssignee(e.target.value);}} disabled={!canWrite||c.commentBusy}><option value="">No action assigned</option>{members.map(m=><option key={m.id} value={m.id}>{m.name}{m.id===c.participantId?' (you)':''}</option>)}</select></label>}
     {error&&<p role="alert" className="team-error">{error}</p>}
-    {!canWrite&&<small>{c.role==='viewer'?'An editor link is needed to comment.':'Reconnect before posting. Your draft stays on this device.'}</small>}
+    {!canWrite&&<small>{c.role==='viewer'?'An editor or reviewer link is needed to comment.':'Reconnect before posting. Your draft stays on this device.'}</small>}
     <footer><button type="button" onClick={onCancel}>Cancel</button><button className="team-primary" type="submit" disabled={!canWrite||!text.trim()||c.commentBusy}>{c.commentBusy?'Posting…':label==='Reply to thread'?'Reply':'Post comment'}</button></footer>
   </form>;
 }
@@ -54,7 +55,7 @@ export default function TeamComments({ c, doc, workspace, panelTop, open, setOpe
   const box=useRef(null), trigger=useRef(null);
   const threads=c.discussion.threads, forMe=thread=>thread.assignee===c.participantId||thread.messages.some(m=>m.mentions.includes(c.participantId));
   const visible=threads.filter(thread=>filter==='resolved'?thread.resolved:filter==='all'?true:!thread.resolved&&(filter==='mine'?forMe(thread):filter==='view'?thread.anchor.workspace===workspace:true)).sort((a,b)=>b.updatedAt.localeCompare(a.updatedAt));
-  const canWrite=!c.target||(c.role==='editor'&&c.ready&&c.presenceOnline);
+  const canWrite=!c.target||(canComment(c.role)&&c.ready&&c.presenceOnline);
   const action=async operation=>{setError('');try{await c.comment(operation);}catch(error){setError(error.message);}};
   useEffect(()=>{if(open&&!draftAnchor)box.current?.querySelector('button')?.focus();},[open]);
   useEffect(()=>{if(open)c.refreshDiscussion().catch(()=>{});},[open]);
