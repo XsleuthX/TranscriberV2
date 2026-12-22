@@ -217,13 +217,87 @@ function shiftMain(doc, clips, shifts, changed = new Set()) {
   return { ...doc, clips: moved };
 }
 
+// Keep imported edit points exact. A second rounding to FRAME can put the
+// proposed start just inside the previous shot and invalidate the entire move.
+export function snapEdit(pos,doc,playhead,zoom,on,exclude=new Set(),lane,length=0) {
+  const quantized=Math.round(pos*25)/25;
+  if(!on)return quantized;
+  const tolerance=Math.max(FRAME/2,10/Math.max(.1,zoom));
+  let best=quantized,distance=Infinity;
+  const offer=at=>{
+    const d=Math.abs(pos-at);
+    if(at>=0 && d<=tolerance && d<distance){distance=d;best=at;}
+  };
+  // Prefer butt edits on the destination track, including a dragged right edge.
+  for(const c of doc.clips)if(c.trackId===lane&&!exclude.has(c.id)){
+    offer(c.pout);
+    if(length>0)offer(c.pin-length);
+  }
+  if(distance!==Infinity)return best;
+  offer(0);offer(playhead);
+  for(const m of doc.markers||[])offer(m.time);
+  for(const c of doc.clips)if(!exclude.has(c.id)){offer(c.pin);offer(c.pout);}
+  return best;
+}
+
+export function gapAt(doc,trackId,time){
+  let left=null,right=null;
+  for(const c of doc.clips){
+    if(c.trackId!==trackId)continue;
+    if(c.pin<=time && c.pout>time)return null;
+    if(c.pout<=time&&(!left||c.pout>left.pout))left=c;
+    if(c.pin>time&&(!right||c.pin<right.pin))right=c;
+  }
+  return left&&right&&right.pin-left.pout>1e-5?{start:left.pout,end:right.pin}:null;
+}
+
+export function rippleGap(doc,trackId,time){
+  const gap=gapAt(doc,trackId,time);
+  if(!gap||doc.tracks.find(t=>t.id===trackId)?.locked)return doc;
+  const next=doc.clips.filter(c=>c.trackId===trackId&&c.pin>=gap.end);
+  const groups=new Set(next.map(c=>c.groupId).filter(Boolean));
+  const sequence=doc.clips.some(c=>sequenceShot(c)&&(next.includes(c)||groups.has(c.groupId)));
+  // Never remove a slice of another Story shot, or separate a linked group.
+  if(sequence&&doc.clips.some(c=>sequenceShot(c)&&c.pin<gap.end-1e-5&&c.pout>gap.start+1e-5))return doc;
+  const ids=new Set(next.map(c=>c.id));
+  for(const c of doc.clips)if(sequence&&sequenceShot(c)&&c.pin>=gap.end-1e-5)ids.add(c.id);
+  const moving=doc.clips.filter(c=>ids.has(c.id));
+  const linked=new Set(moving.map(c=>c.groupId).filter(Boolean));
+  if(doc.clips.some(c=>linked.has(c.groupId)&&c.trackId===trackId&&!ids.has(c.id)))return doc;
+  return shiftMain(doc,doc.clips,new Map(moving.map(c=>[c.id,gap.start-gap.end])));
+}
+
+// A magnetic reorder at the current cut is normally a no-op. Allow a shot
+// to slide up against its neighbour when the existing space is empty.
+export function adjacentCut(doc,clip,delta) {
+  let edge=delta<0?0:Infinity;
+  for(const other of doc.clips){
+    if(other.id===clip.id||!sequenceShot(other))continue;
+    if(delta<0 && other.pout<=clip.pin+1e-5)edge=Math.max(edge,other.pout);
+    if(delta>0 && other.pin>=clip.pout-1e-5)edge=Math.min(edge,other.pin);
+  }
+  const shift=edge-(delta<0?clip.pin:clip.pout);
+  return Number.isFinite(shift)&&Math.abs(shift)>1e-5&&Math.abs(delta)>=Math.abs(shift)-1e-5
+    ? moveClips(doc,new Set([clip.id]),shift,clip.trackId,clip.id) : doc;
+}
+
 export function mainCut(doc, time = Infinity) {
   const list = mainClips(doc);
-  return list.find(c => time < (c.pin + c.pout) / 2)?.pin ?? list.at(-1)?.pout ?? 0;
+  if(!Number.isFinite(time))return list.at(-1)?.pout??0;
+  let edge=0;
+  for(const c of list){
+    if(time<c.pin)return time-edge<c.pin-time?edge:c.pin;
+    if(time<(c.pin+c.pout)/2)return c.pin;
+    edge=c.pout;
+  }
+  return edge;
 }
 
 export function insertAtCut(doc, added, at, duration) {
-  const shifts = new Map(mainClips(doc).filter(c => c.pin >= at - 1e-5).map(c => [c.id, duration]));
+  const later=mainClips(doc).filter(c=>c.pin>=at-1e-5);
+  // Inserting into existing space consumes the gap before rippling later shots.
+  duration=Math.max(0,duration-Math.max(0,(later[0]?.pin??at)-at));
+  const shifts = new Map(later.map(c => [c.id, duration]));
   const ripple = duration > 0 && shifts.size > 0;
   const shifted = ripple ? shiftMain(doc, doc.clips, shifts) : doc;
   if (ripple && shifted === doc) return doc;

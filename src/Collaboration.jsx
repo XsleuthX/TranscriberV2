@@ -90,7 +90,7 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
         <label>Your display name<input aria-label="Your display name" maxLength={60} value={c.name} onChange={e => c.setName(e.target.value)} /></label>
         <small>Display names identify active browsers; they are not verified user accounts.</small>
         {c.error && <p className="collab-alert" role="alert">{c.error}</p>}
-        {!c.target ? <><p>Transcript, subtitles, Story, timelines, review decisions and team rules will be shared. Upload source media after creating the shared copy.</p><button className="collab-primary" disabled={c.busy || !c.canCreate} onClick={c.create}>{c.busy ? 'Creating…' : 'Create shared project'}</button></> : <>
+        {!c.target ? <><p>Transcript, subtitles, Story, timelines, review decisions and team rules will be shared. For direct playback, give each teammate access in Iconik or Drive. They sign in with their own account. Local files need a shared copy.</p><button className="collab-primary" disabled={c.busy || !c.canCreate} onClick={c.create}>{c.busy ? 'Creating…' : 'Create shared project'}</button></> : <>
           {c.conflict && <ConflictReview conflict={c.conflict} resolve={c.resolve} onBackup={onBackup}/>}
           {!c.conflict && <div className="collab-sync">
             <small>{c.revision ? 'Shared revision '+c.revision+' · '+(c.transport||'Connecting…') : 'Connecting to project'}</small>
@@ -115,9 +115,9 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
           </>}
           {canEdit(c.role) && <>
             <h3>Shared media</h3>
-            <p>Use Iconik or Drive in Media Pool for direct playback. A shared upload overrides the cloud link and uses server bandwidth. Upload a proxy to share a smaller playback copy. The original uploads once for conversion.</p>
+            <p>Project links include media references. Share each asset and proxy in Iconik, or share the Drive file with downloads enabled. Teammates connect their own accounts when they open the project. A shared upload overrides the cloud link and uses server bandwidth.</p>
             {Object.entries(media).map(([id,asset])=><div className="collab-media" key={id}>
-              <span>{asset.name}<small>{asset.sharedFile?(asset.sharedFile.proxy?'Shared proxy':'Shared original'):'Local / reconnect required'}</small></span>
+              <span>{asset.name}<small>{asset.sharedFile?(asset.sharedFile.proxy?'Shared proxy':'Shared original'):asset.iconik?'Iconik · individual access':asset.drive?'Drive · individual access':'Local / reconnect required'}</small></span>
               {[true,false].map(proxy=><label className="collab-upload" key={String(proxy)}>{c.busy?'Working…':proxy?'Upload proxy':'Upload media'}
                 <input aria-label={(proxy?'Upload proxy for ':'Upload shared media for ')+asset.name} type="file" accept="video/mp4,video/webm,video/quicktime,audio/*" disabled={c.busy||!c.ready}
                   onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)c.upload(file,id,onUploaded,proxy);}}/></label>)}

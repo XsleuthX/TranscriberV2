@@ -1,4 +1,4 @@
-# Transcriber v10.3.3
+# Transcriber v10.3.4
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 
@@ -13,6 +13,13 @@ count jumps to the next affected cue. Select a cue's overlap badge to see
 its partner. The two tracks are checked independently at export precision.
 SRT and WebVTT exports pause for review if any selected track has conflicts.
 **Export anyway** preserves the overlapping times.
+
+In Timeline, **Auto ripple** appends media dropped past the last main shot
+directly to the sequence. Turn it off to position a media clip freely. With
+**Snap** enabled, either end of a moved clip can align to a neighbouring cut.
+Right-click the space between clips and choose **Ripple delete gap** to bring
+later clips and linked items forward. Unrelated layers keep their positions.
+Locked tracks and overlapping edits can prevent the move. Undo restores the gap.
 
 ## Story Assembly
 

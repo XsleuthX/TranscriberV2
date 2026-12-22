@@ -137,18 +137,55 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       else if(m.url||!m.offline)patchAsset(key,{url:null,offline:true});
     }
   },[media,ready]);
-  const resumeDrive=async()=>{
+  const resumeDrive=async(onlyMissing=false)=>{
     for(const [key,m] of Object.entries(history.current.media)){
-      if(m.drive&&!m.sharedFile&&(!m.iconik||!m.url||entries.current.get(key)?.kind==='drive'))
+      if(m.drive&&!m.sharedFile&&(!onlyMissing||!m.url)&&(!m.iconik||!m.url||entries.current.get(key)?.kind==='drive'))
         await connect(key,{driveFirst:true});
     }
   };
-  async function resumeIconik(){
+  async function resumeIconik(onlyMissing=false){
     for(const [key,m] of Object.entries(history.current.media)){
-      if(m.iconik&&!m.sharedFile)await connect(key);
+      if(m.iconik&&!m.sharedFile&&(!onlyMissing||!m.url))await connect(key);
     }
   }
   return {connect,status,failed,resumeDrive,resumeIconik};
+}
+
+// Local guidance only. Invitations contain provider IDs, never the owner's
+// credentials, signed URLs or cached playback handles.
+function projectSources(media){
+  return Object.entries(media).filter(([,m])=>cloudIdentity(m)&&!m.sharedFile);
+}
+
+export function SharedPlayback({media,cloud,activeAsset,open}){
+  const missing=projectSources(media).filter(([key,m])=>!m.url&&cloud.status[key]?.label!=='Connecting…');
+  if(!missing.length)return null;
+  return <div className="shared-playback">
+    <strong>{missing.length} offline {missing.length===1?'source':'sources'}</strong>
+    <span>Connect your own account to play shared media.</span>
+    {['iconik','drive'].map(provider=>{
+      const list=missing.filter(([,m])=>m[provider]);
+      if(!list.length)return null;
+      const [key,m]=list.find(([id])=>id===activeAsset)||list[0];
+      return <button key={provider} className="btn sm" title={m.name}
+        onClick={()=>open(provider,key)}>Connect {provider==='drive'?'Google Drive':'Iconik'}</button>;
+    })}
+  </div>;
+}
+
+export function ProjectAccess({media,cloud,source}){
+  const entries=projectSources(media).filter(([,m])=>m[source]);
+  if(!entries.length)return null;
+  const pending=entries.filter(([,m])=>!m.url);
+  return <div className="project-access" role="status">
+    {!pending.length?'All linked sources are playable. Choose Done to return to the project.':<>
+      <strong>{source==='drive'?'Sign in, then choose any files still offline in Google Drive.':'Sign in to reconnect these Iconik assets.'}</strong>
+      <div>If access is denied, ask the owner to share {source==='drive'?'the file with downloads enabled':'the asset and its proxy'} with your account.</div>
+      {pending.map(([key,m])=><div key={key}><b>{m.name}</b> · {cloud.status[key]?.error||cloud.status[key]?.label||'Offline'}</div>)}
+      <button className="btn sm" disabled={pending.some(([key])=>cloud.status[key]?.label==='Connecting…')}
+        onClick={()=>source==='drive'?cloud.resumeDrive(true):cloud.resumeIconik(true)}>Retry linked media</button>
+    </>}
+  </div>;
 }
 
 export function DriveImport({onSelect,onResume,media,selected,readOnly}){
@@ -182,7 +219,7 @@ export function DriveImport({onSelect,onResume,media,selected,readOnly}){
     finally{setState(driveReady()?'ready':'login');}
   };
   return <div className="cloud-form">
-    <p>Each editor signs in separately. Share the file in Drive and allow downloads. Select the same file to reconnect it.</p>
+    <p>Use your own Google account. Select the same shared file if Drive asks for access.</p>
     {state==='loading'&&<span>Preparing Google Drive…</span>}
     {state==='error'&&<>
       <div role="alert" className="drive-issue">{message}</div>
@@ -203,7 +240,9 @@ export function DriveImport({onSelect,onResume,media,selected,readOnly}){
       {backup&&<p>Use the same edit with matching duration and start frame. Iconik stays primary.</p>}
       <button className="btn pri" onClick={()=>run(async()=>{
         const id=await pickDrive();if(!id)return;
-        await onSelect(id,backup);setMessage('Source connected.');
+        if(readOnly&&!Object.values(media).some(m=>!m.sharedFile&&m.drive?.id===id))
+          throw Error('Choose a Drive file already linked to this project.');
+        await onSelect(id,readOnly?'':backup);setMessage('Source connected.');
       })}>Choose from Google Drive</button>
     </>}
     {state==='busy'&&<span>Connecting…</span>}

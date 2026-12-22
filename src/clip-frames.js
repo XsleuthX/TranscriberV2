@@ -57,16 +57,23 @@ async function seekFrame(video,time){
   // A seeked event means the position changed. The browser may still be
   // presenting the old image. Wait for presentation, with a bounded fallback
   // for paused videos, background tabs and browsers without frame callbacks.
-  let callback,timer;
+  // The first callback can still refer to the original frame at zero.
+  // Start the fallback timeout only once the seek has actually completed.
+  let callback,timer,done=false;
   const presented=new Promise(resolve=>{
-    timer=setTimeout(resolve,120);
-    callback=video.requestVideoFrameCallback?.(()=>resolve());
+    const check=(_,frame)=>{
+      if(done)return;
+      if(Math.abs(frame.mediaTime-time)<.12)resolve();
+      else callback=video.requestVideoFrameCallback(check);
+    };
+    callback=video.requestVideoFrameCallback?.(check);
   });
   try{
     await waitEvent(video,'seeked',()=>{video.currentTime=time;});
     if(video.readyState<2)await waitEvent(video,'loadeddata');
-    await presented;
+    await Promise.race([presented,new Promise(resolve=>{timer=setTimeout(resolve,200);})]);
   }finally{
+    done=true;
     clearTimeout(timer);
     if(callback!=null)video.cancelVideoFrameCallback?.(callback);
   }
@@ -89,7 +96,14 @@ async function decode(url,clip){
         if(video.seeking||video.readyState<2)continue;
         ctx.clearRect(0,0,canvas.width,canvas.height);
         ctx.drawImage(video,0,0,canvas.width,canvas.height);
-        if(visiblePixels(ctx.getImageData(0,0,canvas.width,canvas.height).data))return canvas.toDataURL('image/jpeg',.72);
+        try{
+          if(visiblePixels(ctx.getImageData(0,0,canvas.width,canvas.height).data))return canvas.toDataURL('image/jpeg',.72);
+        }catch(error){
+          // An Iconik redirect can permit rendering while disallowing pixel
+          // reads. Keep a display-only surface, never a serialized image.
+          if(error.name==='SecurityError'&&url.startsWith('/api/iconik/media/'))return canvas;
+          throw error;
+        }
       }
     }
     return null;
@@ -98,11 +112,17 @@ async function decode(url,clip){
     video.load();
   }
 }
-export function still(url,clip){
+export function displayFrame(url,clip){
   const id=JSON.stringify([url,clip.in,clip.out,clip.posterTime]);
   if(cache.has(id))return Promise.resolve(cache.get(id));
   if(!pending.has(id))pending.set(id,new Promise(resolve=>{queue.push({url,clip,resolve});pump();}));
   return pending.get(id);
+}
+
+// Only return exportable stills to visual search and logging.
+export async function still(url,clip){
+  const frame=await displayFrame(url,clip);
+  return typeof frame==='string'?frame:null;
 }
 
 export async function searchFrames(url,frames,brief,key,signal) {
@@ -112,7 +132,7 @@ export async function searchFrames(url,frames,brief,key,signal) {
     const image=await still(url,frame);
     if(image)images.push({id:frame.id,image});
   }
-  if(!images.length)throw Error('No frames decoded. Relink a playable local video.');
+  if(!images.length)throw Error('No readable frames. Some Iconik previews are display only. Try a local copy or a Drive backup.');
   const response=await fetch('/api/ai',{method:'POST',signal,
     headers:{'Content-Type':'application/json','x-ai-provider':'openai','x-ai-model':'gpt-4.1-mini',...(key?{'x-user-key':key}:{})},
     body:JSON.stringify({frames:images,messages:[{role:'user',content:

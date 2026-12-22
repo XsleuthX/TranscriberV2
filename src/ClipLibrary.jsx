@@ -5,8 +5,14 @@ import React,{useState,useMemo,useEffect,useRef} from 'react';
 import {Star,Play,Clapperboard,X,Search,Plus,ChevronLeft,ChevronRight,Scissors,Sparkles,GripVertical} from 'lucide-react';
 import {shotLabels} from './story-cards.js';
 import {dragType,entryKey,excerpt,sourceIndex,storyTargets,shotOf,tagsOf,validRange,searchable,windows,visualMatches} from './clip-library.js';
-import {still,searchFrames} from './clip-frames.js';
+import {displayFrame,searchFrames} from './clip-frames.js';
 import './clip-library.css';
+
+function DisplayFrame({surface}){
+  const ref=useRef(null);
+  useEffect(()=>{ref.current.getContext('2d').drawImage(surface,0,0);},[surface]);
+  return <canvas ref={ref} width={surface.width} height={surface.height} title="Iconik preview · display only"/>;
+}
 
 function Thumb({asset,clip}){
   const ref=useRef(null);
@@ -18,13 +24,13 @@ function Thumb({asset,clip}){
     const observer=new IntersectionObserver(entries=>{
       if(!entries[0].isIntersecting)return;
       observer.disconnect();
-      still(asset.url,clip).then(img=>{if(live)set(img);});
+      displayFrame(asset.url,clip).then(img=>{if(live)set(img);});
     });
     observer.observe(ref.current);
     return ()=>{live=false;observer.disconnect();};
   },[clip.in,clip.out,clip.posterTime,asset.url,asset.mediaKind]);
   return <div className={asset.url?"cl-thumb":"cl-thumb offline"} ref={ref}>
-    {asset.mediaKind==="image"&&asset.url?<img src={asset.url} alt=""/>:image?<img alt="" src={image}/>:<Clapperboard size={20}/>}
+    {asset.mediaKind==="image"&&asset.url?<img src={asset.url} alt=""/>:typeof image==="string"?<img alt="" src={image}/>:image?<DisplayFrame surface={image}/>:<Clapperboard size={20}/>}
     <span>{(clip.out-clip.in).toFixed(1)}s</span>
   </div>;
 }

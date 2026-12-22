@@ -55,9 +55,9 @@ import StoryBodyEditor from './StoryBodyEditor.jsx';
 import './multi-timeline.css';
 import './editor-layout.css';
 import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
-import { defaultTracks, newMediaTrack, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
+import { defaultTracks, newMediaTrack, gapAt, rippleGap, adjacentCut, snapEdit, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
-import {useCloudMedia,DriveImport,DrivePlayback} from './CloudMedia.jsx';
+import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
 import {cloudIdentity,driveSource,isDriveSource,sourceSize,clearMediaCache} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
@@ -487,24 +487,6 @@ const orderTracks = (ts) => [...ts].sort((a, b) =>
 const trackH = (t) => (t.collapsed ? 23 : (t.height || 32));
 const clipDur = (c) => c.pout - c.pin;
 
-/** Every edge worth snapping to: zero, playhead, markers, other clip edges. */
-function snapTimes(doc, playhead, exclude = new Set()) {
-  const s = new Set([0, playhead]);
-  (doc.markers || []).forEach((m) => s.add(m.time));
-  doc.clips.forEach((c) => { if (!exclude.has(c.id)) { s.add(c.pin); s.add(c.pout); } });
-  return [...s].filter(Number.isFinite).sort((a, b) => a - b);
-}
-function maybeSnap(t, doc, playhead, pps, on, exclude) {
-  const q = Math.round(t * FPS) / FPS;
-  if (!on) return q;
-  const tol = 8 / Math.max(0.1, pps);
-  let best = q, bd = Infinity;
-  for (const x of snapTimes(doc, playhead, exclude)) {
-    const d = Math.abs(x - q);
-    if (d < bd) { bd = d; best = x; }
-  }
-  return bd <= tol ? Math.round(best * FPS) / FPS : q;
-}
 /** A clip's group siblings — V and A laid together move and delete together. */
 const groupOf = (doc, id) => {
   const c = doc.clips.find((x) => x.id === id);
@@ -4729,6 +4711,8 @@ export default function Transcriber() {
       </div>
 
       <CollaborationWorkspace collaboration={collaboration} document={documentState} context={teamContext} onNavigate={navigateTeam} />
+      {collaboration.target&&collaboration.ready&&<SharedPlayback media={media} cloud={cloud} activeAsset={activeAsset}
+        open={(source,reconnect)=>{setPlaying(false);if(ws!=='multi'&&media[activeAsset]?.url==null)setActiveAsset(reconnect);setModal({kind:'pool',source,reconnect});}}/>}
       <div className="body">
         {/* viewer — resizable, only where the work surface is text */}
         {ws !== "multi" && (
@@ -5971,6 +5955,12 @@ export default function Transcriber() {
         <div className="ctx" style={{ left: Math.min(mtlCtx.x, window.innerWidth / uiZoom - 220), top: Math.max(0,Math.min(mtlCtx.y,window.innerHeight / uiZoom - 176)) }}
           onClick={(e) => e.stopPropagation()}>
           {mtlCtx.track ? <>
+            {mtlCtx.gap && <button disabled={sharedReadOnly||!!mtlCtx.track.locked} onClick={()=>{
+              const next=rippleGap(mtl,mtlCtx.track.id,mtlCtx.at);
+              if(next===mtl)setToast('Cannot close this gap. Check linked tracks, locks or overlapping shots.');
+              else {setPlaying(false);mtlCommit(next);setTime(mtlCtx.gap.start);setMtlSel(new Set());}
+              setMtlCtx(null);
+            }}>Ripple delete gap <small>{(mtlCtx.gap.end-mtlCtx.gap.start).toFixed(2)}s</small></button>}
             <button onClick={()=>{patchTrack(mtlCtx.track.id,{locked:!mtlCtx.track.locked});setMtlCtx(null);}}>
               {mtlCtx.track.locked?'Unlock':'Lock'} {trackLabel(mtlCtx.track)}
             </button>
@@ -6178,7 +6168,7 @@ export default function Transcriber() {
       {modal?.kind === "pool" && (
         <MediaPoolModal cloud={cloud} readOnly={sharedReadOnly} onDrive={importDrive}
           openProxy={()=>{setModal(null);setProxyRequest(n=>n+1);}} media={media} activeAsset={activeAsset} rows={rows}
-          libraryProps={libraryProps} clipCount={clipCount} initialTab={modal.tab}
+          libraryProps={libraryProps} clipCount={clipCount} initialTab={modal.tab} initialSource={modal.source} initialReconnect={modal.reconnect} shared={!!collaboration.target}
           onClose={() => setModal(null)}
           onActivate={openSource}
           onRemove={(k, used) => removeAsset(k, used)}
@@ -6884,11 +6874,11 @@ function PoolTabs({tab,select,mediaCount,clipCount}) {
  * only Local is wired here, the rest describe what the backend will provide so
  * the shape is right when those routes land.
  */
-function MediaPoolModal({ cloud, readOnly, onDrive, openProxy, media, libraryProps, clipCount, initialTab='media', youtubeConfigured, initialReference, onSaveReference, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
+function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shared, onDrive, openProxy, media, libraryProps, clipCount, initialTab='media', youtubeConfigured, initialReference, onSaveReference, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
   const [tab,setTab] = useState(initialTab);
-  const [reconnect,setReconnect]=useState('');
+  const [reconnect,setReconnect]=useState(initialReconnect||'');
   const [cleared,setCleared]=useState(false);
-  const [source, setSource] = useState(initialReference?'youtube':'project');
+  const [source, setSource] = useState(initialSource||(initialReference?'youtube':'project'));
   const [reference,setReference] = useState(initialReference);
   const watch = id => {setReference(id);setSource('youtube');};
   const [q, setQ] = useState("");
@@ -6930,6 +6920,7 @@ function MediaPoolModal({ cloud, readOnly, onDrive, openProxy, media, libraryPro
           ))}
         </div>
 
+        {shared&&['iconik','drive'].includes(source)&&<ProjectAccess {...{media,cloud,source}}/>}
         {source==='youtube' ? <YouTubeLibrary media={media} initialId={reference}
           configured={youtubeConfigured} onSave={onSaveReference} onOpen={key=>{onActivate(key);onClose();}} onAttach={(id,file)=>{
             onImport([file],id);
@@ -7295,7 +7286,7 @@ function Viewer({
         ) : !format.audio && (
           <div className="vnone">
             <FileVideo size={22} />
-            <span>NO SIGNAL — SYNTHETIC CLOCK</span>
+            <span>{cloudIdentity(mediaInfo)?'SOURCE OFFLINE · CONNECT IN MEDIA POOL':'NO SIGNAL — SYNTHETIC CLOCK'}</span>
           </div>
         )}
         {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>Audio</span></div>}
@@ -8477,8 +8468,8 @@ function MultiTimeline({
     e.preventDefault();
     const pos = xToTime(e.clientX);
     const hasPicture = items.some(({card})=>isPicture(card));
-    const cut = (hasPicture && (targeted || t.id==='V1')) || (t.id==='V1' && asset && magnetic && pos<mainCut(doc));
-    const at = cut ? mainCut(doc,pos) : maybeSnap(pos,doc,time,zoom,snapOn);
+    const cut = (hasPicture && (targeted || t.id==='V1')) || (t.id==='V1' && asset && magnetic);
+    const at = cut ? mainCut(doc,pos) : snapEdit(pos,doc,time,zoom,snapOn,undefined,t.id,asset ? asset.end-asset.start : 0);
     const destination = items.length && storyDestination(items[0].card);
     const preview = t.id==='V1' && items.every(({card})=>storyDestination(card)===destination)
       && ordered.some(lane=>lane.id===destination) ? destination : t.id;
@@ -8489,10 +8480,12 @@ function MultiTimeline({
   };
   const trackMenu = (e,track) => {
     e.preventDefault();
-    onCtx({x:e.clientX,y:e.clientY,track});
+    const at=e.currentTarget.hasAttribute('data-track-id')?xToTime(e.clientX):null;
+    const gap=at==null?null:gapAt(doc,track.id,at);
+    onCtx({x:e.clientX,y:e.clientY,track,at,gap});
   };
-  const snap = (clip, edge, pos, ids) => {
-    const result = maybeSnap(pos,doc,time,zoom,snapOn,ids);
+  const snap = (clip, edge, pos, ids, target) => {
+    const result = snapEdit(pos,doc,time,zoom,snapOn,ids,edge==='move'?target:undefined,edge==='move'?clipDur(clip):0);
     if (!snapOn || clip.kind !== 'subtitle' || edge === 'move') return result;
     const parent = doc.clips.find(c => c.groupId && c.groupId === clip.groupId && c.kind === 'video');
     if (!parent) return result;
@@ -8501,7 +8494,7 @@ function MultiTimeline({
       const word = (edge === 'l' ? w.s : w.e) + parent.pin - parent.sin;
       if (Math.abs(word-pos) < distance) { best=word; distance=Math.abs(word-pos); }
     }
-    return Math.round(best*FPS)/FPS;
+    return best===result ? result : Math.round(best*FPS)/FPS;
   };
   const preview = (clip, edge) => {
     previewTime(edge === 'r' ? Math.max(clip.pin,clip.pout-frame) : clip.pin);
@@ -8533,11 +8526,12 @@ function MultiTimeline({
       const lane = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('[data-track-id]');
       const target = lane?.dataset.trackId || clip.trackId;
       const origin = edge === 'r' ? clip.pout : clip.pin;
-      const delta = snap(clip,edge,origin+raw,ids) - origin;
+      const delta = snap(clip,edge,origin+raw,ids,target) - origin;
       const reorder = edge === 'move' && magnetic && sequenceShot(clip) && target === clip.trackId &&
         doc.clips.every(c => !ids.has(c.id) || c.id === clip.id || (clip.groupId && c.groupId === clip.groupId));
       const at = mainCut(doc,xToTime(ev.clientX));
-      const next = reorder ? reorderMain(doc,clip.id,at) : edge === 'move' ?
+      const holdingCut = reorder && at >= clip.pin-1e-5 && at <= clip.pout+1e-5;
+      const next = holdingCut ? adjacentCut(doc,clip,delta) : reorder ? reorderMain(doc,clip.id,at) : edge === 'move' ?
         moveClips(doc,ids,delta,target,clip.id) : trimClips(doc,clip.id,edge,delta,media,magnetic);
       blocked = next === doc && !(reorder && at >= clip.pin && at <= clip.pout);
       began = true;

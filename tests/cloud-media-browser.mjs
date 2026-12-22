@@ -18,7 +18,7 @@ const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
-let metrics;
+let metrics,needsPicker=false;
 function fresh(){return {providerBytes:0,ranges:0,appMedia:0,appApi:0,redirects:0,serverReads:0,connections:0};}
 function generate(cmd,args){
   const r=spawnSync(cmd,args,{cwd:dir,windowsHide:true});
@@ -45,7 +45,7 @@ try{
     }
     if(req.method==='OPTIONS')return res.writeHead(204).end();
     if(drive){
-      if(req.headers.authorization!=='Bearer fixture'||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
+      if(needsPicker||req.headers.authorization!=='Bearer fixture'||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
       if(!req.url.includes('alt=media'))return res.end(JSON.stringify({name:'Drive interview',id,mimeType:'video/mp4',size:String(video.length),capabilities:{canDownload:true}}));
     }else if(req.headers.authorization||req.headers.cookie||!req.url.startsWith('/proxy.mp4?signature=')){
       errors.push('Unexpected credential or provider target');return res.writeHead(403).end();
@@ -59,8 +59,10 @@ try{
     if(drive&&delay)setTimeout(()=>res.end(bytes),delay);else res.end(bytes);
   });
   const port=await listen(cdn);
-  server=createAppServer({COLLAB_DATA_DIR:dir,ICONIK_AUTH_TOKEN:'mock',GOOGLE_DRIVE_PROJECT_NUMBER:'1234',GOOGLE_DRIVE_CLIENT_ID:'mock',GOOGLE_DRIVE_PICKER_KEY:'test'},{
-    iconik:{fetch:async url=>Response.json(url.includes('/proxies/')?{objects:[{id:proxyId,url:'https://storage.test/proxy.mp4?signature=test',size:video.length,filename:'proxy.mp4',status:'CLOSED'}]}:{title:'Iconik interview'},{status:deny?403:200}),
+  const env={COLLAB_DATA_DIR:dir,ICONIK_AUTH_TOKEN:'mock',GOOGLE_DRIVE_PROJECT_NUMBER:'1234',GOOGLE_DRIVE_CLIENT_ID:'mock',GOOGLE_DRIVE_PICKER_KEY:'test'};
+  server=createAppServer(env,{
+    iconik:{fetch:async url=>url.endsWith('/oauth/token/')?Response.json({access_token:'viewer',expires_in:3600,scope:'assets:read'}):
+      url.includes('/assets/v1/assets/?')?Response.json({objects:[]}):Response.json(url.includes('/proxies/')?{objects:[{id:proxyId,url:'https://storage.test/proxy.mp4?signature=test',size:video.length,filename:'proxy.mp4',status:'CLOSED'}]}:{title:'Iconik interview'},{status:deny?403:200}),
       openMedia:()=>{metrics.serverReads++;throw Error('Unexpected server relay');}}
   });
   server.prependListener('request',(req,res)=>{
@@ -129,14 +131,14 @@ try{
       console.log('Player status',await page.evaluate(()=>[document.querySelector('.viewer video')?.getAttribute('src'),document.querySelector('.mdlist')?.innerText,document.querySelector('.mpsource')?.innerText,navigator.serviceWorker.controller?.scriptURL]));throw e;
     }
   };
-  const project=async kind=>{
+  const project=async (kind,role='editor')=>{
     const [width,height]=resolution.split('x').map(Number);
     const asset={type:kind,name:'Interview',mediaKind:'video',duration:24,width,height,words:[],cues:[],cuesB:[],clips:[],
       ...(kind==='iconik'?{iconik:{assetId,proxyId}}:{drive:{id}})};
     const document={media:{one:asset},rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
     const res=await fetch(origin+'/api/collaboration/projects',{method:'POST',body:JSON.stringify({document})});
     const room=await res.json();assert.equal(res.status,201,room.error);
-    return origin+'/#project='+room.id+'&key='+room.editorKey;
+    return origin+'/#project='+room.id+'&key='+room[role+'Key'];
   };
   async function exercise(n,kind){
     metrics=fresh();
@@ -248,7 +250,7 @@ try{
         stalled:results.reduce((s,r)=>s+r.stalled,0),dropped:results.reduce((s,r)=>s+r.dropped,0),frames:results.reduce((s,r)=>s+r.frames,0)}));
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
   }
-  for(const n of (process.env.CLOUD_COUNTS||'5,10').split(',').map(Number)){
+  for(const n of (process.env.CLOUD_COUNTS||'5,10').split(',').map(Number).filter(n=>n>0)){
     for(const kind of heavy?['local','iconik','drive']:delay?['drive']:['iconik','drive'])await exercise(n,kind);
   }
   const p=await pageFor(origin,0);
@@ -270,11 +272,69 @@ try{
   await driveLogin(p);await btn(p,'Done').click();await ready(p);
   await p.context().close();
   deny=false;noCors=true;
-  const native=await pageFor(await project('iconik'),0);
-  await ready(native);
-  assert.match(await native.locator('.viewer video').getAttribute('src'),/^\/api\/iconik\/media\//);
-  assert.equal(metrics.serverReads,0);
-  await native.context().close();
+  for(let i=0;i<3;i++){
+    const native=await pageFor(await project('iconik'),0);
+    await ready(native);
+    assert.match(await native.locator('.viewer video').getAttribute('src'),/^\/api\/iconik\/media\//);
+    assert.equal(metrics.serverReads,0);
+    await native.keyboard.press('F3');
+    await native.locator('.cl-lib').getByRole('button',{name:'Visuals',exact:true}).click();
+    const shots=[0,1].map(i=>native.locator('.cl-thumb').nth(i).locator('canvas'));
+    for(const shot of shots)await expect(shot).toBeVisible({timeout:20000});
+    assert.ok(await shots[0].evaluate(c=>{
+      try{c.toDataURL();return false;}catch(e){return e.name==='SecurityError';}
+    }),'Expected a display-only frame');
+    const frames=await Promise.all(shots.map(shot=>shot.screenshot()));
+    if(frames[0].equals(frames[1]))await native.screenshot({path:'.test-temp/shot-failure.png'});
+    assert.ok(!frames[0].equals(frames[1]),'Each range should have its own preview');
+    assert.equal(metrics.serverReads,0);
+    await native.context().close();
+  }
+  console.log('Iconik display-only shot thumbnails passed in three sessions.');
+  if(!delay){
+    const viewer=await pageFor(await project('drive','viewer'),1);
+    needsPicker=true;
+    await btn(viewer,'Connect Google Drive').click();
+    await btn(viewer,'Sign in to Google Drive').click();
+    await expect(viewer.locator('.project-access')).toContainText('Select the same file',{timeout:15000});
+    needsPicker=false;
+    await btn(viewer,'Choose from Google Drive').click();
+    await expect(viewer.locator('.project-access')).toContainText('playable');
+    await btn(viewer,'Done').click();
+    await ready(viewer);
+    await viewer.locator('.viewer button[title="Play"]').first().click();
+    await viewer.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>.25);
+    await viewer.locator('.viewer button[title="Pause"]').first().click();
+    await expect(viewer.locator('.docname')).toHaveJSProperty('readOnly',true);
+    await expect(viewer.locator('.shared-playback')).toHaveCount(0);
+    await viewer.context().close();
+
+    Object.assign(env,{APP_ORIGIN:origin,ICONIK_OAUTH_CLIENT_ID:'mock',ICONIK_OAUTH_CLIENT_SECRET:'mock-secret'});
+    const url=await project('iconik','viewer');
+    const member=await pageFor(url,1);
+    await member.context().route('https://app.iconik.io/**',route=>{
+      const u=new URL(route.request().url());
+      const target=new URL(u.searchParams.get('redirect_uri'));
+      target.searchParams.set('state',u.searchParams.get('state'));
+      target.searchParams.set('code','test');
+      return route.fulfill({contentType:'text/html',body:'<script>location.assign('+JSON.stringify(target.href)+')</script>'});
+    });
+    await btn(member,'Connect Iconik').click();
+    await btn(member,'Sign in for assets only').click();
+    await expect(member.locator('.project-access')).toContainText('playable',{timeout:20000});
+    await btn(member,'Done').click();
+    await ready(member);
+    await member.locator('.viewer button[title="Play"]').first().click();
+    await member.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>.25);
+    await member.locator('.viewer button[title="Pause"]').first().click();
+    await expect(member.locator('.docname')).toHaveJSProperty('readOnly',true);
+    const other=await pageFor(url,2);
+    await expect(btn(other,'Connect Iconik')).toBeVisible({timeout:15000});
+    await expect(other.locator('.viewer video')).toHaveCount(0);
+    await other.context().close();
+    await member.context().close();
+    console.log('Viewer links, Drive Picker access, Iconik OAuth and separate viewer sessions passed.');
+  }
   if(!delay){
     generate(ffmpeg,['-loglevel','error','-i','test.mp4','-c:v','copy','-an','-movflags','+faststart','silent.mp4']);
     video=readFileSync(path.join(dir,'silent.mp4'));

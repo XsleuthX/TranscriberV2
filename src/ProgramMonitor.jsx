@@ -46,7 +46,7 @@ export default function ProgramMonitor({ openPool, doc, media, time, playing, ra
       const visible = programClips(s.doc, s.time);
       const layers = [...visible.video, ...visible.audio].filter(c=>s.media[c.assetKey]?.mediaKind!=='image');
       const missing = layers.some(c => !s.media[c.assetKey]?.url);
-      if (missing) { fail('Timeline source is offline. Relink it or reconnect Iconik in Media Pool.'); return; }
+      if (missing) { fail('Timeline source is offline. Reconnect the source in Media Pool.'); return; }
       const waiting = layers.some(c => {
         const el = elements.current.get(c.id);
         return !el || el.readyState < 2 || el.seeking;

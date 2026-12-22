@@ -154,3 +154,28 @@ test('Story B-roll is a sequence shot, while producer notes can be edited indepe
   d.tracks.at(-1).locked=true;
   assert.equal(reorderMain(d,'cut',7),d);
 });
+
+import {snapEdit,adjacentCut,gapAt,rippleGap} from '../src/timeline.js';
+test('snapping uses exact destination cuts on either edge before nearby playheads',()=>{
+  const d=doc([clip('one','V1','video',0,1.015),clip('two','V1','video',4.514,7),clip('title','SUB','subtitle',1.04,1.5)]);
+  assert.equal(snapEdit(1.04,d,1.04,80,true,new Set(),'V1',2),1.015);
+  assert.equal(snapEdit(2.52,d,2.52,80,true,new Set(),'V1',2),4.514-2);
+  assert.equal(snapEdit(1.04,d,1.04,80,false,new Set(),'V1',2),1.04);
+  assert.equal(mainCut(d,1.02),1.015);
+  assert.equal(insertAtCut(d,[clip('new','V1','video',1.015,2)],1.015,.985).clips[1].pin,4.514);
+});
+test('magnetic moves and ripple gap keep grouped audio and captions in sync and leave music fixed',()=>{
+  const d=doc([clip('a','V1','video',0,2),clip('b','V1','video',3,5,{groupId:'b'}),
+    clip('sound','A1','audio',3,5,{groupId:'b'}),clip('words','SUB','subtitle',3.5,4,{groupId:'b'}),
+    clip('c','V1','video',5,6),clip('music','A2','audio',0,9)]);
+  assert.equal(gapAt(d,'V1',1),null);
+  assert.equal(gapAt(d,'V1',6),null);
+  assert.deepEqual(gapAt(d,'V1',2.2),{start:2,end:3});
+  assert.deepEqual(adjacentCut(d,d.clips[1],-1).clips.map(c=>c.pin),[0,2,2,2.5,5,0]);
+  assert.deepEqual(rippleGap(d,'V1',2.2).clips.map(c=>c.pin),[0,2,2,2.5,4,0]);
+  d.tracks[2].locked=true;
+  assert.equal(rippleGap(d,'V1',2.2),d);
+  d.tracks[2].locked=false;
+  d.clips.push(clip('other','A1','audio',2,2.5));
+  assert.equal(rippleGap(d,'V1',2.2),d);
+});

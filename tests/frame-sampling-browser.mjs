@@ -21,7 +21,7 @@ try{
   await page.locator('[title="Open Media Pool"]').first().click();
   await page.locator('input[type=file][accept^="video"]').first().setInputFiles(files);
   await page.keyboard.press('Escape');
-  await expect(page.locator('.vhead')).toHaveText('Black.mp4');
+  await expect(page.locator('.vhead > span')).toHaveText('Black.mp4');
   await click(lib,'Log footage');
   await dialog.getByLabel('Footage type for Black.mp4').selectOption('B-Roll');
   await dialog.getByLabel('Footage type for Fade.mp4').selectOption('B-Roll');

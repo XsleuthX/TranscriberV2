@@ -24,3 +24,11 @@ body:has(.tx .collab-shade,.tx .ovl) .team-overlay{display:none}
 .tx .collab-panel .collab-sync button,.tx .collab-panel .collab-actions button:not(.collab-primary){border:1px solid #c8d3d8;background:#fff}
 
 .collab-panel .collab-media{flex-wrap:wrap}.collab-panel .collab-media>span{flex-basis:100%}.collab-panel .invite-row{padding:7px 0;border-bottom:1px solid #d9e2e5}.collab-panel .version-list{max-height:190px;overflow:auto}.collab-panel .version-list .collab-sync{padding:4px 0;font-size:12px}
+
+.tx .shared-playback,.tx .project-access{
+  flex:none;background:#f1f6ff;color:#264676;border-bottom:1px solid #d7e4f9;
+  padding:7px 16px;font-size:12px;line-height:1.5
+}
+.tx .shared-playback{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+.tx .project-access{max-height:24vh;overflow:auto;overflow-wrap:anywhere}
+.tx .project-access button{margin-top:5px}

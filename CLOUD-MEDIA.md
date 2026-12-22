@@ -1,9 +1,23 @@
-# Direct media playback in Transcriber v10.3.3
+# Direct media playback in Transcriber v10.3.4
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
 the provider IDs. Each participant needs permission to play the media.
 Sharing a Transcriber link does not grant access to the original file.
+
+## Opening a project invitation
+
+A shared project carries asset IDs. Each teammate needs access to the Iconik proxy
+or the Drive file in their own account. This also applies to viewers and reviewers.
+Use **Connect Iconik** or **Connect Google Drive** above the workspace to
+see offline files. After signing in, Transcriber tries the linked sources again.
+For Drive, allow downloads and select the same file in the picker if prompted.
+**Retry linked media** checks again after the owner grants access. Choose **Done**
+to return to the project. Each browser keeps its own playback connection.
+
+In **Clips → Visuals**, storage that permits playback but blocks pixel reads
+can supply display-only previews. Those frames cannot be sent to visual search
+or AI logging. Use a readable local copy or Drive backup for those operations.
 
 ## Company Iconik accounts
 

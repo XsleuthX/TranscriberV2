@@ -47,6 +47,23 @@ try {
     const box=await el.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
     await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y,{steps:10});await page.mouse.up();
   };
+  // Deleting the middle shot leaves a real gap. Test the lane context
+  // menu, its Undo boundary and a separate magnetic move into the gap.
+  const middle=video.filter({hasText:'Interview'});
+  await middle.click({button:'right'});
+  await page.getByText('Delete and leave gap').click();
+  await expect(video).toHaveCount(2);
+  await main.click({button:'right',position:{x:440,y:20}});
+  await page.getByText('Ripple delete gap').click();
+  const lastShot=video.filter({hasText:'Closing'});
+  await expect(lastShot).toHaveAttribute('data-collab-start','4');
+  await button('Undo').click();
+  await expect(lastShot).toHaveAttribute('data-collab-start','6');
+  await drag(lastShot,-176);
+  await expect(lastShot).toHaveAttribute('data-collab-start','4');
+  await button('Undo').click();
+  await button('Undo').click();
+  await expect(video).toHaveCount(3);
   await drag(subs.first().locator('.tlh.l'),35);
   await expect(subs.first()).toHaveCSS('left','35.2px');
   await expect(video.first()).toHaveCSS('width','352px');
@@ -172,6 +189,13 @@ try {
   await saved.locator('article').dragTo(main,{targetPosition:{x:3,y:15}});
   await expect(video).toHaveCount(1);
   await expect(subs).toHaveText('Before sunrise');
+  // Dropping beyond the end with Auto ripple must append flush, even
+  // outside the normal snap radius. Undo must remove just the new clip.
+  await saved.locator('article').dragTo(main,{targetPosition:{x:240,y:15}});
+  await expect(video).toHaveCount(2);
+  await expect(video.last()).toHaveAttribute('data-collab-start','2');
+  await button('Undo').click();
+  await expect(video).toHaveCount(1);
   await page.getByLabel('Filter media').selectOption('All');
   const music=page.locator('[data-asset-id=music] article');
   for (const id of ['A3','A4']) {
