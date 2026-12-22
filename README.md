@@ -1,4 +1,4 @@
-# Transcriber v10.3.2
+# Transcriber v10.3.3
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 
@@ -352,8 +352,9 @@ continue to persist across media switching and project reload.
 ## Connect Iconik
 
 For individual company accounts, follow the [OAuth setup](CLOUD-MEDIA.md).
-Choose **Media Pool → Iconik → Sign in with Iconik**. Browse recent assets,
-search by title, or paste a link. Choose **Add** for a new asset and
+Choose **Media Pool → Iconik → Sign in with Iconik**. Browse nested collections
+and thumbnails, switch to recent assets, search, or paste a link.
+Choose **Add** for a new asset and
 **Reconnect** for an asset already in the project. Each editor needs access
 to the asset and a playable proxy. The shared project stores identifiers only.
 

@@ -40,7 +40,7 @@ export function iconikOAuth(env,apiFetch){
   const sweep=()=>{
     for(const store of [users,flows])for(const [k,v] of store)if(v.until<=Date.now())store.delete(k);
   };
-  async function exchange(fields){
+  async function exchange(fields,collections){
     const response=await apiFetch('https://app.iconik.io/API/auth/v1/oauth/token/',{
       method:'POST',redirect:'error',signal:AbortSignal.timeout(20000),
       headers:{'Content-Type':'application/x-www-form-urlencoded'},
@@ -48,27 +48,29 @@ export function iconikOAuth(env,apiFetch){
     });
     if(!response.ok)throw unauthorized();
     const data=await response.json();
+    const scopes=data.scope?data.scope.trim().split(/\s+/):collections?['assets:read','collections:read']:['assets:read'];
     if(!data.access_token||!Number.isFinite(Number(data.expires_in))||Number(data.expires_in)<=0||
-      (data.scope&&data.scope.trim()!=='assets:read'))throw unauthorized();
-    return {token:data.access_token,refresh:data.refresh_token,expires:Date.now()+data.expires_in*1000};
+      !scopes.includes('assets:read')||scopes.some(s=>s!=='assets:read'&&!(collections&&s==='collections:read')))throw unauthorized();
+    return {token:data.access_token,refresh:data.refresh_token,expires:Date.now()+data.expires_in*1000,
+      collections:scopes.includes('collections:read')};
   }
   async function session(req){
     const user=current(req);
     if(!user)throw unauthorized();
     if(user.expires<=Date.now()+30000){
       if(!user.refresh)throw unauthorized();
-      user.renewing??=exchange({grant_type:'refresh_token',refresh_token:user.refresh})
-        .then(next=>Object.assign(user,next)).catch(()=>{users.delete(user.id);throw unauthorized();})
+      user.renewing??=exchange({grant_type:'refresh_token',refresh_token:user.refresh},user.collections)
+        .then(next=>Object.assign(user,next,{refresh:next.refresh||user.refresh})).catch(()=>{users.delete(user.id);throw unauthorized();})
         .finally(()=>{delete user.renewing;});
       await user.renewing;
     }
     if(current(req)!==user)throw unauthorized();
-    return {id:user.id,token:user.token};
+    return {id:user.id,token:user.token,collections:user.collections};
   }
   async function handle(req,res,path){
     sweep();
     const route=path.slice(base.length);
-    if(route==='status'&&req.method==='GET')return json(res,200,{enabled:enabled(),connected:!!current(req)});
+    if(route==='status'&&req.method==='GET')return json(res,200,{enabled:enabled(),connected:!!current(req),collections:!!current(req)?.collections});
     if(!enabled()||req.method!=='POST')return json(res,404,{error:'OAuth unavailable.'});
     if(route==='logout'){
       forget(req);
@@ -79,13 +81,14 @@ export function iconikOAuth(env,apiFetch){
       return json(res,503,{error:'Configure Iconik OAuth and APP_ORIGIN on the server.'});
     const redirect_uri=env.APP_ORIGIN+callbackPath;
     if(route==='start'){
+      const collections=JSON.parse((await readBody(req,1024)).toString()||'{}').collections===true;
       if(flows.size>=100||users.size>=100)return json(res,429,{error:'Sign-in capacity reached. Retry later.'});
       const state=random(),verifier=random(),browser=random();
       flows.delete(cookie(req,'tx_iconik_flow'));
-      flows.set(browser,{state,verifier,workspace:workspace(req),until:Date.now()+300000});
+      flows.set(browser,{state,verifier,collections,workspace:workspace(req),until:Date.now()+300000});
       res.setHeader('Set-Cookie',makeCookie('tx_iconik_flow',browser,300));
       const params=new URLSearchParams({response_type:'code',client_id:env.ICONIK_OAUTH_CLIENT_ID,
-        scope:'assets:read',redirect_uri,state,code_challenge_method:'S256',
+        scope:collections?'assets:read collections:read':'assets:read',redirect_uri,state,code_challenge_method:'S256',
         code_challenge:createHash('sha256').update(verifier).digest('base64url')});
       return json(res,200,{url:'https://app.iconik.io/oauth/authorize?'+params});
     }
@@ -96,7 +99,7 @@ export function iconikOAuth(env,apiFetch){
         return json(res,403,{error:'Invalid or expired sign-in.'});
       flows.delete(browser);
       if(input.denied||typeof input.code!=='string'||!input.code)return json(res,403,{error:'Access declined.'});
-      const credentials=await exchange({grant_type:'authorization_code',code:input.code,redirect_uri,code_verifier:flow.verifier});
+      const credentials=await exchange({grant_type:'authorization_code',code:input.code,redirect_uri,code_verifier:flow.verifier},flow.collections);
       const id=random();
       forget(req);
       users.set(id,{...credentials,id,workspace:workspace(req),until:Date.now()+lifetime*1000});

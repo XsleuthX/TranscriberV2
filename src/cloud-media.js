@@ -1,7 +1,38 @@
 // Provider credentials and cached video remain in this tab. The player
 // consumes normal seekable URLs. The worker only transports byte ranges.
 const capacity=32*1024*1024;
-const blockSize=source=>source.drive?1024*1024:512*1024;
+const blockSize=source=>source.drive?(source.size>capacity?3:1)*1024*1024:512*1024;
+const clipLimit=192*1024*1024;
+let pinned=null;
+export function driveCacheState(path){
+  if(pinned?.path===path)return pinned.complete?'Ready':Math.floor(100*pinned.loaded/pinned.size)+'%';
+  if(sourceSize(path)<=clipLimit)return 'Buffer full clip';
+}
+export async function bufferDriveClip(path){
+  const source=sources.get(path);
+  if(!source?.drive||source.size>clipLimit)throw Error('Use a Drive proxy up to 192 MiB.');
+  if(pinned?.path===path){pinned=null;return;}
+  const job=pinned={path,size:source.size,loaded:0,blocks:new Map()};
+  let next=0;
+  const fill=async()=>{
+    while(pinned===job&&next<source.size){
+      const start=next;
+      next+=blockSize(source);
+      const bytes=await getBlock(path,source,start);
+      if(pinned!==job)return;
+      job.blocks.set(start,bytes);
+      job.loaded+=bytes.length;
+    }
+  };
+  try{
+    await Promise.all([fill(),fill(),fill()]);
+    job.complete=true;
+  }catch(error){
+    if(pinned!==job)return;
+    pinned=null;
+    throw error;
+  }
+}
 const sources=new Map(),blocks=new Map(),pending=new Map();
 let used=0,worker,google,config,grant;
 export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id]):'';
@@ -9,14 +40,16 @@ export function bindFailures(path,handler){const source=sources.get(path);if(sou
 export const sourceSize=path=>sources.get(path)?.size;
 export const isDriveSource=path=>!!sources.get(path)?.drive;
 export function clearMediaCache(){
-  blocks.clear();used=0;
+  pinned=null;blocks.clear();used=0;
 }
 export function forgetSource(path){
+  if(pinned?.path===path)pinned=null;
   sources.delete(path);
   for(const [id,bytes] of blocks)if(id.startsWith(path+':')){used-=bytes.length;blocks.delete(id);}
 }
 async function getBlock(path,source,start){
   if(source.drive&&!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
+  if(pinned?.path===path&&pinned.blocks.has(start))return pinned.blocks.get(start);
   const id=path+':'+start;
   if(blocks.has(id)){
     const b=blocks.get(id);blocks.delete(id);blocks.set(id,b);return b;
@@ -40,7 +73,7 @@ async function getBlock(path,source,start){
 // Do not prefetch when reconnecting the pool, probing metadata or reading
 // a small bounded range. Demand reads can always jump ahead on seek.
 function readAhead(path,source,offset,end){
-  if(!source.drive)return;
+  if(!source.drive||pinned?.path===path)return;
   const size=blockSize(source);
   for(let i=1;i<=2&&source.ahead<2;i++){
     const next=offset+i*size,id=path+':'+next;

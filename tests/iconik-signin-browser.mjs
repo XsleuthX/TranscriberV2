@@ -3,8 +3,13 @@ import {once} from 'node:events';
 import {createAppServer} from '../server/app.js';
 const env={APP_PASSWORD:'test-workspace-password',ICONIK_OAUTH_CLIENT_ID:'mock-local',ICONIK_OAUTH_CLIENT_SECRET:'test-only'};
 const id='11111111-1111-1111-1111-111111111111';
+const child='22222222-2222-2222-2222-222222222222';
 const server=createAppServer(env,{iconik:{fetch:async(url,o)=>{
   const u=new URL(url);
+  if(u.pathname==='/API/assets/v1/collections/')return Response.json({objects:[{id,title:'Field shoots'}]});
+  if(u.pathname.endsWith('/'+id+'/contents/'))return Response.json({objects:[{id:child,object_type:'collections',title:'Singapore'}]});
+  if(u.pathname.endsWith('/'+child+'/contents/'))return Response.json({objects:[{id,title:'Sunset.mp4',duration_milliseconds:21000}]});
+  if(u.pathname.endsWith('/keyframes/'))return Response.json({objects:[{type:'KEYFRAME',url:'https://storage.test/frame.svg'}]});
   if(u.pathname==='/API/assets/v1/assets/')return Response.json({pages:2,objects:[
     {id,title:u.searchParams.get('page')==='1'?'Interview.mp4':'City.mp4',category:'VIDEO',date_created:'2026-12-01T09:00:00Z'}
   ]});
@@ -12,7 +17,7 @@ const server=createAppServer(env,{iconik:{fetch:async(url,o)=>{
   if(u.pathname.endsWith('/proxies/'))return Response.json({objects:[{id,filename:'test.mp4',url:'https://storage.test/media.mp4'}]});
   if(u.pathname.endsWith('/assets/'+id+'/'))return Response.json({title:'City skyline.mp4'});
   if(!url.endsWith('/oauth/token/')||o.body.get('code')!=='test-grant')return new Response('',{status:403});
-  return Response.json({access_token:'mock-token',expires_in:3600,scope:'assets:read'});
+  return Response.json({access_token:'mock-token',expires_in:3600,scope:'assets:read collections:read'});
 }}});
 server.listen(0,'127.0.0.1');await once(server,'listening');
 const origin=env.APP_ORIGIN='http://127.0.0.1:'+server.address().port;
@@ -20,6 +25,7 @@ let browser;
 try{
   browser=await chromium.launch({headless:true,channel:'msedge'});
   const context=await browser.newContext({viewport:{width:1500,height:900}});
+  await context.route('https://storage.test/frame.svg',r=>r.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="320" height="180"><rect width="320" height="180" fill="navy"/></svg>'}));
   await context.route('https://app.iconik.io/**',route=>{
     const u=new URL(route.request().url());
     if(u.pathname!=='/oauth/authorize')return route.abort();
@@ -38,8 +44,22 @@ try{
   const disconnect=p.getByRole('button',{name:'Disconnect Iconik'});
   await expect(disconnect).toBeEnabled({timeout:14000});
   await expect(p.getByLabel('Iconik API token')).toHaveCount(0);
-  await expect(p.getByText('Interview.mp4',{exact:true})).toBeVisible();
   const library=p.getByRole('region',{name:'Iconik asset library'});
+  await library.getByRole('button',{name:'Open Field shoots'}).click();
+  await library.getByRole('button',{name:'Open Singapore'}).click();
+  await expect(library.getByText('Sunset.mp4')).toBeVisible();
+  await expect(library.getByText('0:21')).toBeVisible();
+  await expect(library.locator('.ik-item').first()).toBeInViewport();
+  const card=library.locator('.ik-item').first();
+  expect(await card.evaluate(el=>el.scrollHeight<=el.clientHeight+1)).toBe(true);
+  await expect.poll(()=>library.locator('img').first().evaluate(el=>el.naturalWidth)).toBe(320);
+  await library.getByTitle('List view').click();
+  await expect(library.locator('.ik-rows')).toBeVisible();
+  await library.getByTitle('Thumbnail grid').click();
+  await library.getByRole('navigation').getByText('Field shoots').click();
+  await expect(library.getByRole('button',{name:'Open Singapore'})).toBeVisible();
+  await library.getByRole('button',{name:'Recent assets',exact:true}).first().click();
+  await expect(p.getByText('Interview.mp4',{exact:true})).toBeVisible();
   await library.getByRole('button',{name:'Next'}).click();
   await expect(library.getByText('City.mp4',{exact:true})).toBeVisible();
   await library.getByLabel('Search Iconik assets').fill('city');

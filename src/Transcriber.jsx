@@ -59,6 +59,7 @@ import { defaultTracks, newMediaTrack, mainCut, insertAtCut, reorderMain, storyD
 import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback} from './CloudMedia.jsx';
 import {cloudIdentity,driveSource,isDriveSource,sourceSize,clearMediaCache} from './cloud-media.js';
+import {makePreview} from './playback-preview.js';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
 import React, { useState, useMemo, useRef, useEffect, useCallback, createContext, useContext } from "react";
@@ -899,25 +900,6 @@ const CSS = `
 .drive-playback{position:absolute;z-index:2;right:6px;top:6px;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;color:white;text-align:right;font-size:11px;line-height:1.5}
 .tx .drive-playback button,.drive-playback>div{background:#111e;color:white;border-radius:6px;padding:4px 8px}
 .drive-playback>div{max-width:224px;text-align:left;padding:10px;margin-top:3px}
-.mpsource:has(.ik-library){max-width:840px;text-align:left;padding:18px 24px}
-.mpsource:has(.ik-library)>b,.mpsource:has(.ik-library)>p{display:none}
-.ik-library{display:grid;gap:12px;text-align:left;min-width:0}
-.ik-tools,.ik-search,.ik-nav,.ik-asset,.ik-link{display:flex;align-items:center;gap:10px}
-.ik-tools,.ik-nav{justify-content:space-between;flex-wrap:wrap}
-.ik-tools h3{font-size:17px;margin:0 0 3px;font-weight:600}
-.ik-search input,.ik-link input{border:1px solid var(--rule);border-radius:6px;padding:8px 10px;flex:1;min-width:0;background:white}
-.ik-assets{border:1px solid var(--rule);border-radius:9px;overflow:auto;max-height:min(39vh,420px)}
-.ik-asset{padding:10px 12px;gap:12px}
-.ik-asset+.ik-asset{border-top:1px solid var(--rule)}
-.ik-asset:hover{background:#f6f9ff}
-.ik-asset>svg{color:#4269b5;flex:none}
-.ik-meta{flex:1;min-width:0;font-size:13px}
-.ik-meta>div{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.ik-meta small,.ik-nav{color:var(--ink-dim);font-size:11.5px}
-.ik-nav span{flex:1;text-align:center}
-.ik-search{margin-top:0!important}
-.ik-message{color:var(--ink-dim);font-size:12px;line-height:1.5}
-.ik-link{border-top:1px solid var(--rule);padding-top:12px;flex-wrap:wrap}
 .mpsource b{display:block;font-size:15px;margin-bottom:6px;font-weight:500}
 .mpsource p{margin:0;font-size:12.5px;line-height:1.6;color:var(--ink-dim)}
 .mpstub{margin-top:14px;padding:11px;border-radius:8px;border:1px dashed var(--rule-2);font-size:11.5px;color:var(--ink-3)}
@@ -973,6 +955,8 @@ const CSS = `
 .vhead{padding:7px 11px;font-size:11.5px;color:var(--ink-dim);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;background:#fff;border:1px solid var(--rule);border-bottom:none;border-radius:10px 10px 0 0}
 .vstage{position:relative;background:#0B0C0D;flex:0 0 auto;aspect-ratio:16/9;display:grid;place-items:center;overflow:hidden;border-left:1px solid var(--rule);border-right:1px solid var(--rule)}
 .vvid{width:100%;height:100%;object-fit:contain;display:block;background:#000}
+.tx button.preview-mode{float:right;color:#1658b8;font-weight:500;font-size:11px;padding:0 0 0 8px}
+.tx button.preview-mode:hover{text-decoration:underline}
 .vnone{display:flex;flex-direction:column;align-items:center;gap:8px;color:#3A3F45}
 .vnone span{font-family:var(--mono);font-size:9px;letter-spacing:.12em}
 .vcc{position:absolute;left:0;right:0;bottom:10px;text-align:center;padding:0 14px;pointer-events:none}
@@ -1596,8 +1580,11 @@ export default function Transcriber() {
     return () => { window.removeEventListener("click", h); window.removeEventListener("resize", h); };
   }, [ctx, mtlCtx]);
 
+  const playbackTime=useRef(time);
+  playbackTime.current=time;
   useEffect(() => {
     if (!playing || ws === "multi") return;
+    let lastUpdate=0;
     lastRef.current = performance.now();
     const tick = (now) => {
       const v = videoRef.current;
@@ -1605,7 +1592,7 @@ export default function Transcriber() {
       // Walk the play queue: when the current range ends, jump to the next.
       if (playQ) {
         const cur2 = playQ.list[playQ.i];
-        const t = v && playbackSource ? v.currentTime : time;
+        const t = v && playbackSource ? v.currentTime : playbackTime.current;
         if (cur2 && t >= cur2.out - 0.02) {
           const nx = playQ.i + 1;
           if (nx < playQ.list.length) {
@@ -1616,17 +1603,22 @@ export default function Transcriber() {
           } else {
             setPlayQ(null);
             setPlaying(false);
-            if (v && playbackSource) v.pause();
+            if (v && playbackSource) {v.pause();setTime(t);}
           }
+          return;
         }
       }
 
       // In Timeline the clock is PROJECT time, which no single source
       // file measures — so it always advances synthetically there.
       if (v && playbackSource && ws !== "multi") {
-        // Avoid rendering the entire editor several times per timecode frame.
-        const nowPlaying=v.currentTime;
-        if(Math.floor(nowPlaying*FPS)!==Math.floor(time*FPS))setTime(nowPlaying);
+        // Keep queue boundaries precise, but let video presentation and the
+        // transport run independently of the document and collaboration UI.
+        if(now-lastUpdate>=100&&!v.seeking){
+          lastUpdate=now;
+          const at=v.currentTime;
+          React.startTransition(()=>setTime(at));
+        }
       }
       else {
         const d = (now - lastRef.current) / 1000;
@@ -1638,7 +1630,7 @@ export default function Transcriber() {
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [playing, playbackSource, duration, playQ, time, ws, mtlDur, rate]);
+  }, [playing, playbackSource, duration, playQ, ws, mtlDur, rate]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -1678,7 +1670,8 @@ export default function Transcriber() {
       return; // Only the embedded player can confirm that playback started.
     }
     if (ws !== 'multi' && v && playbackSource) {
-      if (playing) v.pause(); else v.play().catch(() => { setPlaying(false); setToast('Playback could not start. Relink or reconnect this source.'); });
+      if (playing) {v.pause();setTime(v.currentTime);}
+      else v.play().catch(() => { setPlaying(false); setToast('Playback could not start. Relink or reconnect this source.'); });
     }
     setPlaying(p => !p);
   }, [playing, playbackSource, youtubeId, ws, mtlDur, duration, time, seek]);
@@ -3866,7 +3859,7 @@ export default function Transcriber() {
     pcmStore.current.delete(key);
     fileStore.current.set(key, file);
     patchAsset(key, { pcm: null, audioError: null, url: URL.createObjectURL(file), offline: false, ...(!collaboration.target ? { name: file.name } : {}), size: file.size, mimeType: file.type, mediaKind: file.type.startsWith("audio/") ? "audio" : "video", width: null, height: null });
-    if (history.current.media[key]?.cues?.length || history.current.media[key]?.cuesB?.length) {
+    if (file.size>64*1024**2 || history.current.media[key]?.cues?.length || history.current.media[key]?.cuesB?.length) {
       setToast(`Relinked ${file.name}.`);
       return;
     }
@@ -4105,7 +4098,10 @@ export default function Transcriber() {
     if (!recordings.length) return setToast('Overlay added to the media library.');
     openSource(recordings[0][0]);
     setBatchSelected(prev=>new Set([...prev,...recordings.map(([key])=>key)]));
-    setToast(`Added ${list.length} asset${list.length === 1 ? "" : "s"} — decoding audio…`);
+    // Large recordings require a server upload for extraction. Defer that
+    // work until a transcription or alignment actually needs the audio.
+    const eager=recordings.filter(([,file])=>file.size<=64*1024**2);
+    setToast(eager.length?'Preparing audio…':'Ready to play. Audio for transcription will be prepared on demand.');
 
     // Silent video overlays still need a usable duration when audio decoding fails.
     for (const [key,file] of recordings) {
@@ -4120,15 +4116,15 @@ export default function Transcriber() {
       };
       probe.src = added[key].url;
     }
-    // Register every import before a transcription can race it.
-    const jobs = recordings.map(([key,file]) => prepareLocalAudio(key, file)
+    if(!eager.length)return recordings[0][0];
+    const jobs = eager.map(([key,file]) => prepareLocalAudio(key, file)
       .catch(error => { if (error.name !== 'AbortError') patchAsset(key, { audioError: error.message }); throw error; }));
     Promise.allSettled(jobs).then(results => {
       if (audioTasks.current.current) return;
       if (results.every(r => r.status === 'rejected' && r.reason.name === 'AbortError')) return;
       const failures = results.filter(r => r.status === "rejected" && r.reason.name !== 'AbortError');
       setToast(failures.length ? "Audio preparation failed for " + failures.length + " file(s): " + failures[0].reason.message
-        : "Audio ready. Run Transcribe from the drawer.");
+        : eager.length===recordings.length?"Audio ready. Run Transcribe from the drawer.":"Large files will prepare audio when you transcribe.");
     });
     return recordings[0][0];
   };
@@ -4517,7 +4513,7 @@ export default function Transcriber() {
                 vol={vol} setVol={setVol} muted={muted} setMuted={setMuted}
                 rate={rate} setRate={setRate} cc={cc} setCc={setCc}
                 follow={follow} setFollow={setFollow} name={ws === "multi" ? "PROGRAM · " + projectName : cur.name}
-                tcMain={ws === "multi" ? tc(time) : Tapp(time)}
+                formatTime={ws === "multi" ? tc : Tapp}
                 tcDur={tc(ws === "multi" ? mtlDur : duration)}
                 onMeta={(d, metadata = {}) => {
                   if (isFinite(d) && d > 0) {
@@ -6986,6 +6982,7 @@ function MediaPoolModal({ cloud, readOnly, onDrive, openProxy, media, libraryPro
                       )}
                       <div className="mpmeta">
                         {preparations[key]&&<div role="status">{preparations[key].state==='preparing'?preparations[key].phase:preparations[key].state==='ready'?'Audio ready':'Audio preparation failed'}</div>}
+                        {!preparations[key]&&m.type==='local'&&m.size>64*1024**2&&<div>Audio prepared on demand</div>}
                         {m.audioError && <div style={{ color: "#c66" }}>{m.audioError}</div>}
                         {m.type==='youtube' ? 'Reference link' : m.cues.length ? `${m.cues.length} cues` : "no transcript"}
                         {(m.cuesB || []).length ? " · Sub B" : ""}
@@ -7203,10 +7200,42 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
 function Viewer({
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
-  tcMain, tcDur, stage, poolOpen, assetCount, onCloudError, mediaInfo = {}, youtubeId, setPlaying, notify,
+  formatTime, tcDur, stage, poolOpen, assetCount, onCloudError, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
+  const [preview,setPreview]=useState('');
+  const [progress,setProgress]=useState(null);
+  const conversion=useRef(null),restorePosition=useRef(null);
+  useEffect(()=>()=>{conversion.current?.abort();},[]);
+  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
+  const switchPreview=next=>{
+    const el=videoRef.current;
+    if(!el)return;
+    restorePosition.current=el.currentTime;
+    el.pause();setPlaying(false);setTime(el.currentTime);setPreview(next);
+  };
+  const preparePreview=async()=>{
+    if(conversion.current){conversion.current.abort();return;}
+    if(preview){switchPreview('');return;}
+    const v=videoRef.current;
+    if(!v||!Number.isFinite(v.duration)){notify('Wait for the video to load.');return;}
+    if(v.duration>900){notify('For footage over 15 minutes, use a smaller editing proxy.');return;}
+    v.pause();setPlaying(false);setTime(v.currentTime);
+    const job=conversion.current=new AbortController();
+    setProgress(0);
+    try{
+      const data=await makePreview(videoUrl,job.signal,setProgress);
+      if(!job.signal.aborted){
+        switchPreview(URL.createObjectURL(data));
+        notify('Smooth preview ready. The original stays in the project.');
+      }
+    }catch{
+      if(!job.signal.aborted)notify('Preview unavailable for this browser or source. Try a smaller H.264 proxy.');
+    }finally{
+      if(conversion.current===job){conversion.current=null;setProgress(null);}
+    }
+  };
   const [format, setFormat] = useState({ width: mediaInfo.width || 16, height: mediaInfo.height || 9,
     audio: mediaInfo.mediaKind === 'audio' || /^audio\//.test(mediaInfo.mimeType || '') || /\.(mp3|wav|m4a|aac|flac|ogg|opus|aiff?)$/i.test(mediaInfo.name || '') });
   const [space, setSpace] = useState({ width: 320, height: 300 });
@@ -7240,23 +7269,28 @@ function Viewer({
     const audio = !width || !height;
     setFormat(previous => previous.audio === audio && (audio || previous.width === width && previous.height === height) ? previous : { audio, width: width || 16, height: height || 9 });
     el.volume = vol; el.muted = muted; el.playbackRate = rate;
-    if (Number.isFinite(el.duration) && time > 0) el.currentTime = Math.min(time, el.duration);
-    onMeta(el.duration, { width, height, mediaKind: audio ? 'audio' : 'video' });
+    const at=restorePosition.current??time;
+    restorePosition.current=null;
+    if (Number.isFinite(el.duration) && at > 0) el.currentTime = Math.min(at, el.duration);
+    if(!preview)onMeta(el.duration, { width, height, mediaKind: audio ? 'audio' : 'video' });
   };
-  const pct = duration > 0 ? (time / duration) * 100 : 0;
 
   return (
     <>
       <div className="vhead">
+        {videoUrl&&!stage&&!youtubeId&&!format.audio&&<button className="preview-mode" type="button" onClick={preparePreview}
+          title={preview?'Return to original video':progress!==null?'Cancel conversion':'Create a temporary lower-resolution copy in this tab. Reads the whole clip, up to 15 minutes.'}>
+          {preview?'Use original':progress!==null?'Cancel · '+progress+'%':'Smooth preview'}
+        </button>}
         {youtubeId && <a className="yt-external" href={'https://www.youtube.com/watch?v='+youtubeId} target="_blank" rel="noreferrer">YouTube ↗</a>}
         <span>{name}</span>
       </div>
       {stage || <div ref={stageRef} className="vstage" aria-label="Source player" style={{ width: stageWidth, height: youtubeId ? Math.max(200, stageWidth / ratio) : stageWidth / ratio, aspectRatio: String(ratio), alignSelf: 'center' }}>
         {youtubeId ? <YouTubePlayer key={youtubeId} id={youtubeId} videoRef={videoRef}
           {...{vol,muted,rate,setRate,time,setTime,setPlaying,onMeta,notify}}/> : videoUrl ? (
-          <MediaTag onError={()=>{if(cloudIdentity(mediaInfo)){setPlaying(false);onCloudError?.();}}} ref={videoRef} src={videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
+          <MediaTag onError={()=>{if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');}else if(cloudIdentity(mediaInfo)){setPlaying(false);onCloudError?.();}}} ref={videoRef} src={preview||videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
-            onDurationChange={(e) => onMeta(e.target.duration)}
+            onDurationChange={(e) => {if(!preview)onMeta(e.target.duration);}}
             onTimeUpdate={(e) => {if(e.target.paused||e.target.seeking)setTime(e.target.currentTime);}} onEnded={() => { if (playing) toggle(); }} />
         ) : !format.audio && (
           <div className="vnone">
@@ -7266,9 +7300,32 @@ function Viewer({
         )}
         {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>Audio</span></div>}
         {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
-        {videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl}/>}
+        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl}/>}
       </div>}
 
+      <ViewerTransport {...{videoRef,playing,toggle,time,duration,seek,formatTime,tcDur}} native={!stage&&!!videoUrl&&!youtubeId}/>
+      <ViewerOptions {...{vol,muted,setVol,setMuted,volOpen,setVolOpen,rate,setRate,cc,setCc,follow,setFollow,stage,youtubeId}}/>
+    </>
+  );
+}
+
+function ViewerTransport({videoRef,native,playing,toggle,time,duration,seek,formatTime,tcDur}){
+  const [frameTime,setFrameTime]=useState(null);
+  useEffect(()=>{
+    const el=videoRef.current;
+    if(!playing||!native||!el){setFrameTime(null);return;}
+    const video=typeof el.requestVideoFrameCallback==='function';
+    let handle;
+    const tick=(_,meta)=>{
+      setFrameTime(meta?.mediaTime??el.currentTime);
+      handle=video?el.requestVideoFrameCallback(tick):requestAnimationFrame(tick);
+    };
+    tick();
+    return ()=>video?el.cancelVideoFrameCallback(handle):cancelAnimationFrame(handle);
+  },[playing,native,videoRef]);
+  const at=playing&&native&&frameTime!==null?frameTime:time;
+  const pct = duration > 0 ? Math.min(100,(at / duration) * 100) : 0;
+  return <>
       <div className="vbar">
         <button className="vb" onClick={toggle} title={playing ? "Pause" : "Play"}>
           {playing ? <Pause size={13} /> : <Play size={13} />}
@@ -7288,16 +7345,21 @@ function Viewer({
           <i style={{ width: `${pct}%` }} />
           <b style={{ left: `${pct}%` }} />
         </div>
-        <span className="vtime">{clock(time)} / {clock(duration)}</span>
+        <span className="vtime">{clock(at)} / {clock(duration)}</span>
       </div>
 
       {/* The frame-accurate readout belongs with the picture it describes. */}
       <div className="vtcbar">
-        <span className="vtc">{tcMain}</span>
+        <span className="vtc">{formatTime(at)}</span>
         <span className="vtcdur">/ {tcDur}</span>
         <span className="vtcfps">{FPS} fps</span>
       </div>
 
+  </>;
+}
+
+function ViewerOptions({vol,muted,setVol,setMuted,volOpen,setVolOpen,rate,setRate,cc,setCc,follow,setFollow,stage,youtubeId}){
+  return (<>
       <div className="vbar vbar2">
         <div className="vvol" onMouseLeave={() => setVolOpen(false)}>
           <button className="vb" onMouseEnter={() => setVolOpen(true)}

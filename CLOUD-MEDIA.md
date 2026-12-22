@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.3.2
+# Direct media playback in Transcriber v10.3.3
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -9,14 +9,24 @@ Sharing a Transcriber link does not grant access to the original file.
 
 For a trusted local test, launch **Start Live Test.cmd** and open
 [connection setup](http://127.0.0.1:3420/live-setup). Use **Server-side app**
-with only **Read your assets** (`assets:read`). Register exactly
+with **Read your assets** (`assets:read`) and **Read your collections**
+(`collections:read`). Register exactly
 `http://127.0.0.1:3420/api/iconik/oauth/callback`. Copy the Application ID
 and one-time client secret into the local setup form. Settings remain in
 this server process until it stops. Each provider can be configured once
 per run. Restart to change the settings. This form is disabled in production.
 
 Open **Media Pool → Iconik → Sign in with Iconik**. Authorize the application
-in the Iconik window. The library opens to recent assets, 20 per page.
+in the Iconik window. The library opens to **Collections**, 20 items per page.
+Open a folder and use the path above the grid to go back up. Switch between
+the thumbnail grid and list with the buttons beside search. **Recent assets**
+shows new items across the library. Search also spans the entire library.
+Thumbnails use temporary keyframe URLs from Iconik. Missing images fall back
+to icons. No thumbnail link is stored in the project.
+
+After adding the collection scope to an existing application, disconnect
+and sign in again. **Sign in for assets only** is available if the host
+or user lacks collection access. See [Iconik OAuth scopes](https://app.iconik.io/docs/authentication.html).
 Choose **Add** to select a proxy or **Reconnect** for an existing asset.
 Search runs on Iconik when you submit it. If your account cannot search,
 use **Clear** to resume browsing or paste the asset link below the list.
@@ -121,10 +131,11 @@ can affect busy projects. No public sharing link is required.
 
 Use a current desktop Chrome or Edge browser on HTTPS or localhost. Allow the
 app's service worker, Google sign-in pop-ups and the storage origin. The worker
-serves virtual media URLs only. The tab caches up to 32 MiB across sources.
-Iconik uses 512 KiB blocks. Drive reads 1 MiB blocks with up to two speculative
+serves virtual media URLs only. The tab uses a 32 MiB rolling cache across sources.
+Iconik uses 512 KiB blocks. Drive reads 1 MiB blocks for files up to 32 MiB
+and 3 MiB blocks for larger files with up to two speculative
 reads per source. Seeking may leave some prefetched bytes unused.
-**Clear playback cache** evicts those blocks.
+**Clear playback cache** evicts those blocks and releases any pinned Drive clip.
 The browser can also buffer media separately. This is not an offline library.
 
 If Iconik storage does not permit browser range reads across origins or does
@@ -136,19 +147,39 @@ No provider failure silently switches to a paid hosted relay.
 a proxy or original makes the hosted file the shared playback source and
 uses server storage and bandwidth. Use local relinking for an offline copy.
 
-Playback and transcription have different costs. Iconik audio preparation
+Local files over 64 MiB can be previewed without a transcription upload.
+An audio task such as transcription or alignment may send the file to
+the server for extraction. Iconik audio preparation
 downloads the proxy to the app server and returns decoded audio on demand.
 Drive audio preparation uses local browser decoding for files up to 64 MiB.
 For larger files, use a smaller copy or import locally. AI and transcription
 requests still use the selected provider. No hosted plan change is included.
 
+### Smooth preview
+
+When a source video drops frames, select **Smooth preview** above the picture.
+This reads the complete video and creates a temporary, lower-resolution H.264
+copy in the browser with a long edge up to 640 pixels. It can take time and uses provider bandwidth for online
+sources. The original stays linked for editing, transcription and export.
+Select **Use original** to switch back. Switching sources or closing the page
+releases the temporary copy. This option applies to source playback only and
+requires a supported browser encoder, readable video and a duration up to
+15 minutes. For longer footage, use a smaller editing proxy from the provider.
+
 ### Diagnosing a Drive clip
 
 Play the source for a few seconds, then open **Drive ⓘ** over the picture.
 The panel gives the file's average data rate, seconds buffered ahead of the
-playhead and dropped frames. Repeated buffering near zero suggests slow
+playhead, stall count, waiting time and dropped frames. A zero buffer at the end
+of playback is expected. Repeated buffering near zero during playback suggests slow
 delivery. If the buffer stays full while frames drop, try a smaller picture
 size and check decoding performance.
+
+For clips up to 192 MiB, pause and choose **Buffer full clip** in the
+Drive panel. Wait for **Fully buffered**, then play. The copy uses memory
+in this tab and may require downloading the file again. This works for one
+file at a time. Use **Release** to free it or **Cancel** to stop filling it.
+The rolling cache and the browser's own media buffer use additional memory.
 
 **No audio decoded** means a supported browser reported zero decoded audio
 bytes after playback. Check for a missing or unsupported track. **Decoded**
@@ -156,6 +187,8 @@ confirms decoding only. Check the source, tab mute, volume and output device
 if it still sounds silent. **Unknown** means the browser does not expose this
 counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
 
+See the [v10.3.3 results](PERFORMANCE-v10.3.3.md) for high-bitrate playback
+and the latest simultaneous-session tests.
 The [v10.3.1 baseline](PERFORMANCE-v10.3.1.md) used muted playback. The
 [v10.3.2 results](PERFORMANCE-v10.3.2.md) cover both providers. The
 updated `npm run test:cloud-media` checks unmuted playback with synthetic

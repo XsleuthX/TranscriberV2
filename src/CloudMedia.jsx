@@ -1,12 +1,22 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {iconikRequest} from './IconikImport.jsx';
 import DriveSetup from './DriveSetup.jsx';
+import {driveCacheState,bufferDriveClip} from './cloud-media.js';
 import {driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive,sourceSize} from './cloud-media.js';
 
 export function DrivePlayback({videoRef,url}){
   const [open,setOpen]=useState(false);
   const [stats,setStats]=useState({});
+  const [issue,setIssue]=useState('');
+  const cache=driveCacheState(url);
   useEffect(()=>{
+    const el=videoRef.current;
+    let stalls=0,waitingSince=null,waitMs=0;
+    const resume=()=>{if(waitingSince!==null){waitMs+=performance.now()-waitingSince;waitingSince=null;}};
+    const wait=()=>{if(!el.seeking&&!el.paused&&el.currentTime>0&&waitingSince===null){stalls++;waitingSince=performance.now();}};
+    const events=['playing','pause','seeking','ended'];
+    el.addEventListener('waiting',wait);
+    events.forEach(event=>el.addEventListener(event,resume));
     const sample=()=>{
       const v=videoRef.current;
       if(!v||!Number.isFinite(v.duration)||v.duration<=0)return;
@@ -20,11 +30,12 @@ export function DrivePlayback({videoRef,url}){
       const waiting=!v.paused&&!v.seeking&&!v.ended&&v.readyState<3;
       setStats({ahead:ahead.toFixed(1),rate:(8*sourceSize(url)/v.duration/1e6).toFixed(1),
         frames:q?q.droppedVideoFrames+' / '+q.totalVideoFrames:'Unknown',
+        stalls,seconds:((waitMs+(waitingSince===null?0:performance.now()-waitingSince))/1000).toFixed(1),
         audio,muted:v.muted||!v.volume,waiting});
     };
     sample();
     const timer=setInterval(sample,750);
-    return ()=>clearInterval(timer);
+    return ()=>{clearInterval(timer);el.removeEventListener('waiting',wait);events.forEach(event=>el.removeEventListener(event,resume));};
   },[url,videoRef]);
   const silent=stats.audio==='No audio decoded';
   return <div className="drive-playback">
@@ -35,8 +46,14 @@ export function DrivePlayback({videoRef,url}){
       {!stats.audio?'Reading media…':<>
         <div>File average · {stats.rate} Mbps</div>
         <div>Buffered · {stats.ahead} s ahead</div>
+        <div>Stalls · {stats.stalls} ({stats.seconds} s)</div>
         <div>Dropped frames · {stats.frames}</div>
         <div>Audio · {stats.audio}{stats.muted?' (muted)':''}</div>
+        {cache&&<button type="button" style={{marginTop:5,background:'#2458ad'}} onClick={async()=>{
+          setIssue('');
+          try{await bufferDriveClip(url);}catch(e){setIssue(e.message);}
+        }}>{cache==='Ready'?'Fully buffered · Release':cache.endsWith('%')?'Buffering '+cache+' · Cancel':cache+' ('+Math.ceil(sourceSize(url)/1048576)+' MiB)'}</button>}
+        {issue&&<div>{issue}</div>}
         {silent?'Check for an audio track or try an MP4 with AAC audio.':stats.waiting?'Try a smaller playback proxy.':null}
       </>}
     </div>}

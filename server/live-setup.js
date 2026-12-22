@@ -32,7 +32,7 @@ export function liveSetup(env){
     <h1>Transcriber · Local connection test</h1>
     <p>Set up either source first. Settings stay in memory until this local test server stops. Use only on your trusted computer. Keep the Iconik secret private.</p>
     ${error?'<p role="alert">Check each field. To replace saved settings, restart the test server.</p>':''}
-    ${section('iconik','Iconik',env.ICONIK_OAUTH_CLIENT_ID,'Choose <b>Server-side app</b> with <code>assets:read</code>. Register this exact redirect URI<br><code>http://127.0.0.1:3420/api/iconik/oauth/callback</code>',[['id','Application ID'],['secret','Client secret']])}
+    ${section('iconik','Iconik',env.ICONIK_OAUTH_CLIENT_ID,'Choose <b>Server-side app</b> with <code>assets:read</code> and <code>collections:read</code>. Register this exact redirect URI<br><code>http://127.0.0.1:3420/api/iconik/oauth/callback</code>',[['id','Application ID'],['secret','Client secret']])}
     ${section('drive','Google Drive',env.GOOGLE_DRIVE_CLIENT_ID,'Use a Google web OAuth client with <code>http://127.0.0.1:3420</code> as an authorized JavaScript origin. Enable Drive and Picker. Never enter a Google client secret.',[['client','Web OAuth client ID'],['number','Cloud project number'],['key','Restricted Picker API key']])}
     <a href="/">Open Transcriber →</a><p>You can also configure Google Drive directly in Media Pool → Google Drive. Each user signs in there.</p>`);
   };

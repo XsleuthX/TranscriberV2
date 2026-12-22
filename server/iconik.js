@@ -49,6 +49,21 @@ export function publicAddress(address) {
   // Restrict IPv6 to global unicast; reject mapped IPv4 and local/link-local.
   return net.isIP(address) === 6 && /^[23][0-9a-f]{3}:/i.test(address);
 }
+// Only forward the selected preview. All other file URLs and metadata stay on the server.
+export function iconikPreview(frames){
+  if(!Array.isArray(frames))return;
+  for(const kind of ['KEYFRAME','POSTER','KEYFRAME_MAP']){
+    for(const frame of frames){
+      if(!frame?.url||(frame.type||'KEYFRAME')!==kind||(frame.status&&frame.status!=='CLOSED'))continue;
+      let url;
+      try{url=new URL(frame.url);}catch{continue;}
+      const host=url.hostname.replace(/[\[\]]/g,'');
+      if(url.protocol!=='https:'||url.username||url.password||url.port||!host.includes('.')||
+        /\.(localhost|local|internal)$/.test(host)||net.isIP(host))continue;
+      return {url:url.href,map:kind==='KEYFRAME_MAP'};
+    }
+  }
+}
 const safeLookup = (host, options, callback) => lookup(host, { all: true }, (error, addresses) => {
   if (error) return callback(error);
   if (!addresses.length || addresses.some(a => !publicAddress(a.address))) return callback(new Error('Proxy storage must use a public network address.'));
@@ -101,6 +116,7 @@ export function iconikMiddleware(env = {}, deps = {}) {
       options.method='POST';options.body=JSON.stringify(body);
     }
     const response = await apiFetch(API + route, options);
+    if(response.status===403&&route.startsWith('/assets/v1/collections/'))throw Object.assign(new Error('Collection access denied. Check your Iconik permissions or open Recent assets.'),{status:403});
     if(response.status===403&&route.startsWith('/search/'))throw Object.assign(new Error('Iconik denied search access. Clear the search to browse recent assets or paste an asset link.'),{status:403});
     if (!response.ok) throw new Error(response.status === 401 ? 'Iconik credentials expired or are invalid. Reconnect in Media Pool.' :
       response.status === 403 ? 'Iconik denied access. The token needs read access to this asset and its proxies.' :
@@ -164,20 +180,37 @@ export function iconikMiddleware(env = {}, deps = {}) {
         return json(res, 200, { connected: true });
       }
       const session = oauth.enabled?await oauth.session(req):getSession(req);
+      if(pathname==='/api/iconik/thumbnail'&&req.method==='POST'){
+        if(!oauth.enabled)return json(res,403,{error:'Sign in with an individual Iconik account.'});
+        const {id}=await bodyJson(req);
+        if(typeof id!=='string'||!UUID.test(id))return json(res,400,{error:'Invalid asset.'});
+        const list=await api('/files/v1/assets/'+id+'/keyframes/?per_page=20&generate_signed_url=true',session,{signal:controller.signal});
+        return json(res,200,{preview:iconikPreview(list.objects)||null});
+      }
       if(pathname==='/api/iconik/library'&&req.method==='POST'){
         if(!oauth.enabled)return json(res,403,{error:'Sign in with an individual Iconik account to browse.'});
-        const {query='',page=1}=await bodyJson(req);
+        const {query='',page=1,collection}=await bodyJson(req);
+        if(collection!==undefined){
+          if(!session.collections)return json(res,403,{error:'Sign in again with Read your collections enabled.'});
+          if(typeof collection!=='string'||(collection!=='root'&&!UUID.test(collection)))
+            return json(res,400,{error:'Invalid collection.'});
+        }
         if(typeof query!=='string'||query.length>200||!Number.isInteger(page)||page<1||page>10000)
           return json(res,400,{error:'Invalid search or page.'});
         const size=20,params='?page='+page+'&per_page='+size,term=query.trim();
         const signal=controller.signal;
-        const result=term?await api('/search/v1/search/'+params+'&save_search_history=false&generate_signed_url=false',session,{
-          signal,body:{query:term,doc_types:['assets'],sort:[{name:'date_created',order:'desc'}]}
+        const result=collection?await api('/assets/v1/collections/'+(collection==='root'?'':collection+'/contents/')+
+          params+'&include_keyframes=true&sort=title,asc'+(collection==='root'?'&is_root=true&status=ACTIVE':'&object_types=assets,collections'),session,{signal})
+        :term?await api('/search/v1/search/'+params+'&save_search_history=false&generate_signed_url=true&generate_signed_proxy_url=false&generate_signed_download_url=false',session,{
+          signal,body:{query:term,doc_types:session.collections?['assets','collections']:['assets'],sort:[{name:'date_created',order:'desc'}]}
         }):await api('/assets/v1/assets/'+params+'&sort=date_created,desc',session,{signal});
         if(!Array.isArray(result.objects))throw Error('Unexpected library response from Iconik.');
-        // Never forward storage URLs, ACLs, user profiles or arbitrary search metadata.
+        // Whitelist fields, keeping preview links out of shared project state.
         const assets=result.objects.slice(0,size).filter(a=>a&&UUID.test(a.id)&&(!a.status||a.status==='ACTIVE')).map(a=>({
           id:a.id,title:String(a.title||a.id).slice(0,500),
+          ...(collection==='root'||/^collections?$/i.test(a.object_type||a.type)?{collection:true}:{}),
+          preview:iconikPreview(a.keyframes),
+          duration:a.duration_milliseconds>0?Math.round(a.duration_milliseconds/1000):undefined,
           date:typeof a.date_created==='string'?a.date_created.slice(0,10):'',
           category:typeof a.category==='string'?a.category.slice(0,40):''
         }));

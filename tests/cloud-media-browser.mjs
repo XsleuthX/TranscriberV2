@@ -15,6 +15,7 @@ const dir=mkdtempSync(path.join(tmpdir(),'tx-cloud-'));
 const assetId='11111111-1111-1111-1111-111111111111',proxyId='22222222-2222-2222-2222-222222222222';
 const id='fixtureDriveFile';
 const delay=Number(process.env.DRIVE_DELAY_MS||0);
+const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
 let metrics;
@@ -28,7 +29,10 @@ const p95=list=>Math.round(list.sort((a,b)=>a-b)[Math.ceil(list.length*.95)-1]);
 try{
   const gitSSL='C:/Program Files/Git/usr/bin/openssl.exe';
   generate(existsSync(gitSSL)?gitSSL:'openssl',['req','-newkey','rsa:2048','-nodes','-x509','-subj','/CN=storage.test','-days','1','-keyout','key.pem','-out','cert.pem']);
-  generate(ffmpeg,['-loglevel','error','-f','lavfi','-i','testsrc2=s='+(delay?'1280x720':'640x360')+':r=25:d=24','-f','lavfi','-i','sine=frequency=440:duration=24','-c:v','libx264','-g','25','-preset','veryfast','-pix_fmt','yuv420p','-b:v',delay?'9000k':'900k','-c:a','aac','-b:a','96k','-movflags','+faststart','test.mp4']);
+  const resolution=heavy?'1920x1080':delay?'1280x720':'640x360';
+  generate(ffmpeg,['-loglevel','error','-f','lavfi','-i','testsrc2=s='+resolution+':r=25:d=24','-f','lavfi','-i','sine=frequency=440:duration=24','-c:v','libx264','-g','25','-preset','veryfast','-pix_fmt','yuv420p',
+    ...heavy?['-b:v','44500k','-maxrate','44500k','-minrate','44500k','-bufsize','44500k','-x264-params','nal-hrd=cbr']:['-b:v',delay?'9000k':'900k'],
+    '-c:a','aac','-b:a','96k','-movflags','+faststart','test.mp4']);
   video=readFileSync(path.join(dir,'test.mp4'));
   metrics=fresh();
   cdn=createServer({key:readFileSync(path.join(dir,'key.pem')),cert:readFileSync(path.join(dir,'cert.pem'))},(req,res)=>{
@@ -76,6 +80,20 @@ try{
   browser=await chromium.launch({channel:process.env.BROWSER_CHANNEL||'msedge',headless:true,args:[
     '--no-proxy-server','--host-resolver-rules=MAP storage.test 127.0.0.1:'+port+',MAP www.googleapis.com 127.0.0.1:'+port,
     '--autoplay-policy=no-user-gesture-required','--disable-background-timer-throttling','--disable-renderer-backgrounding']});
+  if(heavy){
+    const control=await browser.newPage();
+    await control.setContent('<input type="file"><video width="480" playsinline></video>');
+    await control.locator('input').setInputFiles(path.join(dir,'test.mp4'));
+    console.log('Native video control',await control.evaluate(async()=>{
+      const v=document.querySelector('video');
+      v.src=URL.createObjectURL(document.querySelector('input').files[0]);
+      await v.play();
+      await new Promise(r=>setTimeout(r,10000));
+      const q=v.getVideoPlaybackQuality();
+      return {seconds:v.currentTime,dropped:q.droppedVideoFrames,frames:q.totalVideoFrames};
+    }));
+    await control.close();
+  }
   async function pageFor(url,i){
     const context=await browser.newContext({viewport:{width:1366,height:900},ignoreHTTPSErrors:true});
     await context.addInitScript(n=>{
@@ -112,7 +130,8 @@ try{
     }
   };
   const project=async kind=>{
-    const asset={type:kind,name:'Interview',mediaKind:'video',duration:24,width:delay?1280:640,height:delay?720:360,words:[],cues:[],cuesB:[],clips:[],
+    const [width,height]=resolution.split('x').map(Number);
+    const asset={type:kind,name:'Interview',mediaKind:'video',duration:24,width,height,words:[],cues:[],cuesB:[],clips:[],
       ...(kind==='iconik'?{iconik:{assetId,proxyId}}:{drive:{id}})};
     const document={media:{one:asset},rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
     const res=await fetch(origin+'/api/collaboration/projects',{method:'POST',body:JSON.stringify({document})});
@@ -121,10 +140,18 @@ try{
   };
   async function exercise(n,kind){
     metrics=fresh();
-    const url=await project(kind);
+    const url=kind==='local'?origin:await project(kind);
     const pages=await Promise.all(Array.from({length:n},(_,i)=>pageFor(url,i)));
     try{
       await Promise.all(pages.map(async page=>{
+        if(kind==='local'){
+          await page.getByTitle('Open Media Pool',{exact:true}).first().click();
+          await btn(page,'Local').click();
+          await page.locator('.mpmodal input[type="file"][accept="video/*,audio/*"]').first().setInputFiles(path.join(dir,'test.mp4'));
+          await btn(page,'Done').click();
+          await ready(page);
+          return;
+        }
         await expect(page.locator('.docname')).toHaveValue('Media test',{timeout:30000});
         if(kind==='drive'){await driveLogin(page);await btn(page,'Done').click();}
         await ready(page);
@@ -173,13 +200,48 @@ try{
         assert.equal(size,65536);
       }));
       const replay=metrics.providerBytes-before;
-      assert.equal(replay,0);
+      if(!heavy)assert.equal(replay,0);
       assert.equal(metrics.appMedia,0);
       assert.equal(metrics.serverReads,0);
-      if(!delay)assert.ok(metrics.providerBytes>=video.length*n*.5);
+      if(!delay&&kind!=='local'&&!heavy)assert.ok(metrics.providerBytes>=video.length*n*.5);
       assert.ok(results.every(r=>r.decodedAudio>0),'Expected decoded AAC audio');
-      assert.ok(metrics.connections>=n);
+      if(kind!=='local')assert.ok(metrics.connections>=n);
       assert.ok(results.every(r=>r.elapsed>=9&&Number.isFinite(r.load)&&Number.isFinite(r.startup)),JSON.stringify(results));
+      if(heavy&&kind==='drive'){
+        const page=pages[0];
+        await page.getByRole('button',{name:/Buffer full clip/}).click();
+        await expect(page.getByRole('button',{name:/Fully buffered/})).toBeVisible({timeout:60000});
+        const previous=metrics.providerBytes;
+        await page.evaluate(async()=>{
+          const el=document.querySelector('.viewer video');
+          const response=await fetch(el.src);
+          const data=await response.arrayBuffer();
+          if(!data.byteLength)throw Error('Empty full clip');
+        });
+        assert.equal(metrics.providerBytes,previous,'Replay used the network after buffering');
+        await page.getByRole('button',{name:/Fully buffered/}).click();
+        await expect(page.getByRole('button',{name:/Buffer full clip/})).toBeVisible();
+        console.log('Full Drive clip replay passed without new provider reads.');
+      }
+      if(heavy){
+        const page=pages[0];
+        const original=await page.locator('.viewer video').getAttribute('src');
+        await btn(page,'Smooth preview').click();
+        await expect(btn(page,'Use original')).toBeVisible({timeout:120000});
+        await page.waitForFunction(()=>{const el=document.querySelector('.viewer video');return el.readyState>=2&&el.videoWidth<=640&&Math.abs(el.currentTime-3)<.15;});
+        await page.locator('.viewer button[title="Play"]').click();
+        const sample=await page.evaluate(async()=>{
+          const v=document.querySelector('.viewer video');
+          const first=v.getVideoPlaybackQuality();
+          await new Promise(r=>setTimeout(r,10000));
+          const q=v.getVideoPlaybackQuality();
+          return {seconds:v.currentTime-3,audio:v.webkitAudioDecodedByteCount,width:v.videoWidth,dropped:q.droppedVideoFrames-first.droppedVideoFrames,frames:q.totalVideoFrames-first.totalVideoFrames};
+        });
+        console.log('Smooth preview',kind,sample);
+        assert.ok(sample.seconds>=9&&sample.audio>0);
+        await btn(page,'Use original').click();
+        await expect(page.locator('.viewer video')).toHaveAttribute('src',original);
+      }
       console.log(JSON.stringify({kind,users:n,size:video.length,...metrics,replay,delay,minAudioBytes:Math.min(...results.map(r=>r.decodedAudio)),
         loadP95:p95(results.map(r=>r.load)),startP95:p95(results.map(r=>r.startup)),
         seekP95:p95(results.flatMap(r=>r.seeks)),minSeconds:Math.min(...results.map(r=>r.elapsed)),
@@ -187,7 +249,7 @@ try{
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
   }
   for(const n of (process.env.CLOUD_COUNTS||'5,10').split(',').map(Number)){
-    for(const kind of delay?['drive']:['iconik','drive'])await exercise(n,kind);
+    for(const kind of heavy?['local','iconik','drive']:delay?['drive']:['iconik','drive'])await exercise(n,kind);
   }
   const p=await pageFor(origin,0);
   await p.getByTitle('Open Media Pool',{exact:true}).first().click();await btn(p,'Iconik').click();
