@@ -58,6 +58,7 @@ import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, tr
 import { defaultTracks, newMediaTrack, gapAt, rippleGap, adjacentCut, snapEdit, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
+import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio} from './browser-audio.js';
 import {cloudIdentity,driveSource,isDriveSource,clearMediaCache} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
@@ -500,9 +501,21 @@ const groupOf = (doc, id) => {
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400;500;700&display=swap');
 .tx *{box-sizing:border-box}
-.cloud-audio{margin:0 0 14px;border-bottom:1px solid var(--line);padding-bottom:10px;overflow-wrap:anywhere}
-.cloud-audio fieldset{display:flex;flex-wrap:wrap;gap:6px;border:0;margin:8px 0;padding:0;min-width:0}
-.cloud-audio .note{margin:6px 0}
+.tx .cloud-audio{margin:0 14px 12px;border-bottom:1px solid var(--rule);padding:6px 0 9px;overflow-wrap:anywhere;font-size:12px}
+.cloud-audio .audio-row,.cloud-audio .audio-ready,.cloud-audio .audio-folder,.cloud-audio .audio-actions{display:flex;align-items:center;gap:6px}
+.cloud-audio .audio-row{min-height:30px;justify-content:space-between}
+.cloud-audio .audio-ready{color:#247047;font-weight:600}
+.cloud-audio svg{flex-shrink:0}
+.cloud-audio .audio-row .btn.sm{padding-inline:3px}
+.cloud-audio .audio-options{color:var(--ink-dim)}
+.cloud-audio .audio-options[aria-expanded=true] svg{transform:rotate(180deg)}
+.cloud-audio .audio-details{margin-top:6px;padding:10px;background:var(--field);border-radius:8px;line-height:1.45;color:var(--ink-dim)}
+.cloud-audio .audio-actions{flex-wrap:wrap;gap:4px}
+.cloud-audio .audio-actions .btn.sm{background:var(--page);border:1px solid var(--rule);white-space:normal}
+.cloud-audio .audio-actions .btn.sm:hover{background:var(--field-2)}
+.cloud-audio .audio-file,.cloud-audio .audio-folder{margin-bottom:8px}
+.cloud-audio .audio-details p{margin:8px 0 0}
+.cloud-audio .audio-error{color:#954123;line-height:1.45;margin-top:4px}
 .tx :is(.pill:not(.on),.tllane,.tlruler,.vscrub,.mtlclip,.tlh,.tlmark,.cut-resize,.tcfloat-h),
 html.tx-timing-drag,html.tx-timing-drag *{-webkit-user-select:none!important;user-select:none!important}
 .tx{
@@ -596,7 +609,7 @@ html.tx-timing-drag,html.tx-timing-drag *{-webkit-user-select:none!important;use
 .drawer-tab button{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--ink-dim)}
 .drawer-tab button:hover{background:var(--field-2)}
 .drawer-tab button.on{background:#D6E2F7;color:var(--now)}
-.drawer-body.nohelp .note:not(.operation-status,.cloud-audio .note){display:none}
+.drawer-body.nohelp .note:not(.operation-status){display:none}
 .drawer-body{width:252px;overflow-y:auto;min-height:0;background:#fff;border:1px solid var(--rule);border-radius:10px;padding-bottom:10px}
 
 /* ── typographic scale: 17 doc · 13 ui · 11 secondary · 9 label ─ */
@@ -1414,7 +1427,6 @@ export default function Transcriber() {
     }
   },[media]);
   const [folderName,setFolderName]=useState('');
-  const matchingCopy=useRef(null);
   async function chooseAudioFolder(){
     try{
       const folder=await window.showDirectoryPicker({mode:'readwrite',id:'transcriber-audio'});
@@ -5173,27 +5185,12 @@ export default function Transcriber() {
 {drawer==='vet'&&<><div className="fld vet-ai-link"><button className="btn" onClick={()=>{setAi(a=>({...a,task:'subtitle_check',ctx:vetTrack,status:''}));setDrawer('ai');}}>Configure AI vet…</button></div><div className="ai-review-list" aria-label="Vet AI suggestions">{liveReviews.filter(f=>f.assetKey===activeAsset&&f.track===vetTrack&&f.kind==='cue').map(f=><div className="ai-review-item" key={f.reviewId}><b>{f.presetLabel}</b><p>{f.reason}</p><p>{f.suggestion}</p>{f.stale&&<p>Content changed. Run review again.</p>}<button className="btn sm" onClick={()=>{revealReview(f);setDrawer('vet');}}>Show cue</button>{f.suggestion!=null&&<button className="btn sm pri" aria-label="Apply suggestion" disabled={f.stale} onClick={()=>applyReview(f)}>Apply</button>}<button className="btn sm" onClick={()=>dismissReview(f)}>Dismiss</button></div>)}</div></>}
               {drawer === "transcribe" && (
                 <>
-                  {cloudIdentity(cur)&&!cur.sharedFile&&<div className="cloud-audio">
-                    <div className="ttl">Browser audio</div>
-                    <div className="note">{!cur.url?'Reconnect in Media Pool or use a matching local file or saved WAV for this session.':folderName?'Save and reuse WAV files in '+folderName+'. Choose this folder again after reopening.':'Prepare in this tab or save WAVs in a private folder (about 115 MB per hour).'}</div>
-                    <fieldset disabled={!!job||batchBusy||sharedReadOnly||audioPreparation[activeAsset]?.state==='preparing'}>
-                      {window.showDirectoryPicker?<button className="btn sm" onClick={chooseAudioFolder}>{folderName?'Change folder':'Choose audio folder'}</button>:<div className="note">For folder access use desktop Edge or Chrome.</div>}
-                      {folderName&&<button className="btn sm" onClick={()=>{audioFolder.current=null;setFolderName('');}}>Forget folder</button>}
-                      <button className="btn sm" disabled={!cur.url} onClick={()=>prepareActive()}>Prepare audio</button>
-                      <input type="file" hidden ref={matchingCopy} accept="audio/*,video/*" onChange={e=>{
-                        const local=e.target.files[0];e.target.value='';if(local)prepareActive({local});
-                      }}/>
-                      <button className="btn sm" title="Choose a saved WAV or a local file with the same start and duration"
-                        onClick={()=>matchingCopy.current.click()}>Use local copy</button>
-                    </fieldset>
-                    {audioPreparation[activeAsset]?.state==='preparing'&&!job&&<button className="btn sm" onClick={()=>remoteAudioJobs.current.get(activeAsset)?.controller.abort()}>Stop preparation</button>}
-                    {audioPreparation[activeAsset]?.state==='ready'&&pcmStore.current.has(activeAsset)&&audioOrigins.current.get(activeAsset)===cur.url&&<div role="status" className="note">{audioPreparation[activeAsset].message}</div>}
-                    {audioPreparation[activeAsset]?.state==='failed'&&cur.iconik&&cur.url&&!isDriveSource(cur.url)&&
-                      <button disabled={!!job||batchBusy||sharedReadOnly} className="btn sm" onClick={()=>{
-                        if(window.confirm('Download the full Iconik proxy to the app server for audio extraction? This uses server bandwidth and temporary storage.'))prepareActive({server:true});
-                      }}>Use server extraction…</button>}
-                    <div className="note">Cloud transcription sends audio to the selected provider through the app server. Choose Local to keep speech processing on this device.</div>
-                  </div>}
+                  {cloudIdentity(cur)&&!cur.sharedFile&&<BrowserAudioPanel key={activeAsset}
+                    state={audioPreparation[activeAsset]} connected={!!cur.url}
+                    ready={audioPreparation[activeAsset]?.state==='ready'&&pcmStore.current.has(activeAsset)&&audioOrigins.current.get(activeAsset)===cur.url}
+                    canUseServer={!!cur.iconik&&!!cur.url&&!isDriveSource(cur.url)} busy={!!job||batchBusy} disabled={sharedReadOnly}
+                    folder={folderName} chooseFolder={chooseAudioFolder} forgetFolder={()=>{audioFolder.current=null;setFolderName('');}}
+                    prepare={prepareActive} stop={()=>remoteAudioJobs.current.get(activeAsset)?.controller.abort()}/>}
                   <fieldset disabled={batchBusy||!!job} style={{border:0,padding:0,margin:0,minWidth:0}}><div className="ttl">Engine</div>
                   <div className="fld">
                     <div className="segbtn">
@@ -5283,12 +5280,12 @@ export default function Transcriber() {
                   </div>
                   <div className="fld"><button className="btn batch-open" disabled={!!job && !batchBusy}
                     onClick={()=>setModal({kind:'batch'})}>{batchBusy?'View batch progress':'Batch transcribe media'}</button></div>
-                  {audioPreparation[activeAsset]?.state === 'preparing' && (
+                  {(!cloudIdentity(cur)||cur.sharedFile)&&audioPreparation[activeAsset]?.state === 'preparing' && (
                     <div className="note operation-status" role="status" aria-label="Media audio preparation">
                       Preparing media audio: {audioPreparation[activeAsset].phase}. Transcription starts only when you press Transcribe.
                     </div>
                   )}
-                  {audioPreparation[activeAsset]?.state === 'failed' && <div className="note operation-status" role="status">Audio preparation failed: {audioPreparation[activeAsset].error}</div>}
+                  {(!cloudIdentity(cur)||cur.sharedFile)&&audioPreparation[activeAsset]?.state === 'failed' && <div className="note operation-status" role="status">Audio preparation failed: {audioPreparation[activeAsset].error}</div>}
                   {job?.kind === 'align' && <div className="note operation-status">Alignment running for {job.name}. Open Align to see progress.</div>}
                   {!batchBusy && job?.kind === 'transcribe' && (
                     <>

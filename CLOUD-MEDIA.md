@@ -187,8 +187,9 @@ samples when available. Ordinary playback does not require server extraction.
   playing an active backup. Interleaved files can still require most of the
   video to be downloaded from the provider. No 64 MiB cloud file cap applies.
 
-In **Transcribe → Browser audio**, select **Choose audio folder** in desktop
-Chrome or Edge, then **Prepare audio**. The folder is optional. Without one,
+In **Transcribe → Options**, select **Choose audio folder** in desktop
+Chrome or Edge, then **Prepare audio**. When **Audio ready** appears, open
+**Options** for the filename and folder controls. The folder is optional. Without one,
 samples stay in this tab. When a folder is selected the browser streams
 unencrypted mono PCM WAVs (about 115 MB per hour) there during preparation.
 Choose a private folder. The app does not put the folder handle in the project.
@@ -202,7 +203,7 @@ audio track. The speech engine still needs the decoded mono signal in memory.
 If storage blocks browser reads, choose **Use local copy** and select a file
 with identical start and duration. This also works with a saved WAV while
 the source is offline. An offline selection is for this session only.
-If Iconik browser preparation fails, **Use server extraction** is an optional
+If Iconik browser preparation fails, **Options → Use server extraction** is an optional
 fallback. Confirming it downloads the proxy to the app server for FFmpeg
 processing. It uses bandwidth and temporary space. Drive has no server fallback.
 

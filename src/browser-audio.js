@@ -104,7 +104,7 @@ export async function prepareCloudAudio({asset,info,folder,local,report,signal})
     }
   }
   const ranges=audioRanges(asset.url);
-  if(!ranges)throw Error('Iconik storage does not allow browser reads or lacks byte ranges. Choose a matching local copy.');
+  if(!ranges)throw Error('Can’t read this proxy directly. Download it in Iconik, then choose Use local copy.');
   const label=drive?'Google Drive':'Iconik video proxy';
   try{
     return result(await decode(new CustomSource(ranges),'Extracting from '+label),label);

@@ -145,10 +145,18 @@ try {
   // The fixture has no readable ranges. Server extraction must be deliberate.
   const prepare=page.getByRole('button',{name:'Prepare audio',exact:true});
   await prepare.click();
-  await expect(page.getByText(/Audio preparation failed/)).toBeVisible();
+  const panel=page.locator('.cloud-audio');
+  const options=panel.getByRole('button',{name:'Options'});
+  await expect(panel.getByRole('alert')).toContainText('Download it in Iconik');
+  await expect(panel.getByRole('button',{name:'Use local copy'})).toBeVisible();
+  await options.click();
   page.once('dialog',dialog=>dialog.accept());
   await page.getByRole('button',{name:'Use server extraction…'}).click();
+  await expect(panel.getByText('Audio ready')).toBeVisible();
+  await expect(options).toHaveAttribute('aria-expanded','false');
+  await options.click();
   await expect(page.getByText('Prepared on the server for this tab')).toBeVisible();
+  await options.click();
   await page.getByRole('button', { name: 'Transcribe → Sub A', exact: true }).click();
   await expect(page.getByText('Imported speech.', { exact: true }).first()).toBeVisible({ timeout: 10000 });
   if (transcriptBytes < 32000) throw new Error('Transcription did not receive the extracted audio');

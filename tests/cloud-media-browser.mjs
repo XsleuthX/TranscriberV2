@@ -267,7 +267,7 @@ try{
     await ready(ik);
     await ik.locator('.drawer-tab button[title="Transcribe"]').click();
     await btn(ik,'Prepare audio').click();
-    await expect(ik.locator('.cloud-audio [role=status]')).toContainText('Iconik video proxy',{timeout:18000}).catch(async e=>{
+    await expect(ik.locator('.cloud-audio .audio-file')).toContainText('Iconik video proxy',{timeout:18000}).catch(async e=>{
       console.log(await ik.locator('.operation-status').allTextContents());throw e;
     });
     assert.equal(metrics.serverReads,0);
@@ -278,7 +278,7 @@ try{
     await ready(audioPage);
     await audioPage.locator('.drawer-tab button[title="Transcribe"]').click();
     await btn(audioPage,'Prepare audio').click();
-    await expect(audioPage.locator('.cloud-audio [role=status]')).toContainText('Iconik audio proxy',{timeout:16000});
+    await expect(audioPage.locator('.cloud-audio .audio-file')).toContainText('Iconik audio proxy',{timeout:16000});
     assert.ok(audioBytes>0&&audioBytes<video.length);
     assert.equal(metrics.serverReads,0);
     console.log('Iconik audio-only bytes',audioBytes,'video file size',video.length);
@@ -304,10 +304,11 @@ try{
     await ready(drivePage);
     await drivePage.locator('.drawer-tab button[title="Transcribe"]').click();
     await drivePage.evaluate(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory().then(root=>root.getDirectoryHandle('audio-test',{create:true}));});
+    await drivePage.locator('.cloud-audio .audio-options').click();
     await btn(drivePage,'Choose audio folder').click();
     await expect(btn(drivePage,'Change folder')).toBeVisible();
     await btn(drivePage,'Prepare audio').click();
-    await expect(drivePage.locator('.cloud-audio [role=status]')).toContainText('Saved Transcriber-drive-',{timeout:20000}).catch(async e=>{
+    await expect(drivePage.locator('.cloud-audio .audio-file')).toContainText('Saved Transcriber-drive-',{timeout:20000}).catch(async e=>{
       console.log(await drivePage.locator('.operation-status').allTextContents());throw e;
     });
     await drivePage.reload();
@@ -316,10 +317,21 @@ try{
     await ready(drivePage);
     await drivePage.locator('.drawer-tab button[title="Transcribe"]').click();
     await drivePage.evaluate(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory().then(root=>root.getDirectoryHandle('audio-test'));});
+    await drivePage.locator('.cloud-audio .audio-options').click();
     await btn(drivePage,'Choose audio folder').click();
     await expect(btn(drivePage,'Change folder')).toBeVisible();
     await btn(drivePage,'Prepare audio').click();
-    await expect(drivePage.locator('.cloud-audio [role=status]')).toContainText('Reused Transcriber-drive-');
+    await expect(drivePage.locator('.cloud-audio .audio-file')).toContainText('Reused Transcriber-drive-');
+    const panel=drivePage.locator('.cloud-audio');
+    await expect(panel.getByRole('status')).toHaveText('Audio ready');
+    await expect(panel.locator('.audio-file')).toBeHidden();
+    if(process.env.AUDIO_PREVIEW)await panel.screenshot({path:process.env.AUDIO_PREVIEW+'/ready.png'});
+    expect((await panel.boundingBox()).height).toBeLessThan(65);
+    await panel.locator('.audio-options').click();
+    await expect(panel.locator('.audio-file')).toBeVisible();
+    await expect(btn(drivePage,'Forget folder')).toBeVisible();
+    if(process.env.AUDIO_PREVIEW)await panel.screenshot({path:process.env.AUDIO_PREVIEW+'/options.png'});
+    await panel.locator('.audio-options').click();
     await btn(drivePage,'Transcribe → Sub A').click();
     await expect.poll(()=>!!wav,{timeout:16000}).toBe(true);
     assert.equal(wav.toString('ascii',0,4),'RIFF');
@@ -334,7 +346,7 @@ try{
     await btn(drivePage,'Done').click();
     await expect(drivePage.locator('.viewer video')).toHaveCount(0);
     await drivePage.locator('.cloud-audio input[type=file]').setInputFiles(path.join(dir,'test.mp4'));
-    await expect(drivePage.locator('.cloud-audio [role=status]')).toContainText('Local copy',{timeout:15000});
+    await expect(drivePage.locator('.cloud-audio .audio-file')).toContainText('Local copy',{timeout:15000});
     assert.equal(mediaUploads,0);
     await drivePage.context().close();
     console.log('Drive video bytes',video.length,'saved WAV reused after reload.');

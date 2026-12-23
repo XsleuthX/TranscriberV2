@@ -11,9 +11,17 @@ try {
   await page.route('**/api/iconik/connect', route => route.fulfill({ json: { connected: true } }));
   await page.route('**/api/iconik/resolve', route => {
     const assetId = JSON.parse(route.request().postData()).link.match(/asset\/([^/]+)/)[1];
-    return route.fulfill({ json: { assetId, proxyId: assetId, name: `Source ${assetId}`, url: '', audioUrl: `/api/iconik/audio/${assetId}` } });
+    return route.fulfill({ json: { assetId, proxyId: assetId, name: `Source ${assetId}`, url: `/fixtures/${assetId}.wav`, proxyName: 'recording.wav' } });
   });
-  await page.route('**/api/iconik/audio/*', route => { audio.push(route); });
+  const recording=Buffer.alloc(32044);
+  recording.write('RIFF');recording.writeUInt32LE(32036,4);recording.write('WAVEfmt ',8);
+  recording.writeUInt32LE(16,16);recording.writeUInt16LE(1,20);recording.writeUInt16LE(1,22);
+  recording.writeUInt32LE(16000,24);recording.writeUInt32LE(32000,28);
+  recording.writeUInt16LE(2,32);recording.writeUInt16LE(16,34);
+  recording.write('data',36);recording.writeUInt32LE(32000,40);
+  for(let i=44;i<recording.length;i+=2)recording.writeInt16LE(Math.sin(i*.08)*4000,i);
+  await page.route('**/fixtures/*.wav',route=>route.fulfill({contentType:'audio/wav',body:recording}));
+  await page.route('**/api/iconik/audio/**', route => { audio.push(route); });
   await page.route('**/api/transcribe', route => { calls.push(route); });
   await page.goto(process.env.APP_URL || 'http://localhost:4173');
   await expect(page.getByText('All changes saved')).toBeVisible();
@@ -27,8 +35,16 @@ try {
     await page.getByRole('button', { name: 'Iconik', exact: true }).click();
     await page.getByLabel('Iconik asset link').fill(`https://app.iconik.io/asset/${id}/`);
     await page.getByRole('button', { name: 'Import / reconnect asset', exact: true }).click();
-    await expect(page.getByText(`Imported Source ${id}. Playback is ready; audio extraction runs in the background.`)).toBeVisible();
+    await expect(page.getByText(`Imported Source ${id}. Audio is prepared on demand.`)).toBeVisible();
     await page.getByRole('button', { name: 'Done', exact: true }).click();
+  };
+  const prepare=async()=>{
+    const panel=page.locator('.cloud-audio');
+    await panel.getByRole('button',{name:'Prepare audio'}).click();
+    await expect(panel.getByRole('alert')).toBeVisible();
+    await panel.getByRole('button',{name:'Options'}).click();
+    page.once('dialog',d=>d.accept());
+    await panel.getByRole('button',{name:'Use server extraction…'}).click();
   };
   const completeAudio = route => route.fulfill({ contentType: 'application/octet-stream', body: Buffer.from(new Float32Array(16000).fill(.05).buffer) });
   const result = text => ({ text, words: text.split(' ').map((word, i) => ({ word, start: i * .3, end: (i + 1) * .3 })), segments: [{ text, start: 0, end: .9 }] });
@@ -42,6 +58,8 @@ try {
   await open('Transcribe');
   await expect(progress).toHaveCount(0);
   await importAsset('first');
+  expect(audio.length).toBe(0);
+  await prepare();
   await expect.poll(() => audio.length).toBe(1);
   await expect(page.getByRole('status', { name: 'Media audio preparation' })).toBeVisible();
   await expect(start()).toBeEnabled();
@@ -77,8 +95,8 @@ try {
 
   // A second source finishes import while the first source is transcribing.
   await importAsset('second');
-  await expect.poll(() => audio.length).toBe(2);
-  await completeAudio(audio[1]);
+  expect(audio.length).toBe(1);
+  await expect(page.locator('.cloud-audio').getByRole('button',{name:'Prepare audio'})).toBeDisabled();
   await expect(page.getByRole('status', { name: 'Media audio preparation' })).toHaveCount(0);
   await expect(progress).toBeVisible();
   await expect(page.getByText('Transcribing Source first', { exact: true })).toBeVisible();
@@ -88,6 +106,11 @@ try {
   await expect.poll(async () => cueText(await project(), 'first')).toBe('Current accepted speech.');
   await expect.poll(async () => cueText(await project(), 'second')).toBe('');
   console.log('Late response and concurrent source import passed.');
+
+  await prepare();
+  await expect.poll(() => audio.length).toBe(2);
+  await completeAudio(audio[1]);
+  await expect(page.locator('.cloud-audio').getByText('Audio ready')).toBeVisible();
 
   // Provider failure releases the task, then a retry succeeds.
   await start().click();
