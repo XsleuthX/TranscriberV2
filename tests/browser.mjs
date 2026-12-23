@@ -142,6 +142,13 @@ try {
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.keyboard.press('F2');
   await page.locator('.drawer-tab button[title="Transcribe"]').click();
+  // The fixture has no readable ranges. Server extraction must be deliberate.
+  const prepare=page.getByRole('button',{name:'Prepare audio',exact:true});
+  await prepare.click();
+  await expect(page.getByText(/Audio preparation failed/)).toBeVisible();
+  page.once('dialog',dialog=>dialog.accept());
+  await page.getByRole('button',{name:'Use server extraction…'}).click();
+  await expect(page.getByText('Prepared on the server for this tab')).toBeVisible();
   await page.getByRole('button', { name: 'Transcribe → Sub A', exact: true }).click();
   await expect(page.getByText('Imported speech.', { exact: true }).first()).toBeVisible({ timeout: 10000 });
   if (transcriptBytes < 32000) throw new Error('Transcription did not receive the extracted audio');

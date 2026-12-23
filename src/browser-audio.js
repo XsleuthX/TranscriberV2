@@ -1,0 +1,116 @@
+import {audioRanges,audioProxyRanges,isDriveSource} from './cloud-media.js';
+
+// Only the mono signal needs to fit in RAM for alignment and speech jobs.
+const rate=16000, maxSamples=rate*60*60*2, maxBytes=44+maxSamples*2;
+const limit='Use a recording of up to two hours for browser audio preparation.';
+async function readWav(file,signal){
+  if(file.size<46||file.size>maxBytes)throw Error('Invalid audio length.');
+  const h=new DataView(await file.slice(0,44).arrayBuffer());
+  if(h.getUint32(0)!==0x52494646||h.getUint32(4,true)!==file.size-8||h.getUint32(8)!==0x57415645||
+     h.getUint32(12)!==0x666d7420||h.getUint32(16,true)!==16||h.getUint16(20,true)!==1||
+     h.getUint16(22,true)!==1||h.getUint32(24,true)!==rate||h.getUint16(34,true)!==16||
+     h.getUint32(36)!==0x64617461||h.getUint32(40,true)!==file.size-44||file.size%2)
+    throw Error('Invalid WAV. Remove the incomplete file and try again.');
+  const samples=new Float32Array((file.size-44)/2);
+  for(let offset=44;offset<file.size;offset+=1048576){
+    signal.throwIfAborted();
+    const data=new Int16Array(await file.slice(offset,offset+1048576).arrayBuffer());
+    for(let i=0,base=(offset-44)/2;i<data.length;i++)samples[base+i]=data[i]/32768;
+  }
+  return samples;
+}
+
+async function audioFileName(asset,info){
+  const range=audioRanges(asset.url),drive=isDriveSource(asset.url);
+  const key=drive?['drive',asset.drive.id,range.revision,range.size]:
+    ['iconik',asset.iconik.assetId,asset.iconik.proxyId,info?.revision,range?.size,info?.audioProxy?.id,info?.audioProxy?.revision];
+  const hash=await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(key)));
+  const id=Array.from(new Uint8Array(hash).slice(0,16),x=>x.toString(16).padStart(2,'0')).join('');
+  return 'Transcriber-'+key[0]+'-'+id+'.wav';
+}
+
+async function convert(source,handle,signal,progress,duration){
+  const {Input,ALL_FORMATS,Output,StreamTarget,BufferTarget,WavOutputFormat,Conversion}=await import('mediabunny');
+  signal.throwIfAborted();
+  const input=new Input({source,formats:ALL_FORMATS});
+  let sink,job;
+  const cancel=()=>{if(job?.state==='executing')void job.cancel().catch(()=>{});input.dispose();};
+  signal.addEventListener('abort',cancel,{once:true});
+  try{
+    const track=await input.getPrimaryAudioTrack();
+    if(!track||!await track.canDecode())throw Error('No supported audio track.');
+    const seconds=await track.computeDuration();
+    if(seconds>7200.1)throw Error(limit);
+    if(duration>0&&Math.abs(duration-seconds)>1)throw Error('Audio length does not match the video.');
+    signal.throwIfAborted();
+    if(handle)sink=await handle.createWritable();
+    const target=sink?new StreamTarget(new WritableStream({
+      write(chunk){
+        signal.throwIfAborted();
+        if(chunk.position+chunk.data.byteLength>maxBytes)throw Error(limit);
+        return sink.write(chunk);
+      }
+    }),{chunked:true,chunkSize:1024*1024}):new BufferTarget();
+    const output=new Output({target,format:new WavOutputFormat()});
+    job=await Conversion.init({input,output,tracks:'primary',showWarnings:false,video:{discard:true},
+      audio:{codec:'pcm-s16',sampleRate:rate,numberOfChannels:1,forceTranscode:true},tags:{}});
+    if(!job.isValid)throw Error('This browser cannot decode the audio track.');
+    let previous=-1;
+    job.onProgress=value=>{
+      const pct=Math.floor(100*value);
+      if(pct!==previous){previous=pct;progress(pct);}
+    };
+    signal.throwIfAborted();
+    await job.execute();
+    signal.throwIfAborted();
+    if(sink){await sink.close();sink=null;}
+    return await readWav(handle?await handle.getFile():new Blob([target.buffer]),signal);
+  }finally{
+    signal.removeEventListener('abort',cancel);
+    input.dispose();
+    if(sink)await sink.abort().catch(()=>{});
+  }
+}
+
+export async function prepareCloudAudio({asset,info,folder,local,report,signal}){
+  const drive=isDriveSource(asset.url);
+  if(!local&&(!asset.url||(!drive&&!asset.iconik)))throw Error('Reconnect this source in Media Pool first.');
+  const name=folder&&asset.url?await audioFileName(asset,info):null;
+  let handle;
+  if(name){
+    report('Checking audio folder',1);
+    handle=await folder.getFileHandle(name,{create:true});
+    const file=await handle.getFile();
+    if(file.size&&local)handle=null; // Never replace a saved WAV with a different local file.
+    else if(file.size){
+      report('Reading saved WAV',5);
+      const samples=await readWav(file,signal);
+      if(asset.duration>0&&Math.abs(samples.length/rate-asset.duration)>1)
+        throw Error('Saved WAV duration differs from the current recording. Check the selected folder.');
+      return {samples,message:'Reused '+name};
+    }
+  }
+  const {CustomSource,BlobSource}=await import('mediabunny');
+  const decode=(source,label,duration)=>convert(source,handle,signal,
+    pct=>report(label+' · '+pct+'%',Math.min(29,2+Math.round(pct*.27))),duration);
+  const result=(samples,label)=>({samples,message:label+(handle?' · Saved '+name:' · Ready in this tab')});
+  if(local)return result(await decode(new BlobSource(local),'Reading local copy',asset.duration),'Local copy');
+  if(!drive&&info?.audioProxy){
+    try{
+      return result(await decode(new CustomSource(audioProxyRanges(info.audioProxy)),'Reading Iconik audio proxy',asset.duration),'Iconik audio proxy');
+    }catch(error){
+      signal.throwIfAborted();
+      if(error.name==='NotAllowedError'||error.name==='QuotaExceededError')throw error;
+    }
+  }
+  const ranges=audioRanges(asset.url);
+  if(!ranges)throw Error('Iconik storage does not allow browser reads or lacks byte ranges. Choose a matching local copy.');
+  const label=drive?'Google Drive':'Iconik video proxy';
+  try{
+    return result(await decode(new CustomSource(ranges),'Extracting from '+label),label);
+  }catch(error){
+    signal.throwIfAborted();
+    if(error.message===limit||error instanceof DOMException)throw error;
+    throw Error('Unable to read '+label+' audio. Reconnect or choose a matching local copy. '+error.message);
+  }
+}

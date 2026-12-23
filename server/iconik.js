@@ -38,6 +38,15 @@ export function chooseProxy(proxies, requested) {
   if (!selected) throw new Error('No completed MP4/WebM/audio proxy is available. Ask your Iconik administrator to generate a downloadable proxy. HLS-only and DRM proxies are not supported.');
   return selected;
 }
+// Only use unambiguous audio renditions of this asset and version.
+export function audioRendition(list,video){
+  const options=list.filter(p=>p.id!==video.id&&UUID.test(p.id)&&p.url&&(!p.status||p.status==='CLOSED')&&
+    Number.isSafeInteger(Number(p.size))&&Number(p.size)>0&&
+    (!video.version_id||!p.version_id||p.version_id===video.version_id)&&
+    (!video.start_time_code||!p.start_time_code||video.start_time_code===p.start_time_code)&&
+    (/\.(mp3|m4a|wav)(?:\?|$)/i.test(p.filename||p.url)||/^(mp3|m4a|wav)$/i.test(p.format||'')));
+  return options.sort((a,b)=>a.size-b.size)[0];
+}
 export function publicAddress(address) {
   if (net.isIP(address) === 4) {
     const [a, b] = address.split('.').map(Number);
@@ -223,10 +232,14 @@ export function iconikMiddleware(env = {}, deps = {}) {
         const body = await bodyJson(req), assetId = assetIdFromLink(body.link);
         const [asset, list] = await Promise.all([api(`/assets/v1/assets/${assetId}/`, session), proxies(assetId, session, true)]);
         const proxy = chooseProxy(list, body.proxyId);
+        const audio=audioRendition(list,proxy);
         if(signed.size>1000)signed.clear();
         signed.set(session.id+':'+assetId+':'+proxy.id,{url:proxy.url,until:Date.now()+60000});
         return json(res, 200, { size:Number(proxy.size)||null, assetId, proxyId: proxy.id, name: asset.title || proxy.filename || assetId,
           url: `/api/iconik/media/${assetId}/${proxy.id}`, audioUrl: `/api/iconik/audio/${assetId}/${proxy.id}`,
+          revision:proxy.date_modified||proxy.version_id||'',
+          audioProxy:audio?{id:audio.id,size:Number(audio.size),revision:audio.date_modified||audio.version_id||'',
+            url:'/api/iconik/media/'+assetId+'/'+audio.id}:undefined,
           startTc: proxy.start_time_code || '', proxyName: proxy.filename || proxy.name || 'Proxy' });
       }
       const match = /^\/api\/iconik\/(media|audio)\/([^/]+)\/([^/]+)$/.exec(pathname);

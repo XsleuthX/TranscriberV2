@@ -1,4 +1,4 @@
-# Transcriber v10.3.5
+# Transcriber v10.3.6
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 
@@ -386,9 +386,9 @@ server restart or credential expiry.
 The app chooses a completed video proxy, preferring a smaller MP4/WebM, with
 audio-only proxies as a fallback. The app authenticates requests and redirects
 the browser to the provider. See [cloud playback](CLOUD-MEDIA.md) for caching,
-access, and Drive fallback. Extraction downloads the proxy to a
-temporary file, uses FFmpeg to create 16 kHz mono samples, then removes temporary
-files. It does not alter or upload anything to Iconik.
+access and Drive fallback. [Browser audio](CLOUD-MEDIA.md#audio-extraction-and-hosted-uploads)
+uses an available audio proxy or reads the video in ranges on your device.
+Choose a private audio folder to save and reuse WAVs across sessions.
 
 After extraction, use **Transcribe**, **Subtitle**, **Translate**, **Find clips**,
 and **Story** with the imported asset as you would with a local file. Local
@@ -397,11 +397,9 @@ need their own provider keys. Story generation still uses the app's existing
 transcript and AI workflows.
 
 Supported: signed-in asset links and UUIDs with completed MP4, WebM, M4A, MP3 or
-WAV proxies. Browser codec support still applies to video preview. Public shares,
-password shares, collections, HLS-only streams, DRM, live broadcasts, and OAuth
-sign-in are not implemented. This is on-demand playback of stored footage.
-Extraction currently limits a proxy to 4 GB and decoded audio to 1 GB; it needs
-temporary disk space. For large masters, generate a smaller proxy in Iconik.
+WAV proxies. Browser codec support still applies. HLS-only streams, DRM and
+live broadcasts are unsupported. The optional Iconik server extraction fallback
+has separate temporary storage limits. Use smaller proxies for large masters.
 
 ## Story assembly
 

@@ -34,6 +34,10 @@ try{
     ...heavy?['-b:v','44500k','-maxrate','44500k','-minrate','44500k','-bufsize','44500k','-x264-params','nal-hrd=cbr']:['-b:v',delay?'9000k':'900k'],
     '-c:a','aac','-b:a','96k','-movflags','+faststart','test.mp4']);
   video=readFileSync(path.join(dir,'test.mp4'));
+  generate(ffmpeg,['-loglevel','error','-i','test.mp4','-vn','-c:a','copy','-movflags','+faststart','audio.m4a']);
+  const audio=readFileSync(path.join(dir,'audio.m4a'));
+  let offerAudio=false,audioBytes=0;
+  const track={id:'33333333-3333-3333-3333-333333333333',url:'https://storage.test/proxy.mp4?signature=audio',size:audio.length,filename:'interview.m4a',status:'CLOSED'};
   metrics=fresh();
   cdn=createServer({key:readFileSync(path.join(dir,'key.pem')),cert:readFileSync(path.join(dir,'cert.pem'))},(req,res)=>{
     const drive=req.headers.host==='www.googleapis.com';
@@ -50,11 +54,14 @@ try{
     }else if(req.headers.authorization||req.headers.cookie||!req.url.startsWith('/proxy.mp4?signature=')){
       errors.push('Unexpected credential or provider target');return res.writeHead(403).end();
     }
+    const isAudio=req.url.endsWith('signature=audio');
+    const source=isAudio?audio:video;
     const range=/^bytes=(\d+)-(\d*)$/.exec(req.headers.range||'');
-    const start=Number(range?.[1]||0),end=Math.min(video.length-1,Number(range?.[2]||video.length-1));
-    res.setHeader('Content-Type','video/mp4');res.setHeader('Accept-Ranges','bytes');
-    if(range){res.statusCode=206;res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+video.length);}
-    const bytes=video.subarray(start,end+1);
+    const start=Number(range?.[1]||0),end=Math.min(source.length-1,Number(range?.[2]||source.length-1));
+    res.setHeader('Content-Type',isAudio?'audio/mp4':'video/mp4');res.setHeader('Accept-Ranges','bytes');
+    if(range){res.statusCode=206;res.setHeader('Content-Range','bytes '+start+'-'+end+'/'+source.length);}
+    const bytes=source.subarray(start,end+1);
+    if(isAudio)audioBytes+=bytes.length;
     metrics.providerBytes+=bytes.length;metrics.ranges++;
     if(drive&&delay)setTimeout(()=>res.end(bytes),delay);else res.end(bytes);
   });
@@ -62,7 +69,7 @@ try{
   const env={COLLAB_DATA_DIR:dir,ICONIK_AUTH_TOKEN:'mock',GOOGLE_DRIVE_PROJECT_NUMBER:'1234',GOOGLE_DRIVE_CLIENT_ID:'mock',GOOGLE_DRIVE_PICKER_KEY:'test'};
   server=createAppServer(env,{
     iconik:{fetch:async url=>url.endsWith('/oauth/token/')?Response.json({access_token:'viewer',expires_in:3600,scope:'assets:read'}):
-      url.includes('/assets/v1/assets/?')?Response.json({objects:[]}):Response.json(url.includes('/proxies/')?{objects:[{id:proxyId,url:'https://storage.test/proxy.mp4?signature=test',size:video.length,filename:'proxy.mp4',status:'CLOSED'}]}:{title:'Iconik interview'},{status:deny?403:200}),
+      url.includes('/assets/v1/assets/?')?Response.json({objects:[]}):Response.json(url.includes('/proxies/')?{objects:[{id:proxyId,url:'https://storage.test/proxy.mp4?signature=test',size:video.length,filename:'proxy.mp4',status:'CLOSED'},...(offerAudio?[track]:[])]}:{title:'Iconik interview'},{status:deny?403:200}),
       openMedia:()=>{metrics.serverReads++;throw Error('Unexpected server relay');}}
   });
   server.prependListener('request',(req,res)=>{
@@ -256,6 +263,32 @@ try{
   if(!heavy&&!delay){
     // Decode a real AAC track via the Drive worker, intercept the outgoing
     // transcription locally and make sure no camera file was uploaded.
+    const ik=await pageFor(await project('iconik'),2);
+    await ready(ik);
+    await ik.locator('.drawer-tab button[title="Transcribe"]').click();
+    await btn(ik,'Prepare audio').click();
+    await expect(ik.locator('.cloud-audio [role=status]')).toContainText('Iconik video proxy',{timeout:18000}).catch(async e=>{
+      console.log(await ik.locator('.operation-status').allTextContents());throw e;
+    });
+    assert.equal(metrics.serverReads,0);
+    await ik.context().close();
+    console.log('Iconik browser extraction without server reads passed.');
+    offerAudio=true;
+    const audioPage=await pageFor(await project('iconik'),3);
+    await ready(audioPage);
+    await audioPage.locator('.drawer-tab button[title="Transcribe"]').click();
+    await btn(audioPage,'Prepare audio').click();
+    await expect(audioPage.locator('.cloud-audio [role=status]')).toContainText('Iconik audio proxy',{timeout:16000});
+    assert.ok(audioBytes>0&&audioBytes<video.length);
+    assert.equal(metrics.serverReads,0);
+    console.log('Iconik audio-only bytes',audioBytes,'video file size',video.length);
+    await audioPage.context().close();
+    offerAudio=false;
+    const original=video;
+    // Real interleaved MP4 larger than the old browser-only 64 MiB cap.
+    generate(ffmpeg,['-loglevel','error','-i','test.mp4','-c:v','libx264','-preset','ultrafast','-b:v','26000k','-minrate','26000k','-maxrate','26000k','-bufsize','26000k','-x264-params','nal-hrd=cbr','-c:a','copy','-movflags','+faststart','large.mp4']);
+    video=readFileSync(path.join(dir,'large.mp4'));
+    assert.ok(video.length>64*1024**2);
     const drivePage=await pageFor(await project('drive'),1);
     let mediaUploads=0,wav;
     await drivePage.route('**/api/keys',route=>route.fulfill({json:{openai:true}}));
@@ -270,6 +303,23 @@ try{
     await btn(drivePage,'Done').click();
     await ready(drivePage);
     await drivePage.locator('.drawer-tab button[title="Transcribe"]').click();
+    await drivePage.evaluate(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory().then(root=>root.getDirectoryHandle('audio-test',{create:true}));});
+    await btn(drivePage,'Choose audio folder').click();
+    await expect(btn(drivePage,'Change folder')).toBeVisible();
+    await btn(drivePage,'Prepare audio').click();
+    await expect(drivePage.locator('.cloud-audio [role=status]')).toContainText('Saved Transcriber-drive-',{timeout:20000}).catch(async e=>{
+      console.log(await drivePage.locator('.operation-status').allTextContents());throw e;
+    });
+    await drivePage.reload();
+    await driveLogin(drivePage);
+    await btn(drivePage,'Done').click();
+    await ready(drivePage);
+    await drivePage.locator('.drawer-tab button[title="Transcribe"]').click();
+    await drivePage.evaluate(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory().then(root=>root.getDirectoryHandle('audio-test'));});
+    await btn(drivePage,'Choose audio folder').click();
+    await expect(btn(drivePage,'Change folder')).toBeVisible();
+    await btn(drivePage,'Prepare audio').click();
+    await expect(drivePage.locator('.cloud-audio [role=status]')).toContainText('Reused Transcriber-drive-');
     await btn(drivePage,'Transcribe → Sub A').click();
     await expect.poll(()=>!!wav,{timeout:16000}).toBe(true);
     assert.equal(wav.toString('ascii',0,4),'RIFF');
@@ -283,7 +333,12 @@ try{
     await btn(drivePage,'Disconnect Drive').click();
     await btn(drivePage,'Done').click();
     await expect(drivePage.locator('.viewer video')).toHaveCount(0);
+    await drivePage.locator('.cloud-audio input[type=file]').setInputFiles(path.join(dir,'test.mp4'));
+    await expect(drivePage.locator('.cloud-audio [role=status]')).toContainText('Local copy',{timeout:15000});
+    assert.equal(mediaUploads,0);
     await drivePage.context().close();
+    console.log('Drive video bytes',video.length,'saved WAV reused after reload.');
+    video=original;
     console.log('Drive AAC to mono 16 kHz WAV, no server extraction upload, disconnect passed.');
   }
   const p=await pageFor(origin,0);

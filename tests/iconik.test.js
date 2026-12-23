@@ -7,8 +7,15 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import ffmpeg from 'ffmpeg-static';
-import { assetIdFromLink, chooseProxy, publicAddress, iconikMiddleware } from '../server/iconik.js';
+import { assetIdFromLink, chooseProxy, audioRendition, publicAddress, iconikMiddleware } from '../server/iconik.js';
 const asset = '11111111-1111-1111-1111-111111111111', proxy = '22222222-2222-2222-2222-222222222222';
+test('Iconik audio selection excludes video, wrong versions, incomplete and misaligned proxies',()=>{
+  const video={id:asset,version_id:'A',start_time_code:'00:00:00:00',filename:'original.mp4'};
+  const audio={...video,id:proxy,status:'CLOSED',size:1800,filename:'interview.m4a',url:'https://storage.test/a'};
+  const bad=[video,{...audio,status:'PENDING'},{...audio,version_id:'B'},{...audio,start_time_code:'01:00:00:00'},{...audio,filename:'a.mp4'}];
+  assert.equal(audioRendition(bad,video),undefined);
+  assert.equal(audioRendition([...bad,audio],video),audio);
+});
 test('asset links parse only approved origin and correct asset path', () => {
   assert.equal(assetIdFromLink(`https://app.iconik.io/asset/${asset}/`), asset);
   assert.equal(assetIdFromLink(`https://app.iconik.io/#/asset/${asset}`), asset);

@@ -29,6 +29,17 @@ test('hosted app gates files and APIs, signs in, rejects foreign origins, then s
     }).on('error', reject);
   });
   assert.match(navigation, /Workspace password/);
+  for(const page of ['/about','/privacy','/terms']){
+    assert.ok(navigation.includes('href="'+page+'"'));
+    const response=await fetch(base+page,{headers:{'sec-fetch-site':'cross-site','sec-fetch-mode':'navigate'}});
+    assert.equal(response.status,200);
+    assert.equal(response.headers.get('set-cookie'),null);
+    const html=await response.text();
+    assert.match(html,/mailto:/);assert.match(html,/href="\/privacy"/);
+    assert.doesNotMatch(html,/Workspace password|<script|\/api\//);
+    assert.equal((await fetch(base+page,{method:'HEAD'})).headers.get('content-length'),String(Buffer.byteLength(html)));
+  }
+  assert.match(await (await fetch(base+'/about/private')).text(),/Workspace password/);
   assert.equal((await fetch(base + '/api/keys')).status, 401);
   assert.equal((await fetch(base + '/api/keys', { headers: { Origin: 'https://foreign.test' } })).status, 403);
   assert.equal((await fetch(base + '/api/keys', { headers: { 'sec-fetch-site': 'same-site' } })).status, 403);

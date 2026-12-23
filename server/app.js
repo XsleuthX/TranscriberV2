@@ -1,3 +1,4 @@
+import {publicPage,publicLinks} from './public-pages.js';
 import {callbackPath,oauthReturn} from './iconik-oauth.js';
 import http from 'node:http';
 import { randomBytes, scryptSync, timingSafeEqual } from 'node:crypto';
@@ -11,7 +12,7 @@ import { sameOrigin, json, readBody } from './access.js';
 import { collaborationMiddleware } from './collaboration.js';
 
 const {version}=JSON.parse(readFileSync(new URL('../package.json',import.meta.url),'utf8'));
-const loginPage = (failed = false) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sign in · Transcriber</title><style>body{background:#eef1f5;font:16px system-ui;color:#24313d;margin:0;display:grid;min-height:100vh;place-items:center}main{background:white;padding:36px;border-radius:12px;width:min(360px,80vw)}input,button{box-sizing:border-box;padding:12px;width:100%;margin-top:12px;font:inherit}button{background:#267181;color:white;border:0;border-radius:5px}</style><main><h1>Transcriber</h1><p>Enter your workspace password to continue.</p>${failed ? '<p role="alert">Sign-in failed. Try again shortly.</p>' : ''}<form method="post" action="/auth/login"><label>Workspace password<input type="password" name="password" required autocomplete="current-password" maxlength="256"></label><button>Sign in</button></form></main><script>document.querySelector("form").addEventListener("submit",()=>{if(location.hash)sessionStorage.setItem("transcriber.returnHash",location.hash)})</script></html>`;
+const loginPage = (failed = false) => `<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Sign in · Transcriber</title><style>body{background:#eef1f5;font:16px system-ui;color:#24313d;margin:0;display:grid;min-height:100vh;place-items:center}main{background:white;padding:36px;border-radius:12px;width:min(360px,80vw)}input,button{box-sizing:border-box;padding:12px;width:100%;margin-top:12px;font:inherit}button{background:#267181;color:white;border:0;border-radius:5px}nav{display:flex;flex-wrap:wrap;gap:16px;margin-top:24px;font-size:13px}nav a{color:#226270}</style><main><h1>Transcriber</h1><p>Enter your workspace password to continue.</p>${failed ? '<p role="alert">Sign-in failed. Try again shortly.</p>' : ''}<form method="post" action="/auth/login"><label>Workspace password<input type="password" name="password" required autocomplete="current-password" maxlength="256"></label><button>Sign in</button></form><nav>${publicLinks}</nav></main><script>document.querySelector("form").addEventListener("submit",()=>{if(location.hash)sessionStorage.setItem("transcriber.returnHash",location.hash)})</script></html>`;
 export function createAppServer(env = {}, options = {}) {
   const hosted = env.NODE_ENV === 'production';
   if (hosted && (!env.APP_PASSWORD || env.APP_PASSWORD.length < 16 || !env.APP_ORIGIN))
@@ -35,6 +36,15 @@ export function createAppServer(env = {}, options = {}) {
     try {
       const url = new URL(req.url, 'http://localhost');
       if (url.pathname === '/healthz' && req.method === 'GET') return json(res, 200, { ok: true, version });
+      if(req.method==='GET'||req.method==='HEAD'){
+        const html=publicPage(url.pathname);
+        if(html){
+          res.setHeader('Content-Type','text/html; charset=utf-8');
+          res.setHeader('Content-Length',Buffer.byteLength(html));
+          res.setHeader('Content-Security-Policy',"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; frame-ancestors 'none'");
+          return res.end(req.method==='GET'?html:undefined);
+        }
+      }
       if(url.pathname===callbackPath&&req.method==='GET'&&sameOrigin(req,env,true))return oauthReturn(res);
       if (!sameOrigin(req, env, !url.pathname.startsWith('/api/'))) return json(res, 403, { error: 'Open the configured app address.' });
       if(options.liveSetup&&url.pathname==='/live-setup'&&!hosted&&!passwordHash&&env.APP_ORIGIN==='http://127.0.0.1:3420')

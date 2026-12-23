@@ -7,9 +7,9 @@ export async function iconikRequest(route, body, signal) {
   if (!response.ok || data.error) throw new Error(data.error?.message || data.error || 'Iconik request failed.');
   return data;
 }
-export async function iconikSamples(asset, progress) {
+export async function iconikSamples(asset, progress, signal) {
   progress?.('Preparing Iconik audio', 10);
-  const response = await fetch('/api/iconik/audio/'+encodeURIComponent(asset.iconik.assetId)+'/'+encodeURIComponent(asset.iconik.proxyId));
+  const response = await fetch('/api/iconik/audio/'+encodeURIComponent(asset.iconik.assetId)+'/'+encodeURIComponent(asset.iconik.proxyId),{signal});
   if (!response.ok) {
     const data = await response.json().catch(() => ({}));
     throw new Error(data.error?.message || data.error || 'Iconik audio extraction failed.');

@@ -86,6 +86,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
           const info=remote||await iconikRequest('resolve',{link:asset.iconik.assetId,proxyId:asset.iconik.proxyId});
           if(!current())return;
           entry.kind='iconik';
+          entry.audioProxy=info.audioProxy;entry.revision=info.revision;
           url=await iconikSource(renew?{...info,url:info.url+'?retry='+Date.now()}:info,fail);
         }catch(e){
           if(!asset.drive||!driveReady())throw e;
@@ -159,7 +160,11 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       show(key,{label:'Reconnect'});
     }
   }
-  return {connect,status,failed,resumeDrive,resumeIconik,detachDrive};
+  function audioInfo(key,url){
+    const entry=entries.current.get(key);
+    if(url&&entry?.url===url&&entry.kind==='iconik')return {audioProxy:entry.audioProxy,revision:entry.revision};
+  }
+  return {connect,status,failed,resumeDrive,resumeIconik,detachDrive,audioInfo};
 }
 
 // Local guidance only. Invitations contain provider IDs, never the owner's

@@ -154,11 +154,37 @@ export async function iconikSource(asset,fail){
   const mime={mp4:'video/mp4',webm:'video/webm',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav'}[ext];
   if(!mime)return url;
   try{
-    return await cached({size:asset.size,mime,fail,read:async(a,b)=>{
+    return await cached({size:asset.size,revision:asset.revision,mime,fail,read:async(a,b)=>{
       try{return await readRange(url,a,b);}
       catch{return readRange(url+(url.includes('?')?'&':'?')+'fresh=1',a,b);}
     }});
   }catch{return url;}
+}
+
+// Give the demuxer bounded reads through the same cache as the player.
+// A range error here must never disconnect an otherwise playable source.
+export function audioRanges(path){
+  const source=sources.get(path);
+  if(!source)return null;
+  return {revision:source.revision||'',size:source.size,getSize:()=>source.size,
+    async read(start,end){
+      const result=new Uint8Array(end-start),size=blockSize(source);
+      for(let offset=start;offset<end;){
+        if(sources.get(path)!==source)throw Error('Source disconnected.');
+        const base=Math.floor(offset/size)*size;
+        const block=await getBlock(path,source,base);
+        const count=Math.min(end-offset,block.length-(offset-base));
+        result.set(block.subarray(offset-base,offset-base+count),offset-start);
+        offset+=count;
+      }
+      return result;
+    }};
+}
+export function audioProxyRanges(proxy){
+  return {getSize:()=>proxy.size,prefetchProfile:'network',read:async(start,end)=>{
+    try{return await readRange(proxy.url,start,end-1);}
+    catch{return readRange(proxy.url+'?fresh=1',start,end-1);}
+  }};
 }
 
 export async function driveSettings(values){
@@ -265,7 +291,7 @@ export async function driveSource(id,fail){
   if(!/^[a-zA-Z0-9_-]{1,200}$/.test(id))throw Error('Invalid Google Drive file.');
   const base='https://www.googleapis.com/drive/v3/files/'+id+'?supportsAllDrives=true';
   const account=grant;
-  const res=await fetch(base+'&fields=id,name,mimeType,size,capabilities(canDownload)',{
+  const res=await fetch(base+'&fields=id,name,mimeType,size,version,capabilities(canDownload)',{
     headers:authorization(),cache:'no-store',signal:AbortSignal.timeout(15000)});
   if(account!==grant)throw Error('Drive account changed. Choose the file again.');
   if(res.status===401)grant=null;
@@ -274,7 +300,7 @@ export async function driveSource(id,fail){
   if(account!==grant)throw Error('Drive account changed. Choose the file again.');
   if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
   if(!/^(video\/(mp4|webm)|audio\/(mp4|mpeg|wav))$/.test(info.mimeType))throw Error('Select an MP4, WebM or supported audio file.');
-  const url=await cached({drive:true,ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
+  const url=await cached({drive:true,revision:info.version||"",ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
     if(account!==grant)throw Error('Reconnect to Google Drive.');
     try{
       const bytes=await readRange(base+'&alt=media',a,b,authorization());

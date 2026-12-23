@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.3.5
+# Direct media playback in Transcriber v10.3.6
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -179,12 +179,32 @@ samples when available. Ordinary playback does not require server extraction.
 - **Local** files up to 64 MiB are normally decoded in the browser at import.
   Larger files wait until audio is needed. Large files and unsupported browser
   formats can go to the app server in chunks for FFmpeg extraction.
-- **Iconik** uses the selected proxy. On demand the server downloads the full
-  proxy to temporary storage, runs FFmpeg and sends the samples to the browser.
-  This consumes server resources even when playback goes directly to storage.
-- **Google Drive**, including an active Drive backup, decodes files up to 64 MiB
-  in the browser without uploading video for extraction. For larger files or
-  unsupported codecs use a smaller compatible proxy or import a local copy.
+- **Iconik** first tries a completed M4A, MP3 or WAV proxy on the same asset.
+  If unavailable or incompatible, Transcriber reads the video proxy directly
+  from storage in ranges. The app server handles authorization and redirects.
+  It does not relay the media. Audio-only proxies depend on the library.
+- **Google Drive** uses authorized byte ranges in the browser, including when
+  playing an active backup. Interleaved files can still require most of the
+  video to be downloaded from the provider. No 64 MiB cloud file cap applies.
+
+In **Transcribe → Browser audio**, select **Choose audio folder** in desktop
+Chrome or Edge, then **Prepare audio**. The folder is optional. Without one,
+samples stay in this tab. When a folder is selected the browser streams
+unencrypted mono PCM WAVs (about 115 MB per hour) there during preparation.
+Choose a private folder. The app does not put the folder handle in the project.
+Reopen the project, connect the same source and select the same folder to
+reuse its WAV. Filenames use the source and revision information available
+from the provider. If the recording changes in place, use a new folder.
+**Forget folder** releases the selection. Delete saved files separately.
+
+The browser path supports recordings up to two hours and requires a decodable
+audio track. The speech engine still needs the decoded mono signal in memory.
+If storage blocks browser reads, choose **Use local copy** and select a file
+with identical start and duration. This also works with a saved WAV while
+the source is offline. An offline selection is for this session only.
+If Iconik browser preparation fails, **Use server extraction** is an optional
+fallback. Confirming it downloads the proxy to the app server for FFmpeg
+processing. It uses bandwidth and temporary space. Drive has no server fallback.
 
 Cloud transcription sends audio chunks through the app to the selected provider.
 **Share project → Share Media** lets owners and editors upload media or create

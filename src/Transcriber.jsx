@@ -58,7 +58,8 @@ import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, tr
 import { defaultTracks, newMediaTrack, gapAt, rippleGap, adjacentCut, snapEdit, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
-import {cloudIdentity,driveSource,isDriveSource,sourceSize,clearMediaCache} from './cloud-media.js';
+import {prepareCloudAudio} from './browser-audio.js';
+import {cloudIdentity,driveSource,isDriveSource,clearMediaCache} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
 import IconikImport, { iconikSamples } from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
@@ -499,6 +500,9 @@ const groupOf = (doc, id) => {
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400;500;700&display=swap');
 .tx *{box-sizing:border-box}
+.cloud-audio{margin:0 0 14px;border-bottom:1px solid var(--line);padding-bottom:10px;overflow-wrap:anywhere}
+.cloud-audio fieldset{display:flex;flex-wrap:wrap;gap:6px;border:0;margin:8px 0;padding:0;min-width:0}
+.cloud-audio .note{margin:6px 0}
 .tx :is(.pill:not(.on),.tllane,.tlruler,.vscrub,.mtlclip,.tlh,.tlmark,.cut-resize,.tcfloat-h),
 html.tx-timing-drag,html.tx-timing-drag *{-webkit-user-select:none!important;user-select:none!important}
 .tx{
@@ -592,7 +596,7 @@ html.tx-timing-drag,html.tx-timing-drag *{-webkit-user-select:none!important;use
 .drawer-tab button{width:28px;height:28px;border-radius:14px;display:grid;place-items:center;color:var(--ink-dim)}
 .drawer-tab button:hover{background:var(--field-2)}
 .drawer-tab button.on{background:#D6E2F7;color:var(--now)}
-.drawer-body.nohelp .note:not(.operation-status){display:none}
+.drawer-body.nohelp .note:not(.operation-status,.cloud-audio .note){display:none}
 .drawer-body{width:252px;overflow-y:auto;min-height:0;background:#fff;border:1px solid var(--rule);border-radius:10px;padding-bottom:10px}
 
 /* ── typographic scale: 17 doc · 13 ui · 11 secondary · 9 label ─ */
@@ -1184,7 +1188,7 @@ export default function Transcriber() {
       if (current()) setAudioPreparation(p => p[key]?.id !== id ? p : ({ ...p, [key]: { ...p[key], ...patch } }));
     };
     return { current, report: (phase, pct) => update({ phase, pct }),
-      ready: () => update({ state: 'ready', pct: 100 }), failed: error => update({ state: 'failed', error: error.message }) };
+      ready: message => update({ state: 'ready', pct: 100, message }), failed: error => update({ state: 'failed', error: error.message }) };
   };
   const cancelAudioTask = () => {
     const task = audioTasks.current.current;
@@ -1368,7 +1372,7 @@ export default function Transcriber() {
     document.addEventListener('beforeinput', block, true);
     return () => document.removeEventListener('beforeinput', block, true);
   }, [sharedReadOnly]);
-  const storeSamples=(key,samples)=>cacheAudio(pcmStore.current,key,samples,{protectedKeys:new Set([audioTasks.current.current?.assetKey]),recoverable:k=>!!(fileStore.current.has(k)||history.current.media[k]?.pcm||history.current.media[k]?.iconik)});
+  const storeSamples=(key,samples)=>cacheAudio(pcmStore.current,key,samples,{protectedKeys:new Set([audioTasks.current.current?.assetKey]),recoverable:k=>!!(fileStore.current.has(k)||history.current.media[k]?.pcm||cloudIdentity(history.current.media[k]))});
   const localAudioJobs = useRef(new Map());
   const prepareLocalAudio = (key, file, progress) => {
     if (pcmStore.current.has(key)) return Promise.resolve(pcmStore.current.get(key));
@@ -1397,26 +1401,65 @@ export default function Transcriber() {
     record.promise = promise; localAudioJobs.current.set(key, record);
     return promise;
   };
-  const remoteAudioJobs = useRef(new Map());
-  const remoteSamples = (key, asset, progress) => {
-    const id = key + ':' + asset.iconik.proxyId, existing = remoteAudioJobs.current.get(id);
-    if (existing) {
-      if (progress) { existing.listeners.add(progress); progress(...existing.latest); }
+  const remoteAudioJobs = useRef(new Map()),audioFolder=useRef(null),audioOrigins=useRef(new Map());
+  useEffect(()=>{
+    for(const [key,record] of remoteAudioJobs.current){
+      if(!media[key]||record.url!==media[key].url)record.controller.abort();
+    }
+    for(const [key,url] of audioOrigins.current){
+      if(!media[key]||media[key].url!==url){
+        audioOrigins.current.delete(key);
+        pcmStore.current.delete(key);
+      }
+    }
+  },[media]);
+  const [folderName,setFolderName]=useState('');
+  const matchingCopy=useRef(null);
+  async function chooseAudioFolder(){
+    try{
+      const folder=await window.showDirectoryPicker({mode:'readwrite',id:'transcriber-audio'});
+      audioFolder.current=folder;setFolderName(folder.name);
+    }catch(error){if(error.name!=='AbortError')setToast('Could not open audio folder. Choose a writable folder.');}
+  }
+  const remoteSamples = (key,asset,progress,{local,server=false}={}) => {
+    const existing=remoteAudioJobs.current.get(key);
+    if(existing&&existing.url===asset.url){
+      if(progress)existing.listeners.add(progress);
       return existing.promise;
     }
-    const ui = beginPreparation(key), record = { listeners: new Set(progress ? [progress] : []), latest: ['Preparing Iconik audio', 0] };
-    const report = (phase, pct) => { ui.report(phase, pct); record.latest = [phase, pct]; record.listeners.forEach(fn => fn(phase, pct)); };
-    record.promise = Promise.resolve().then(() => iconikSamples(asset, report)).then(async samples => {
-      if (!ui.current()) throw new DOMException('Iconik source changed during preparation.', 'AbortError');
-      storeSamples(key,samples);
-      patchAsset(key, { duration: samples.length / 16000, audioError: null });
-      await maybePersistPcm(key, samples, ui.current);
-      ui.ready(); return samples;
-    }).catch(error => { ui.failed(error); throw error; }).finally(() => {
-      record.listeners.clear(); if (remoteAudioJobs.current.get(id) === record) remoteAudioJobs.current.delete(id);
+    existing?.controller.abort();
+    const controller=new AbortController(),ui=beginPreparation(key);
+    const record={url:asset.url,controller,listeners:new Set(progress?[progress]:[])};
+    const report=(phase,pct)=>{ui.report(phase,pct);record.listeners.forEach(fn=>fn(phase,pct));};
+    const current=()=>{
+      const now=history.current.media[key];
+      return ui.current()&&now&&now.url===asset.url&&cloudIdentity(now)===cloudIdentity(asset);
+    };
+    const task=audioTasks.current.current;
+    const cancel=()=>controller.abort();
+    task?.signal.addEventListener('abort',cancel,{once:true});
+    const folder=audioFolder.current,info=cloud.audioInfo(key,asset.url);
+    record.promise=prepareSerial.current(async()=>{
+      controller.signal.throwIfAborted();
+      if(!current())throw new DOMException('Media changed.','AbortError');
+      if(server)return {samples:await iconikSamples(asset,report,controller.signal),message:'Prepared on the server for this tab'};
+      return prepareCloudAudio({asset,info,folder,local,report,signal:controller.signal});
+    }).then(({samples,message})=>{
+      controller.signal.throwIfAborted();
+      if(!current())throw new DOMException('Source changed during preparation.','AbortError');
+      storeSamples(key,samples);audioOrigins.current.set(key,asset.url);
+      ui.ready(message);
+      return samples;
+    }).catch(error=>{
+      ui.failed(error.name==='AbortError'?Error('Preparation stopped.'):error);throw error;
+    }).finally(()=>{
+      task?.signal.removeEventListener('abort',cancel);
+      if(remoteAudioJobs.current.get(key)===record)remoteAudioJobs.current.delete(key);
     });
-    remoteAudioJobs.current.set(id, record); return record.promise;
+    remoteAudioJobs.current.set(key,record);
+    return record.promise;
   };
+  const prepareActive=options=>remoteSamples(activeAsset,cur,null,options).catch(()=>{});
 
   /**
    * Save decoded audio only when there is comfortable room for it. A cached
@@ -1442,6 +1485,12 @@ export default function Transcriber() {
    * may no longer be readable.
    */
   const getSamples = useCallback(async (key, onProgress) => {
+    const asset=media[key];
+    if(cloudIdentity(asset)&&!asset.sharedFile){
+      const matched=audioOrigins.current.has(key)&&audioOrigins.current.get(key)===asset.url&&pcmStore.current.has(key);
+      if(!matched&&!asset.url&&!asset.pcm)throw Error('Reconnect the source or choose a matching local copy in Transcribe.');
+      if(!matched&&asset.url)return remoteSamples(key,asset,onProgress);
+    }
     const cached = pcmStore.current.get(key);
     if (cached) { onProgress?.("Using decoded audio", 30); return cached; }
 
@@ -1453,19 +1502,6 @@ export default function Transcriber() {
       return f32;
     }
 
-    if (media[key]?.drive&&isDriveSource(media[key].url)) {
-      const url=media[key].url;
-      if(sourceSize(url)>64*1024**2)throw Error('For audio preparation use a Drive proxy up to 64 MiB or import a local file.');
-      const response=await fetch(url);
-      if(!response.ok)throw Error('Reconnect Drive before preparing audio.');
-      const samples=await extractAudio(await response.blob(),onProgress,true);
-      if(history.current.media[key]?.url!==url)throw Error('Source changed during audio preparation.');
-      storeSamples(key,samples);
-      return samples;
-    }
-    if (media[key]?.iconik) {
-      return remoteSamples(key, media[key], onProgress);
-    }
     const file = fileStore.current.get(key);
     if (!file) throw new Error(
       `"${media[key]?.name || "This asset"}" has no audio in this session. ` +
@@ -5137,6 +5173,27 @@ export default function Transcriber() {
 {drawer==='vet'&&<><div className="fld vet-ai-link"><button className="btn" onClick={()=>{setAi(a=>({...a,task:'subtitle_check',ctx:vetTrack,status:''}));setDrawer('ai');}}>Configure AI vet…</button></div><div className="ai-review-list" aria-label="Vet AI suggestions">{liveReviews.filter(f=>f.assetKey===activeAsset&&f.track===vetTrack&&f.kind==='cue').map(f=><div className="ai-review-item" key={f.reviewId}><b>{f.presetLabel}</b><p>{f.reason}</p><p>{f.suggestion}</p>{f.stale&&<p>Content changed. Run review again.</p>}<button className="btn sm" onClick={()=>{revealReview(f);setDrawer('vet');}}>Show cue</button>{f.suggestion!=null&&<button className="btn sm pri" aria-label="Apply suggestion" disabled={f.stale} onClick={()=>applyReview(f)}>Apply</button>}<button className="btn sm" onClick={()=>dismissReview(f)}>Dismiss</button></div>)}</div></>}
               {drawer === "transcribe" && (
                 <>
+                  {cloudIdentity(cur)&&!cur.sharedFile&&<div className="cloud-audio">
+                    <div className="ttl">Browser audio</div>
+                    <div className="note">{!cur.url?'Reconnect in Media Pool or use a matching local file or saved WAV for this session.':folderName?'Save and reuse WAV files in '+folderName+'. Choose this folder again after reopening.':'Prepare in this tab or save WAVs in a private folder (about 115 MB per hour).'}</div>
+                    <fieldset disabled={!!job||batchBusy||sharedReadOnly||audioPreparation[activeAsset]?.state==='preparing'}>
+                      {window.showDirectoryPicker?<button className="btn sm" onClick={chooseAudioFolder}>{folderName?'Change folder':'Choose audio folder'}</button>:<div className="note">For folder access use desktop Edge or Chrome.</div>}
+                      {folderName&&<button className="btn sm" onClick={()=>{audioFolder.current=null;setFolderName('');}}>Forget folder</button>}
+                      <button className="btn sm" disabled={!cur.url} onClick={()=>prepareActive()}>Prepare audio</button>
+                      <input type="file" hidden ref={matchingCopy} accept="audio/*,video/*" onChange={e=>{
+                        const local=e.target.files[0];e.target.value='';if(local)prepareActive({local});
+                      }}/>
+                      <button className="btn sm" title="Choose a saved WAV or a local file with the same start and duration"
+                        onClick={()=>matchingCopy.current.click()}>Use local copy</button>
+                    </fieldset>
+                    {audioPreparation[activeAsset]?.state==='preparing'&&!job&&<button className="btn sm" onClick={()=>remoteAudioJobs.current.get(activeAsset)?.controller.abort()}>Stop preparation</button>}
+                    {audioPreparation[activeAsset]?.state==='ready'&&pcmStore.current.has(activeAsset)&&audioOrigins.current.get(activeAsset)===cur.url&&<div role="status" className="note">{audioPreparation[activeAsset].message}</div>}
+                    {audioPreparation[activeAsset]?.state==='failed'&&cur.iconik&&cur.url&&!isDriveSource(cur.url)&&
+                      <button disabled={!!job||batchBusy||sharedReadOnly} className="btn sm" onClick={()=>{
+                        if(window.confirm('Download the full Iconik proxy to the app server for audio extraction? This uses server bandwidth and temporary storage.'))prepareActive({server:true});
+                      }}>Use server extraction…</button>}
+                    <div className="note">Cloud transcription sends audio to the selected provider through the app server. Choose Local to keep speech processing on this device.</div>
+                  </div>}
                   <fieldset disabled={batchBusy||!!job} style={{border:0,padding:0,margin:0,minWidth:0}}><div className="ttl">Engine</div>
                   <div className="fld">
                     <div className="segbtn">

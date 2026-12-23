@@ -22,6 +22,16 @@ try {
     `});
   });
   await page.route('https://apis.google.com/js/api.js',r=>r.fulfill({contentType:'text/javascript',body:'window.gapi={load:(api,o)=>o.callback()}'}));
+  for(const width of [375,1366]){
+    await page.setViewportSize({width,height:900});
+    for(const path of ['/about','/privacy','/terms']){
+      await page.goto(env.APP_ORIGIN+path);
+      await expect(page.locator('h1')).toBeVisible();
+      await expect(page.locator('footer a[href^="mailto:"]')).toHaveCount(1);
+      expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+      if(process.env.PUBLIC_PREVIEW)await page.screenshot({path:process.env.PUBLIC_PREVIEW+path+'-'+width+'.png',fullPage:true});
+    }
+  }
   await page.goto(env.APP_ORIGIN);
   expect(googleLoads).toBe(0);
   await expect(page.getByLabel('Workspace password')).toBeVisible();
