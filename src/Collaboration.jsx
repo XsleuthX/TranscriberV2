@@ -65,10 +65,19 @@ function ConflictReview({conflict,resolve,onBackup}){
 
 export default function Collaboration({ proxyRequest, collaboration: c, media, fileFor, onUploaded, onBackup }) {
   const [open, setOpen] = useState(false), [message, setMessage] = useState('');
-  useEffect(()=>{if(proxyRequest)setOpen(true);},[proxyRequest]);
+  const [mediaOpen,setMediaOpen]=useState(false);
+  const mediaTrigger=useRef(null);
+  const sharing=mediaOpen&&c.target&&canEdit(c.role);
+  useEffect(()=>{if(proxyRequest){setOpen(true);setMediaOpen(true);}},[proxyRequest]);
   const panel = useRef(null), trigger = useRef(null);
-  useEffect(() => { if (open) panel.current?.querySelector('button')?.focus(); }, [open]);
-  const close = () => { setOpen(false); trigger.current?.focus(); };
+  useEffect(() => {
+    if(open)panel.current?.querySelector('button')?.focus();
+  }, [open,sharing]);
+  const close = () => {
+    setMediaOpen(false);
+    if(sharing){requestAnimationFrame(()=>mediaTrigger.current?.focus());return;}
+    setOpen(false);trigger.current?.focus();
+  };
   const copy = async value => { try { await navigator.clipboard.writeText(value); setMessage('Link copied.'); } catch { setMessage('Select and copy the link below.'); } };
   const link = (label, value) => value && <label className="collab-link">{label}<span><input aria-label={label} value={value} readOnly onFocus={e => e.target.select()} /><button onClick={() => copy(value)}>Copy</button></span></label>;
   return <>
@@ -76,7 +85,7 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
     {c.target && <span className="collab-status" role="status">{c.status}</span>}
     {(c.error || c.conflict) && !open && <button className="btn sm collab-alert" onClick={() => setOpen(true)}>Review sync issue</button>}
     {open && <div className="collab-shade" onMouseDown={e => { if (e.target === e.currentTarget) close(); }}>
-      <section ref={panel} className="collab-panel" role="dialog" aria-modal="true" aria-label="Project collaboration" onKeyDown={event => {
+      <section ref={panel} className="collab-panel" role="dialog" aria-modal="true" aria-label={sharing?"Share Media":"Project collaboration"} onKeyDown={event => {
         if (event.key === 'Escape') { event.stopPropagation(); close(); }
         if (event.key === 'Tab') {
           const controls = [...panel.current.querySelectorAll('summary, button:not(:disabled), input:not(:disabled)')].filter(el=>el.getClientRects().length);
@@ -85,6 +94,23 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
           if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
         }
       }}>
+        {sharing?<div className="share-media-dialog">
+          <header><h2>Share Media</h2><button onClick={close} aria-label="Close Share Media">×</button></header>
+          <p>Upload a smaller proxy or the original file for everyone with a project link. A proxy requires uploading the source once for conversion.</p>
+          <p>Shared uploads replace direct playback and use server bandwidth. Leave Iconik or Drive files linked for direct playback with individual accounts.</p>
+          {c.error&&<p className="collab-alert" role="alert">{c.error}</p>}
+          {!Object.keys(media).length&&<p>Add media to your project first.</p>}
+            {Object.entries(media).map(([id,asset])=><div className="collab-media" key={id}>
+              <span>{asset.name}<small>{asset.sharedFile?(asset.sharedFile.proxy?'Shared proxy':'Shared original'):asset.iconik?'Iconik · individual access':asset.drive?'Drive · individual access':'Local / reconnect required'}</small></span>
+              {[true,false].map(proxy=><label className="collab-upload" key={String(proxy)}>{c.busy?'Working…':proxy?'Upload proxy':'Upload media'}
+                <input aria-label={(proxy?'Upload proxy for ':'Upload shared media for ')+asset.name} type="file" accept="video/mp4,video/webm,video/quicktime,audio/*" disabled={c.busy||!c.ready}
+                  onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)c.upload(file,id,onUploaded,proxy);}}/></label>)}
+              {fileFor(id)&&<button disabled={c.busy} onClick={()=>c.upload(fileFor(id),id,onUploaded,true)}>Share linked proxy</button>}
+              {fileFor(id)&&<button disabled={c.busy} onClick={()=>c.upload(fileFor(id),id,onUploaded)}>Share linked file</button>}
+            </div>)}
+
+          <button className="collab-primary" onClick={close}>Done</button>
+        </div>:<>
         <header><h2>Project collaboration</h2><button onClick={close} aria-label="Close collaboration">×</button></header>
         <p>{c.target ? c.status : 'Create a shared copy of this project. Teammates use your workspace sign-in and a project link.'}</p>
         <label>Your display name<input aria-label="Your display name" maxLength={60} value={c.name} onChange={e => c.setName(e.target.value)} /></label>
@@ -113,24 +139,15 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
                 <button disabled={c.busy||!!c.conflict} onClick={()=>c.restore(v.revision)}>Restore</button></div>)}
             </div>}
           </>}
-          {canEdit(c.role) && <>
-            <h3>Shared media</h3>
-            <p>Project links include media references. Share each asset and proxy in Iconik, or share the Drive file with downloads enabled. Teammates connect their own accounts when they open the project. A shared upload overrides the cloud link and uses server bandwidth.</p>
-            {Object.entries(media).map(([id,asset])=><div className="collab-media" key={id}>
-              <span>{asset.name}<small>{asset.sharedFile?(asset.sharedFile.proxy?'Shared proxy':'Shared original'):asset.iconik?'Iconik · individual access':asset.drive?'Drive · individual access':'Local / reconnect required'}</small></span>
-              {[true,false].map(proxy=><label className="collab-upload" key={String(proxy)}>{c.busy?'Working…':proxy?'Upload proxy':'Upload media'}
-                <input aria-label={(proxy?'Upload proxy for ':'Upload shared media for ')+asset.name} type="file" accept="video/mp4,video/webm,video/quicktime,audio/*" disabled={c.busy||!c.ready}
-                  onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)c.upload(file,id,onUploaded,proxy);}}/></label>)}
-              {fileFor(id)&&<button disabled={c.busy} onClick={()=>c.upload(fileFor(id),id,onUploaded,true)}>Share linked proxy</button>}
-              {fileFor(id)&&<button disabled={c.busy} onClick={()=>c.upload(fileFor(id),id,onUploaded)}>Share linked file</button>}
-            </div>)}
-          </>}
+          {canEdit(c.role)&&<button ref={mediaTrigger} className="collab-primary" onClick={()=>setMediaOpen(true)}
+            aria-haspopup="dialog">Share Media</button>}
           {c.role==='reviewer'&&<p>You can comment and reply. Ask the owner for an editor link to change the project.</p>}
           {c.role === 'viewer' && <p>You have view-only access. Playback, navigation and exports are available. Ask the owner for an editor link to change the project.</p>}
           <p><small>Leave a text field to share your edit. Incoming changes reset Undo history to protect teammates’ edits. Keep this tab open until changes are shared.</small></p>
           <button onClick={c.local}>Return to my local project</button>
         </>}
         {message && <p role="status">{message}</p>}
+        </>}
       </section>
     </div>}
   </>;

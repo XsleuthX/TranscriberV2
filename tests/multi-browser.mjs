@@ -45,7 +45,10 @@ try {
   await expect(subs).toHaveCount(4);
   const drag=async(el,dx)=>{
     const box=await el.boundingBox(),x=box.x+box.width/2,y=box.y+box.height/2;
-    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y,{steps:10});await page.mouse.up();
+    await page.mouse.move(x,y);await page.mouse.down();await page.mouse.move(x+dx,y,{steps:10});
+    expect(await page.evaluate(()=>document.documentElement.classList.contains('tx-timing-drag')&&!getSelection().toString())).toBe(true);
+    await page.mouse.up();
+    expect(await page.evaluate(()=>document.documentElement.classList.contains('tx-timing-drag'))).toBe(false);
   };
   // Deleting the middle shot leaves a real gap. Test the lane context
   // menu, its Undo boundary and a separate magnetic move into the gap.

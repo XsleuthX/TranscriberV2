@@ -108,12 +108,21 @@ try {
   await a.unroute('**/api/collaboration/**'); await synced(a);
   await expect(cue(b,0)).toHaveText('Recovered after reload');
   // Uploaded footage plays from the durable store in a viewer's browser.
-  await open(a); await a.getByLabel('Upload shared media for Interview').setInputFiles(movie);
-  await expect(a.getByText('Shared original',{exact:true})).toBeVisible(); await close(a); await synced(a);
+  await open(a);
+  await expect(a.locator('.collab-media')).toHaveCount(0);
+  const shareMedia=a.getByRole('button',{name:'Share Media',exact:true});
+  await shareMedia.click();
+  await expect(a.getByRole('dialog',{name:'Share Media'})).toBeVisible();
+  await a.getByLabel('Upload shared media for Interview').setInputFiles(movie);
+  await expect(a.getByText('Shared original',{exact:true})).toBeVisible();
+  await a.keyboard.press('Escape');
+  await expect(shareMedia).toBeFocused();
+  await close(a); await synced(a);
   await expect.poll(() => v.locator('.viewer video').evaluate(video => video.readyState)).toBeGreaterThanOrEqual(2);
   await expect(v.locator('.viewer video')).toHaveJSProperty('videoWidth',160);
-  await open(a); await a.getByLabel('Upload proxy for Interview').setInputFiles(movie);
+  await open(a); await shareMedia.click(); await a.getByLabel('Upload proxy for Interview').setInputFiles(movie);
   await expect(a.getByText('Shared proxy',{exact:true})).toBeVisible();
+  await a.getByRole('dialog',{name:'Share Media'}).getByText('Done',{exact:true}).click();
   await expect(a.locator('.collab-sync').first()).toContainText('WebSocket');
   await close(a);await synced(a);
   await expect.poll(()=>v.locator('.viewer video').evaluate(video=>video.readyState)).toBeGreaterThanOrEqual(2);

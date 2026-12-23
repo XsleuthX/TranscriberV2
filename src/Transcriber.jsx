@@ -499,6 +499,8 @@ const groupOf = (doc, id) => {
 const CSS = `
 @import url('https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Source+Serif+4:opsz,wght@8..60,400;8..60,600&family=JetBrains+Mono:wght@400;500;700&display=swap');
 .tx *{box-sizing:border-box}
+.tx :is(.pill:not(.on),.tllane,.tlruler,.vscrub,.mtlclip,.tlh,.tlmark,.cut-resize,.tcfloat-h),
+html.tx-timing-drag,html.tx-timing-drag *{-webkit-user-select:none!important;user-select:none!important}
 .tx{
   /* the desk the page sits on */
   --field:#F1F3F0; --field-2:#E7E9E4; --field-3:#DADDD6;
@@ -1047,6 +1049,25 @@ export default function Transcriber() {
    * Story rows and the Timeline are project-scoped: they span every
    * asset and must survive a source switch untouched.
    */
+  useEffect(()=>{
+    // Keep native selection for typed timecodes, captions and transcript text.
+    // Block selection across the entire page only while a timing drag is active.
+    const root=document.documentElement;
+    const end=()=>root.classList.remove('tx-timing-drag');
+    const prevent=e=>{if(root.classList.contains('tx-timing-drag'))e.preventDefault();};
+    const start=e=>{
+      end();
+      if(e.button!==0||e.target.closest('input,textarea,button,select,[contenteditable=true]')||
+        !e.target.closest('.tx :is(.pill:not(.on),.tllane,.vscrub,.mtlclip,[data-track-id],.cut-resize,.tcfloat-h,.tlruler)'))return;
+      e.preventDefault();
+      if(document.activeElement?.matches('input,textarea,[contenteditable=true]'))document.activeElement.blur();
+      window.getSelection()?.removeAllRanges();
+      root.classList.add('tx-timing-drag');
+    };
+    const handlers={mousedown:start,mouseup:end,pointerup:end,pointercancel:end,blur:end,pagehide:end,selectstart:prevent};
+    for(const [event,fn] of Object.entries(handlers))window.addEventListener(event,fn,event!=='blur');
+    return ()=>{end();for(const [event,fn] of Object.entries(handlers))window.removeEventListener(event,fn,event!=='blur');};
+  },[]);
   const { doc: documentState, update: updateDocument, history } = useDocumentHistory(() => {
     const w1 = buildDemoWords();
     const w2 = buildSecondWords();
@@ -1432,9 +1453,9 @@ export default function Transcriber() {
       return f32;
     }
 
-    if (media[key]?.drive&&sourceSize(media[key].url)&&(!media[key].iconik||cloud.status[key]?.kind==='drive')) {
+    if (media[key]?.drive&&isDriveSource(media[key].url)) {
       const url=media[key].url;
-      if(sourceSize(url)>64*1024**2)throw Error('For audio preparation use a Drive proxy below 64 MiB or import a local file.');
+      if(sourceSize(url)>64*1024**2)throw Error('For audio preparation use a Drive proxy up to 64 MiB or import a local file.');
       const response=await fetch(url);
       if(!response.ok)throw Error('Reconnect Drive before preparing audio.');
       const samples=await extractAudio(await response.blob(),onProgress,true);
@@ -6547,7 +6568,10 @@ async function extractAudio(file, onProgress, browserOnly=false) {
 
   if (!file.size) throw new Error('This media file is empty.');
   // Large MP4s must not be decoded as a single multi-gigabyte ArrayBuffer.
-  if (file.size > 64 * 1024 * 1024) return serverSamples(file, onProgress);
+  if (file.size > 64 * 1024 * 1024) {
+    if(browserOnly)throw Error('Use a Drive proxy up to 64 MiB for browser audio preparation.');
+    return serverSamples(file, onProgress);
+  }
   const buf = await readMedia(file, onProgress);
 
   const Ctx = window.AudioContext || window.webkitAudioContext;
@@ -6575,7 +6599,7 @@ async function extractAudio(file, onProgress, browserOnly=false) {
 }
 
 /**
- * Audio is decoded ONCE, at import, and kept as 16 kHz mono samples.
+ * Audio is decoded at import or on demand and cached as 16 kHz mono samples.
  *
  * Everything downstream — transcription, alignment, chunk planning, the
  * silence map — works from these samples, so nothing ever has to touch the
@@ -7019,7 +7043,7 @@ function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shar
                 </label>
               ) : source === "iconik" ? <IconikImport media={media} readOnly={readOnly} onSignedIn={cloud.resumeIconik} reconnect={media[reconnect]?.iconik} onImport={onIconik} />
               : source==='drive'?<DriveImport media={media} readOnly={readOnly} selected={media[reconnect]?.iconik?reconnect:''}
-                onResume={cloud.resumeDrive} onSelect={onDrive}/>
+                onResume={cloud.resumeDrive} onDisconnect={cloud.detachDrive} onSelect={onDrive}/>
               : (
                 <button className="btn pri" disabled={readOnly} onClick={openProxy}>Open project sharing</button>
               )}
@@ -7552,6 +7576,7 @@ function TimePill({ value, onChange, onSeek }) {
   const drag = useRef(null);
 
   const down = (e) => {
+    if(e.button!==0)return;
     e.stopPropagation();
     drag.current = { x: e.clientX, v: value, moved: false };
     const move = (ev) => {
@@ -7665,7 +7690,7 @@ function TimelineMode({
   };
 
   const laneDown = (e) => {
-    if (e.target.closest(".tlclip")) return;
+    if (e.button!==0||e.target.closest(".tlclip")) return;
     const start = snap(xToTime(e.clientX));
     setSelClip(null);
     seek(start);                       // scrub on press
@@ -7688,6 +7713,7 @@ function TimelineMode({
   };
 
   const clipDown = (e, clip, edge) => {
+    if(e.button!==0)return;
     e.stopPropagation();
     setSelClip(clip.id);
     const t0 = xToTime(e.clientX);
@@ -7750,6 +7776,7 @@ function TimelineMode({
                   <div key={edge} className={`tlmark ${edge}`} style={{ left: tlSel[edge] * pxPerSec }}
                     title={`Drag to move ${edge === "start" ? "In" : "Out"}`}
                     onMouseDown={(ev) => {
+                      if(ev.button!==0)return;
                       ev.stopPropagation();
                       seek(tlSel[edge]);
                       const move = (m) => {

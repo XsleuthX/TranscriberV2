@@ -2,7 +2,7 @@ import React,{useEffect,useRef,useState} from 'react';
 import {iconikRequest} from './IconikImport.jsx';
 import DriveSetup from './DriveSetup.jsx';
 import {driveCacheState,bufferDriveClip} from './cloud-media.js';
-import {driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive,sourceSize} from './cloud-media.js';
+import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive,sourceSize} from './cloud-media.js';
 
 export function DrivePlayback({videoRef,url}){
   const [open,setOpen]=useState(false);
@@ -148,7 +148,18 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       if(m.iconik&&!m.sharedFile&&(!onlyMissing||!m.url))await connect(key);
     }
   }
-  return {connect,status,failed,resumeDrive,resumeIconik};
+  function detachDrive(){
+    disconnectDrive();
+    for(const [key,entry] of entries.current){
+      if(entry.kind!=='drive')continue;
+      entries.current.delete(key);
+      const asset=history.current.media[key];
+      if(!asset||asset.sharedFile||cloudIdentity(asset)!==entry.identity)continue;
+      patchAsset(key,{url:null,offline:true});
+      show(key,{label:'Reconnect'});
+    }
+  }
+  return {connect,status,failed,resumeDrive,resumeIconik,detachDrive};
 }
 
 // Local guidance only. Invitations contain provider IDs, never the owner's
@@ -188,7 +199,7 @@ export function ProjectAccess({media,cloud,source}){
   </div>;
 }
 
-export function DriveImport({onSelect,onResume,media,selected,readOnly}){
+export function DriveImport({onSelect,onResume,onDisconnect,media,selected,readOnly}){
   const [state,setState]=useState('loading'),[message,setMessage]=useState('');
   const [backup,setBackup]=useState(selected||'');
   const [attempt,retry]=useState(0);
@@ -218,17 +229,19 @@ export function DriveImport({onSelect,onResume,media,selected,readOnly}){
     try{await fn();}catch(e){setMessage(e.message);}
     finally{setState(driveReady()?'ready':'login');}
   };
+  async function connect(){
+    await signInDrive();
+    await onResume();
+    setMessage('Drive connected. Choose a file or reopen a shared file to grant access.');
+  }
   return <div className="cloud-form">
-    <p>Use your own Google account. Select the same shared file if Drive asks for access.</p>
+    <p>Choose a Google account to open files in Drive. Transcriber requests access only to files you select. Your workspace sign-in stays the same.</p>
     {state==='loading'&&<span>Preparing Google Drive…</span>}
     {state==='error'&&<>
       <div role="alert" className="drive-issue">{message}</div>
       <button type="button" className="btn pri" onClick={reload}>Retry connection</button>
     </>}
-    {state==='login'&&<button className="btn pri" onClick={()=>run(async()=>{
-      await signInDrive();await onResume();
-      setMessage('Signed in. Select a file to grant access if needed.');
-    })}>Sign in to Google Drive</button>}
+    {state==='login'&&<button className="btn pri" onClick={()=>run(connect)}>Sign in to Google Drive</button>}
     {state==='ready'&&<>
       {!readOnly&&<label>Use this file as
         <select value={backup} onChange={e=>setBackup(e.target.value)}>
@@ -244,6 +257,12 @@ export function DriveImport({onSelect,onResume,media,selected,readOnly}){
           throw Error('Choose a Drive file already linked to this project.');
         await onSelect(id,readOnly?'':backup);setMessage('Source connected.');
       })}>Choose from Google Drive</button>
+      <div style={{display:'flex',gap:10,flexWrap:'wrap'}}>
+        <button className="btn sm" onClick={()=>run(connect)}>Switch Google account</button>
+        <button className="btn sm" onClick={()=>{
+          onDisconnect();setState('login');setMessage('Drive disconnected in this tab. Project references are kept.');
+        }}>Disconnect Drive</button>
+      </div>
     </>}
     {state==='busy'&&<span>Connecting…</span>}
     {state!=='error'&&message&&<span role="status">{message}</span>}

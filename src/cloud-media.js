@@ -210,18 +210,37 @@ export function prepareDrive(settings){
   return google??=loadGoogle().catch(e=>{google=null;throw e;});
 }
 export const driveReady=()=>grant&&Date.now()<grant.until-10000;
+const driveScope='https://www.googleapis.com/auth/drive.file';
+export function disconnectDrive(){
+  grant=null;
+  for(const [path,source] of sources)if(source.drive)forgetSource(path);
+}
+function driveSignInError(code){
+  switch(code){
+    case 'popup_closed':return 'Sign-in cancelled. Choose a Google account to connect Drive.';
+    case 'popup_failed_to_open':return 'Allow pop-ups for Transcriber, then try Google Drive again.';
+    case 'access_denied':case 'org_internal':case 'admin_policy_enforced':
+      return 'Drive access was declined or restricted. Try another Google account or ask the host to check the Google app audience and your organization’s policies.';
+    case 'invalid_client':case 'unauthorized_client':case 'origin_mismatch':
+      return 'Google rejected the app configuration. Ask the host to check the web client ID and authorized origin for '+location.origin+'.';
+    default:return 'Could not connect Google Drive. Try signing in again.';
+  }
+}
 export function signInDrive(){
   return new Promise((resolve,reject)=>{
     const client=window.google.accounts.oauth2.initTokenClient({
-      client_id:config.clientId,scope:'https://www.googleapis.com/auth/drive.file',include_granted_scopes:false,
+      client_id:config.clientId,scope:driveScope,include_granted_scopes:false,
       callback:r=>{
-        if(!r.access_token)return reject(Error('Drive permission was not granted.'));
+        if(r.error||!r.access_token||!(Number(r.expires_in)>10))return reject(Error(driveSignInError(r.error)));
+        if(r.scope&&!r.scope.split(/\s+/).includes(driveScope))
+          return reject(Error('Allow access to files selected in Google Drive to continue.'));
+        disconnectDrive();
         grant={token:r.access_token,until:Date.now()+Number(r.expires_in)*1000};
         resolve();
       },
-      error_callback:()=>reject(Error('Google sign-in closed. Allow pop-ups and try again.'))
+      error_callback:e=>reject(Error(driveSignInError(e?.type)))
     });
-    client.requestAccessToken({prompt:''});
+    client.requestAccessToken({prompt:'select_account'});
   });
 }
 export function pickDrive(){
@@ -245,17 +264,25 @@ function authorization(){
 export async function driveSource(id,fail){
   if(!/^[a-zA-Z0-9_-]{1,200}$/.test(id))throw Error('Invalid Google Drive file.');
   const base='https://www.googleapis.com/drive/v3/files/'+id+'?supportsAllDrives=true';
+  const account=grant;
   const res=await fetch(base+'&fields=id,name,mimeType,size,capabilities(canDownload)',{
     headers:authorization(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+  if(account!==grant)throw Error('Drive account changed. Choose the file again.');
   if(res.status===401)grant=null;
   if(!res.ok)throw Error(res.status===429?'Drive is busy. Retry later.':'Select the same file in Google Drive and check your access.');
   const info=await res.json();
+  if(account!==grant)throw Error('Drive account changed. Choose the file again.');
   if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
   if(!/^(video\/(mp4|webm)|audio\/(mp4|mpeg|wav))$/.test(info.mimeType))throw Error('Select an MP4, WebM or supported audio file.');
   const url=await cached({drive:true,ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
-    try{return await readRange(base+'&alt=media',a,b,authorization());}
+    if(account!==grant)throw Error('Reconnect to Google Drive.');
+    try{
+      const bytes=await readRange(base+'&alt=media',a,b,authorization());
+      if(account!==grant)throw Error('Google account changed.');
+      return bytes;
+    }
     catch(e){
-      if(e.status===401)grant=null;
+      if(e.status===401&&account===grant)grant=null;
       if(e.status===403||e.status===429)throw Error('Check Drive access and quota. Retry later.');
       throw Error('Drive playback interrupted. Reconnect in Media Pool.');
     }

@@ -253,6 +253,39 @@ try{
   for(const n of (process.env.CLOUD_COUNTS||'5,10').split(',').map(Number).filter(n=>n>0)){
     for(const kind of heavy?['local','iconik','drive']:delay?['drive']:['iconik','drive'])await exercise(n,kind);
   }
+  if(!heavy&&!delay){
+    // Decode a real AAC track via the Drive worker, intercept the outgoing
+    // transcription locally and make sure no camera file was uploaded.
+    const drivePage=await pageFor(await project('drive'),1);
+    let mediaUploads=0,wav;
+    await drivePage.route('**/api/keys',route=>route.fulfill({json:{openai:true}}));
+    await drivePage.route('**/api/media/**',route=>{mediaUploads++;return route.abort();});
+    await drivePage.route('**/api/transcribe',route=>{
+      wav=route.request().postDataBuffer();
+      return route.fulfill({json:{text:'Audio check',words:[{word:'Audio',start:0,end:1},{word:'check',start:1,end:2}],segments:[{text:'Audio check',start:0,end:2}]}});
+    });
+    await drivePage.reload();
+    await expect(drivePage.locator('.docname')).toHaveValue('Media test');
+    await driveLogin(drivePage);
+    await btn(drivePage,'Done').click();
+    await ready(drivePage);
+    await drivePage.locator('.drawer-tab button[title="Transcribe"]').click();
+    await btn(drivePage,'Transcribe → Sub A').click();
+    await expect.poll(()=>!!wav,{timeout:16000}).toBe(true);
+    assert.equal(wav.toString('ascii',0,4),'RIFF');
+    assert.equal(wav.readUInt16LE(22),1);
+    assert.equal(wav.readUInt32LE(24),16000);
+    assert.equal(wav.readUInt16LE(34),16);
+    assert.ok(wav.length>23*32000&&wav.subarray(44).some(b=>b!==0));
+    assert.equal(mediaUploads,0);
+    await drivePage.getByTitle('Open Media Pool',{exact:true}).first().click();
+    await btn(drivePage,'Google Drive').click();
+    await btn(drivePage,'Disconnect Drive').click();
+    await btn(drivePage,'Done').click();
+    await expect(drivePage.locator('.viewer video')).toHaveCount(0);
+    await drivePage.context().close();
+    console.log('Drive AAC to mono 16 kHz WAV, no server extraction upload, disconnect passed.');
+  }
   const p=await pageFor(origin,0);
   await p.getByTitle('Open Media Pool',{exact:true}).first().click();await btn(p,'Iconik').click();
   await p.getByLabel('Iconik asset link').fill(assetId);

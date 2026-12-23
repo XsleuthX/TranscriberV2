@@ -32,3 +32,9 @@ body:has(.tx .collab-shade,.tx .ovl) .team-overlay{display:none}
 .tx .shared-playback{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
 .tx .project-access{max-height:24vh;overflow:auto;overflow-wrap:anywhere}
 .tx .project-access button{margin-top:5px}
+
+.share-media-dialog .collab-media{flex-wrap:wrap;gap:6px;padding:14px 0}
+.share-media-dialog .collab-media>span{flex:1 1 175px;font-weight:500}
+.share-media-dialog .collab-media small{font-weight:400}
+.share-media-dialog .collab-media .collab-upload{position:relative}
+.share-media-dialog>.collab-primary{display:block;margin:12px 0 0 auto}

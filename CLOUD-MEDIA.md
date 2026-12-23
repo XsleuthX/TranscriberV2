@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.3.4
+# Direct media playback in Transcriber v10.3.5
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -81,6 +81,16 @@ its recipient in browser network tools. Treat it as confidential until expiry.
 
 ## Google Drive
 
+Sign in to the hosted workspace with the Transcriber password. Google sign-in
+starts only when you choose **Media Pool → Google Drive → Sign in to Google Drive**.
+The app requests `drive.file` for files you select through Google Picker.
+**Switch Google account** rechecks access with a different account.
+**Disconnect Drive** ends the connection in this tab and retains project links.
+Neither action signs you out of Transcriber or changes file sharing permissions.
+While the Google project is in External testing, only listed testers can authorize
+Drive. The Google project owner controls the audience separately from app releases.
+
+
 On a trusted Windows PC, use **Start Live Test.cmd** or **Start Transcriber.cmd**.
 Keep that launcher open. In **Media Pool → Google Drive**, enter the web client ID,
 numeric project number and restricted Google Picker API key from the same Google
@@ -161,13 +171,24 @@ No provider failure silently switches to a paid hosted relay.
 a proxy or original makes the hosted file the shared playback source and
 uses server storage and bandwidth. Use local relinking for an offline copy.
 
-Local files over 64 MiB can be previewed without a transcription upload.
-An audio task such as transcription or alignment may send the file to
-the server for extraction. Iconik audio preparation
-downloads the proxy to the app server and returns decoded audio on demand.
-Drive audio preparation uses local browser decoding for files up to 64 MiB.
-For larger files, use a smaller copy or import locally. AI and transcription
-requests still use the selected provider. No hosted plan change is included.
+### Audio extraction and hosted uploads
+
+For transcription and alignment, Transcriber reuses cached 16 kHz mono
+samples when available. Ordinary playback does not require server extraction.
+
+- **Local** files up to 64 MiB are normally decoded in the browser at import.
+  Larger files wait until audio is needed. Large files and unsupported browser
+  formats can go to the app server in chunks for FFmpeg extraction.
+- **Iconik** uses the selected proxy. On demand the server downloads the full
+  proxy to temporary storage, runs FFmpeg and sends the samples to the browser.
+  This consumes server resources even when playback goes directly to storage.
+- **Google Drive**, including an active Drive backup, decodes files up to 64 MiB
+  in the browser without uploading video for extraction. For larger files or
+  unsupported codecs use a smaller compatible proxy or import a local copy.
+
+Cloud transcription sends audio chunks through the app to the selected provider.
+**Share project → Share Media** lets owners and editors upload media or create
+a shared proxy. These optional uploads use server storage and playback bandwidth.
 
 ### Smooth preview
 
