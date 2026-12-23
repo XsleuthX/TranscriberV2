@@ -1,5 +1,6 @@
 // Script-free public information. No session, app bundle or provider SDK.
-const contact='<a href="mailto:bianhe91@gmail.com">bianhe91@gmail.com</a>';
+const supportEmail='transcriber.x.support@gmail.com';
+const contact=`<a href="mailto:${supportEmail}">${supportEmail}</a>`;
 export const publicLinks='<a href="/about">About</a><a href="/privacy">Privacy policy</a><a href="/terms">Terms of service</a>';
 
 const waveform=Array.from({length:96},(_,i)=>{

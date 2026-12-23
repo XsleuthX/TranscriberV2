@@ -35,7 +35,13 @@ test('hosted app gates files and APIs, signs in, rejects foreign origins, then s
     assert.equal(response.status,200);
     assert.equal(response.headers.get('set-cookie'),null);
     const html=await response.text();
-    assert.match(html,/mailto:/);assert.match(html,/href="\/privacy"/);
+    const contacts=[...html.matchAll(/<a href="mailto:([^"]+)">([^<]+)<\/a>/g)];
+    assert.equal(contacts.length,page==='/about'?1:page==='/privacy'?3:2);
+    for(const [,address,label] of contacts){
+      assert.equal(address,'transcriber.x.support@gmail.com');
+      assert.equal(label,address);
+    }
+    assert.match(html,/href="\/privacy"/);
     assert.doesNotMatch(html,/Workspace password|<script|\/api\//);
     assert.equal((await fetch(base+page,{method:'HEAD'})).headers.get('content-length'),String(Buffer.byteLength(html)));
   }
