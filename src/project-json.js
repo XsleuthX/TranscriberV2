@@ -1,3 +1,4 @@
+import {sharedDriveReference} from './drive-sharing.js';
 import { safeReferences } from './production-script.js';
 import { emptyVet, validVet } from './subtitle-vet.js';
 import { emptyDiscussion, validateDiscussion } from './collaboration-activity.js';
@@ -82,7 +83,7 @@ export function importProjectJSON(text) {
     asset.url = null; asset.offline = true;
     if(asset.drive!=null){
       if(!object(asset.drive)||typeof asset.drive.id!=='string'||!/^[a-zA-Z0-9_-]{1,200}$/.test(asset.drive.id))fail('Invalid Drive identity.');
-      asset.drive={id:asset.drive.id};
+      asset.drive=sharedDriveReference(asset.drive);
     }
     if (asset.iconik) {
       if (!object(asset.iconik) || typeof asset.iconik.assetId !== 'string') fail('Invalid Iconik identity.');

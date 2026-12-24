@@ -1,10 +1,11 @@
+import {sharedDriveReference} from './drive-sharing.js';
 // JSON-only project data. Playback handles, decoded audio and personal view
 // preferences stay on each device; uploaded media travels by durable identity.
 export function sharedDocument(doc, settings) {
   const media = Object.fromEntries(Object.entries(doc.media).map(([id, asset]) => {
     const copy = { ...asset };
     for (const key of ['url', 'pcm', 'pcmRate', 'offline', 'audioError']) delete copy[key];
-    if (copy.drive) copy.drive={id:copy.drive.id};
+    if (copy.drive) copy.drive=sharedDriveReference(copy.drive);
     if (copy.iconik) copy.iconik = { assetId: copy.iconik.assetId, proxyId: copy.iconik.proxyId };
     return [id, copy];
   }));

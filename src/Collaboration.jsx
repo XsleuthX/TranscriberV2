@@ -1,3 +1,4 @@
+import DriveSharing from './DriveSharing.jsx';
 import {canEdit} from './project-delta.js';
 import React, { useEffect, useRef, useState } from 'react';
 import { WORKSPACE_NAMES } from './collaboration-activity.js';
@@ -63,8 +64,9 @@ function ConflictReview({conflict,resolve,onBackup}){
   </section>;
 }
 
-export default function Collaboration({ proxyRequest, collaboration: c, media, fileFor, onUploaded, onBackup }) {
+export default function Collaboration({ proxyRequest, collaboration: c, media, fileFor, onUploaded, onBackup, openDrive, onDriveAccess }) {
   const [open, setOpen] = useState(false), [message, setMessage] = useState('');
+  const [driveBusy,setDriveBusy]=useState(false);
   const [mediaOpen,setMediaOpen]=useState(false);
   const mediaTrigger=useRef(null);
   const sharing=mediaOpen&&c.target&&canEdit(c.role);
@@ -74,6 +76,7 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
     if(open)panel.current?.querySelector('button')?.focus();
   }, [open,sharing]);
   const close = () => {
+    if(driveBusy)return;
     setMediaOpen(false);
     if(sharing){requestAnimationFrame(()=>mediaTrigger.current?.focus());return;}
     setOpen(false);trigger.current?.focus();
@@ -97,11 +100,11 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
         {sharing?<div className="share-media-dialog">
           <header><h2>Share Media</h2><button onClick={close} aria-label="Close Share Media">×</button></header>
           <p>Upload a smaller proxy or the original file for everyone with a project link. A proxy requires uploading the source once for conversion.</p>
-          <p>Shared uploads replace direct playback and use server bandwidth. Leave Iconik or Drive files linked for direct playback with individual accounts.</p>
+          <p>Shared uploads replace direct playback and use server bandwidth. Manage Google Drive guest playback from Project collaboration.</p>
           {c.error&&<p className="collab-alert" role="alert">{c.error}</p>}
           {!Object.keys(media).length&&<p>Add media to your project first.</p>}
             {Object.entries(media).map(([id,asset])=><div className="collab-media" key={id}>
-              <span>{asset.name}<small>{asset.sharedFile?(asset.sharedFile.proxy?'Shared proxy':'Shared original'):asset.iconik?'Iconik · individual access':asset.drive?'Drive · individual access':'Local / reconnect required'}</small></span>
+              <span>{asset.name}<small>{asset.sharedFile?(asset.sharedFile.proxy?'Shared proxy':'Shared original'):asset.iconik?'Iconik · individual access':asset.drive?(asset.drive.guest?'Drive · guest access':'Drive · individual access'):'Local / reconnect required'}</small></span>
               {[true,false].map(proxy=><label className="collab-upload" key={String(proxy)}>{c.busy?'Working…':proxy?'Upload proxy':'Upload media'}
                 <input aria-label={(proxy?'Upload proxy for ':'Upload shared media for ')+asset.name} type="file" accept="video/mp4,video/webm,video/quicktime,audio/*" disabled={c.busy||!c.ready}
                   onChange={e=>{const file=e.target.files?.[0];e.target.value='';if(file)c.upload(file,id,onUploaded,proxy);}}/></label>)}
@@ -116,7 +119,9 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
         <label>Your display name<input aria-label="Your display name" maxLength={60} value={c.name} onChange={e => c.setName(e.target.value)} /></label>
         <small>Display names identify active browsers; they are not verified user accounts.</small>
         {c.error && <p className="collab-alert" role="alert">{c.error}</p>}
-        {!c.target ? <><p>Transcript, subtitles, Story, timelines, review decisions and team rules will be shared. For direct playback, give each teammate access in Iconik or Drive. They sign in with their own account. Local files need a shared copy.</p><button className="collab-primary" disabled={c.busy || !c.canCreate} onClick={c.create}>{c.busy ? 'Creating…' : 'Create shared project'}</button></> : <>
+        {(!c.target||c.role==='owner')&&<DriveSharing media={media} onChange={onDriveAccess}
+          openDrive={()=>{close();openDrive();}} busy={driveBusy} setBusy={setDriveBusy}/>}
+        {!c.target ? <><p>Transcript, subtitles, Story, timelines, review decisions and team rules will be shared. Private cloud files require individual access. Sharing a project alone never changes file permissions. Local files need a shared copy.</p><button className="collab-primary" disabled={driveBusy || c.busy || !c.canCreate} onClick={c.create}>{c.busy ? 'Creating…' : 'Create shared project'}</button></> : <>
           {c.conflict && <ConflictReview conflict={c.conflict} resolve={c.resolve} onBackup={onBackup}/>}
           {!c.conflict && <div className="collab-sync">
             <small>{c.revision ? 'Shared revision '+c.revision+' · '+(c.transport||'Connecting…') : 'Connecting to project'}</small>
@@ -139,12 +144,12 @@ export default function Collaboration({ proxyRequest, collaboration: c, media, f
                 <button disabled={c.busy||!!c.conflict} onClick={()=>c.restore(v.revision)}>Restore</button></div>)}
             </div>}
           </>}
-          {canEdit(c.role)&&<button ref={mediaTrigger} className="collab-primary" onClick={()=>setMediaOpen(true)}
+          {canEdit(c.role)&&<button ref={mediaTrigger} disabled={driveBusy} className="collab-primary" onClick={()=>setMediaOpen(true)}
             aria-haspopup="dialog">Share Media</button>}
           {c.role==='reviewer'&&<p>You can comment and reply. Ask the owner for an editor link to change the project.</p>}
           {c.role === 'viewer' && <p>You have view-only access. Playback, navigation and exports are available. Ask the owner for an editor link to change the project.</p>}
           <p><small>Leave a text field to share your edit. Incoming changes reset Undo history to protect teammates’ edits. Keep this tab open until changes are shared.</small></p>
-          <button onClick={c.local}>Return to my local project</button>
+          <button disabled={driveBusy} onClick={c.local}>Return to my local project</button>
         </>}
         {message && <p role="status">{message}</p>}
         </>}

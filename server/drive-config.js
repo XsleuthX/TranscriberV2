@@ -27,6 +27,6 @@ export function driveConfig(env,allowLocalSetup=false){
     }
     if(req.method!=='GET')return json(res,405,{error:'Unsupported method.'});
     return json(res,200,{clientId:env.GOOGLE_DRIVE_CLIENT_ID||'',appId:env.GOOGLE_DRIVE_PROJECT_NUMBER||'',
-      apiKey:env.GOOGLE_DRIVE_PICKER_KEY||'',canConfigure});
+      apiKey:env.GOOGLE_DRIVE_PICKER_KEY||'',...(env.GOOGLE_DRIVE_PUBLIC_KEY?{publicKey:env.GOOGLE_DRIVE_PUBLIC_KEY}:{}),canConfigure});
   };
 }

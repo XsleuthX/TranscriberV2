@@ -1,3 +1,4 @@
+import {guestHeaders,guestMetadata,reviewFile,enableFile,validFileId} from './drive-sharing.js';
 // Provider credentials and cached video remain in this tab. The player
 // consumes normal seekable URLs. The worker only transports byte ranges.
 const capacity=32*1024*1024;
@@ -35,7 +36,7 @@ export async function bufferDriveClip(path){
 }
 const sources=new Map(),blocks=new Map(),pending=new Map();
 let used=0,worker,google,config,grant;
-export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id]):'';
+export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id,m.drive?.guest,m.drive?.resourceKey]):'';
 export function bindFailures(path,handler){const source=sources.get(path);if(source)source.fail=handler;}
 export const sourceSize=path=>sources.get(path)?.size;
 export const isDriveSource=path=>!!sources.get(path)?.drive;
@@ -48,7 +49,7 @@ export function forgetSource(path){
   for(const [id,bytes] of blocks)if(id.startsWith(path+':')){used-=bytes.length;blocks.delete(id);}
 }
 async function getBlock(path,source,start){
-  if(source.drive&&!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
+  if(source.drive&&!source.guest&&!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
   if(pinned?.path===path&&pinned.blocks.has(start))return pinned.blocks.get(start);
   const id=path+':'+start;
   if(blocks.has(id)){
@@ -236,7 +237,7 @@ export async function prepareYouTubeLogin(){
 export function prepareDrive(settings){
   if(config&&(config.clientId!==settings.clientId||config.appId!==settings.appId||config.apiKey!==settings.apiKey)){
     grant=null;
-    for(const [path,source] of sources)if(source.drive)forgetSource(path);
+    for(const [path,source] of sources)if(source.drive&&!source.guest)forgetSource(path);
   }
   config=settings;
   return google??=loadGoogle().catch(e=>{google=null;throw e;});
@@ -245,7 +246,7 @@ export const driveReady=()=>grant&&Date.now()<grant.until-10000;
 const driveScope='https://www.googleapis.com/auth/drive.file';
 export function disconnectDrive(){
   grant=null;
-  for(const [path,source] of sources)if(source.drive)forgetSource(path);
+  for(const [path,source] of sources)if(source.drive&&!source.guest)forgetSource(path);
 }
 function driveSignInError(code){
   switch(code){
@@ -276,15 +277,27 @@ export function signInDrive(){
   });
 }
 export const driveTypes=['video/mp4','video/webm','video/quicktime','video/x-quicktime','video/mov','video/x-m4v','audio/mp4','audio/mpeg','audio/wav','audio/x-wav','audio/x-m4a','audio/flac','audio/aac','audio/ogg'];
-export function pickDrive(){
+export const driveFolder='application/vnd.google-apps.folder';
+const validDriveId=validFileId;
+export function pickDrive({parent,folder=false}={}){
   return new Promise((resolve,reject)=>{
     if(!driveReady())return reject(Error('Sign in to Google Drive again.'));
     const p=window.google.picker;
+    const account=grant;
+    const view=new p.DocsView(p.ViewId.DOCS).setIncludeFolders(true).setMimeTypes(folder?driveFolder:driveTypes.join(','));
+    if(parent&&validDriveId(parent))view.setParent(parent);
+    if(folder)view.setSelectFolderEnabled(true);
     const picker=new p.PickerBuilder().setAppId(config.appId).setDeveloperKey(config.apiKey)
       .setOAuthToken(grant.token).setOrigin(location.origin)
-      .addView(new p.DocsView(p.ViewId.DOCS).setIncludeFolders(true).setMimeTypes(driveTypes.join(',')))
+      .addView(view)
       .setCallback(data=>{
-        if(data.action===p.Action.PICKED)resolve(data.docs[0].id);
+        if(account!==grant)return reject(Error('Google account changed. Choose the file again.'));
+        if(data.action===p.Action.PICKED){
+          const file=data.docs?.[0];
+          if(!validDriveId(file?.id))return reject(Error('Choose a valid Drive item.'));
+          if(folder&&file.mimeType!==driveFolder)return reject(Error('Choose a folder.'));
+          resolve({id:file.id,name:file.name||'Drive folder'});
+        }
         else if(data.action===p.Action.CANCEL)resolve(null);
       }).build();
     picker.setVisible(true);
@@ -294,31 +307,124 @@ function authorization(){
   if(!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
   return {Authorization:'Bearer '+grant.token};
 }
-export async function driveSource(id,fail){
-  if(!/^[a-zA-Z0-9_-]{1,200}$/.test(id))throw Error('Invalid Google Drive file.');
+// Only project metadata is persisted. The library, Drive previews and grants stay in this tab.
+const libraryFields='id,name,mimeType,size,thumbnailLink,modifiedTime,videoMediaMetadata(durationMillis),capabilities(canDownload)';
+const driveApi='https://www.googleapis.com/drive/v3/files';
+export function thumbnailUrl(link){
+  try{
+    const u=new URL(link);
+    if(u.protocol==='https:'&&!u.username&&!u.password&&!u.port&&/^lh\d+\.googleusercontent\.com$/.test(u.hostname))return u.href;
+  }catch{}
+  return null;
+}
+export async function loadDriveThumb(link,signal){
+  const url=thumbnailUrl(link);
+  if(!url)throw Error('No thumbnail');
+  const account=grant;
+  const res=await fetch(url,{headers:authorization(),signal:AbortSignal.any([signal,AbortSignal.timeout(8000)]),
+    credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store'});
+  if(!res.ok||!res.headers.get('content-type')?.startsWith('image/'))throw Error('Thumbnail unavailable');
+  const blob=await res.blob();
+  if(account!==grant||blob.size>3000000)throw Error('Thumbnail unavailable');
+  return blob;
+}
+async function libraryGet(path,signal){
+  const account=grant;
+  const res=await fetch(driveApi+path,{headers:authorization(),cache:'no-store',redirect:'error',
+    signal:AbortSignal.any([signal,AbortSignal.timeout(15000)])});
+  if(account!==grant)throw Error('Google account changed.');
+  if(res.status===401){grant=null;throw Error('Sign in to Drive again.');}
+  if(!res.ok)throw Object.assign(Error(res.status===429?'Drive is busy. Try again shortly.':'Drive could not load this view. Refresh or choose a file in Google Drive.'),{status:res.status});
+  const body=await res.json();
+  if(account!==grant)throw Error('Google account changed.');
+  return body;
+}
+export function driveLibraryQuery({folder,folders,query,token}){
+  const escape=value=>value.replace(/\\/g,'\\\\').replace(/'/g,"\\'");
+  const filters=['trashed = false'];
+  if(folder){
+    if(!validDriveId(folder))throw Error('Invalid Drive folder.');
+    filters.push("'"+folder+"' in parents");
+  }
+  const media=driveTypes.map(type=>"mimeType = '"+type+"'");
+  media.push("(mimeType = 'application/octet-stream' and name contains '.mov')");
+  if(folder||folders)media.unshift("mimeType = '"+driveFolder+"'");
+  filters.push('('+(folders&&!folder?media[0]:media.join(' or '))+')');
+  if(query)filters.push("name contains '"+escape(query)+"'");
+  return new URLSearchParams({q:filters.join(' and '),fields:'nextPageToken,incompleteSearch,files('+libraryFields+')',
+    orderBy:folders?'folder,name_natural':'modifiedTime desc',pageSize:'24',supportsAllDrives:'true',
+    includeItemsFromAllDrives:'true',...(token?{pageToken:token}:{})});
+}
+export async function driveLibraryPage(view,signal){
+  const result=await libraryGet('?'+driveLibraryQuery(view),signal);
+  if(!Array.isArray(result.files))throw Error('Drive returned no file listing. Try Google Picker.');
+  return {...result,files:result.files.filter(file=>validDriveId(file.id)&&typeof file.name==='string')};
+}
+export async function driveProjectPage(items,signal){
+  let cursor=0;
+  const files=[];
+  async function worker(){
+    while(cursor<items.length){
+      signal.throwIfAborted();
+      const index=cursor++,item=items[index];
+      if(!validDriveId(item.id))throw Error('Invalid Drive file.');
+      try{
+        const file=await libraryGet('/'+item.id+'?supportsAllDrives=true&fields='+libraryFields,signal);
+        files[index]={...file,...item};
+      }catch(error){
+        if(![403,404].includes(error.status))throw error;
+        files[index]={...item,offline:true};
+      }
+    }
+  }
+  await Promise.all([worker(),worker(),worker()]);
+  return {files};
+}
+
+const publicKey=data=>data.publicKey||data.apiKey;
+export async function reviewDriveSharing(id){
+  const account=grant;
+  const auth=()=>{
+    if(account!==grant)throw Error('Drive account changed. Review again.');
+    return authorization();
+  };
+  const key=publicKey(await driveSettings());
+  const review=await reviewFile(id,auth,key);
+  return {...review,enable:()=>enableFile(review,auth,key,readRange)};
+}
+export async function driveSource(id,fail,publicRef=null){
+  if(!validDriveId(id))throw Error('Invalid Google Drive file.');
   const base='https://www.googleapis.com/drive/v3/files/'+id+'?supportsAllDrives=true';
   const account=grant;
-  const res=await fetch(base+'&fields=id,name,mimeType,size,version,capabilities(canDownload)',{
-    headers:authorization(),cache:'no-store',signal:AbortSignal.timeout(15000)});
-  if(account!==grant)throw Error('Drive account changed. Choose the file again.');
-  if(res.status===401)grant=null;
-  if(!res.ok)throw Error(res.status===429?'Drive is busy. Retry later.':'Select the same file in Google Drive and check your access.');
-  const info=await res.json();
-  if(account!==grant)throw Error('Drive account changed. Choose the file again.');
+  let info,headers;
+  if(publicRef){
+    if(publicRef.id!==id)throw Error('Invalid guest file.');
+    const key=publicKey(await driveSettings());
+    headers=guestHeaders(publicRef,key);
+    info=await guestMetadata(publicRef,key);
+  }else{
+    const res=await fetch(base+'&fields=id,name,mimeType,size,version,capabilities(canDownload)',{
+      headers:authorization(),cache:'no-store',signal:AbortSignal.timeout(15000)});
+    if(account!==grant)throw Error('Drive account changed. Choose the file again.');
+    if(res.status===401)grant=null;
+    if(!res.ok)throw Error(res.status===429?'Drive is busy. Retry later.':'Select the same file in Google Drive and check your access.');
+    info=await res.json();
+    if(account!==grant)throw Error('Drive account changed. Choose the file again.');
+  }
   if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
   let mime=String(info.mimeType||'').split(';')[0].toLowerCase();
   if(mime==='application/octet-stream'&&/\.mov$/i.test(info.name))mime='video/quicktime';
   if(!driveTypes.includes(mime))throw Error('Select a MOV, MP4, WebM or supported audio file.');
   info.mimeType=['video/mov','video/x-quicktime'].includes(mime)?'video/quicktime':mime;
-  const url=await cached({drive:true,revision:info.version||"",ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
-    if(account!==grant)throw Error('Reconnect to Google Drive.');
+  const url=await cached({drive:true,guest:!!publicRef,revision:info.version||"",ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
+    if(!publicRef&&account!==grant)throw Error('Reconnect to Google Drive.');
     try{
-      const bytes=await readRange(base+'&alt=media',a,b,authorization());
-      if(account!==grant)throw Error('Google account changed.');
+      const bytes=await readRange(base+'&alt=media',a,b,headers||authorization());
+      if(!publicRef&&account!==grant)throw Error('Google account changed.');
       return bytes;
     }
     catch(e){
-      if(e.status===401&&account===grant)grant=null;
+      if(!publicRef&&e.status===401&&account===grant)grant=null;
       if(e.status===403||e.status===429)throw Error('Check Drive access and quota. Retry later.');
       throw Error('Drive playback interrupted. Reconnect in Media Pool.');
     }

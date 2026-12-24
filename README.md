@@ -1,4 +1,4 @@
-# Transcriber v10.4.4
+# Transcriber v10.4.5
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 
@@ -392,7 +392,7 @@ server restart or credential expiry.
 The app chooses a completed video proxy, preferring a smaller MP4/WebM, with
 audio-only proxies as a fallback. The app authenticates requests and redirects
 the browser to the provider. See [cloud playback](CLOUD-MEDIA.md) for caching,
-access and Drive fallback. [Audio preparation](CLOUD-MEDIA.md#audio-extraction-and-hosted-uploads)
+access and Drive fallback. [Drive guest playback](CLOUD-MEDIA.md#guest-playback) is opt-in per file. [Audio preparation](CLOUD-MEDIA.md#audio-extraction-and-hosted-uploads)
 streams an available audio proxy or the selected video proxy to server FFmpeg.
 Choose **Transcribe → Options → Use local copy** to supply the file yourself.
 Choose a private audio folder to save and reuse WAVs across sessions.

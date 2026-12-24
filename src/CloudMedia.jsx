@@ -1,8 +1,9 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {iconikRequest} from './IconikImport.jsx';
+import DriveLibrary from './DriveLibrary.jsx';
 import DriveSetup from './DriveSetup.jsx';
 import {driveCacheState,bufferDriveClip} from './cloud-media.js';
-import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,pickDrive,signInDrive,sourceSize} from './cloud-media.js';
+import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,signInDrive,sourceSize} from './cloud-media.js';
 
 export function DrivePlayback({videoRef,url}){
   const [open,setOpen]=useState(false);
@@ -64,6 +65,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
   const entries=useRef(new Map());
   const [status,setStatus]=useState({});
   const show=(key,value)=>setStatus(old=>({...old,[key]:value}));
+  const canDrive=m=>m?.drive&&(driveReady()||m.drive.guest);
   async function connect(key,{remote,prepared,driveFirst=false,renew=false}={}){
     const asset=history.current.media[key],identity=cloudIdentity(asset);
     if(!identity||asset.sharedFile){if(prepared)forgetSource(prepared.url);return;}
@@ -73,7 +75,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
     const current=()=>entries.current.get(key)===entry&&cloudIdentity(history.current.media[key])===identity;
     const fail=message=>{
       if(!current())return;
-      if(entry.kind==='iconik'&&asset.drive&&driveReady())return void connect(key,{driveFirst:true});
+      if(entry.kind==='iconik'&&canDrive(asset))return void connect(key,{driveFirst:true});
       forgetSource(entry.url);entry.url=null;
       patchAsset(key,{url:null,offline:true});
       show(key,{label:'Reconnect',error:message});
@@ -89,19 +91,28 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
           entry.audioProxy=info.audioProxy;entry.revision=info.revision;
           url=await iconikSource(renew?{...info,url:info.url+'?retry='+Date.now()}:info,fail);
         }catch(e){
-          if(!asset.drive||!driveReady())throw e;
+          if(!canDrive(asset))throw e;
         }
       }
       if(!url&&asset.drive){
         entry.kind='drive';
-        url=(prepared||await driveSource(asset.drive.id,fail)).url;
+        if(prepared)url=prepared.url;
+        else if(asset.drive.guest){
+          try{
+            url=(await driveSource(asset.drive.id,fail,asset.drive)).url;
+            entry.guest=true;
+          }catch(error){
+            if(!driveReady())throw error;
+          }
+        }
+        if(!url)url=(await driveSource(asset.drive.id,fail)).url;
       }
       if(!current()){forgetSource(url);return;}
       if(!url)throw Error('Reconnect this source in Media Pool.');
       bindFailures(url,fail);
       entry.url=url;
       patchAsset(key,{url,offline:false});
-      show(key,{label:(entry.kind==='drive'?'Drive':'Iconik')+(url.startsWith('/__tx_media/')?' · cached ranges':' · direct'),kind:entry.kind});
+      show(key,{label:(entry.guest?'Drive · guest':entry.kind==='drive'?'Drive':'Iconik')+(url.startsWith('/__tx_media/')?' · cached ranges':' · direct'),kind:entry.kind});
     }catch(e){
       fail(e.message);
     }finally{
@@ -118,7 +129,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       return;
     }
     if(entry.kind==='iconik'&&!entry.renew)return void connect(key,{renew:true});
-    if(entry.kind==='iconik'&&history.current.media[key]?.drive&&driveReady())return void connect(key,{driveFirst:true});
+    if(entry.kind==='iconik'&&canDrive(history.current.media[key]))return void connect(key,{driveFirst:true});
     forgetSource(url);entry.url=null;
     patchAsset(key,{url:null,offline:true});
     show(key,{label:'Reconnect',error:'Playback failed. Reconnect or select a compatible MP4.'});
@@ -139,7 +150,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
         if(entry.url&&m.url!==entry.url)patchAsset(key,{url:entry.url,offline:false});
         continue;
       }
-      if(m.iconik||driveReady())void connect(key);
+      if(m.iconik||canDrive(m))void connect(key);
       else if(m.url||!m.offline)patchAsset(key,{url:null,offline:true});
     }
   },[media,ready]);
@@ -157,7 +168,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
   function detachDrive(){
     disconnectDrive();
     for(const [key,entry] of entries.current){
-      if(entry.kind!=='drive')continue;
+      if(entry.kind!=='drive'||entry.guest)continue;
       entries.current.delete(key);
       const asset=history.current.media[key];
       if(!asset||asset.sharedFile||cloudIdentity(asset)!==entry.identity)continue;
@@ -209,9 +220,8 @@ export function ProjectAccess({media,cloud,source}){
   </div>;
 }
 
-export function DriveImport({onSelect,onResume,onDisconnect,media,selected,readOnly}){
+export function DriveImport({onSelect,onResume,onDisconnect,media,selected,readOnly,shared}){
   const [state,setState]=useState('loading'),[message,setMessage]=useState('');
-  const [backup,setBackup]=useState(selected||'');
   const [attempt,retry]=useState(0);
   const [settings,setSettings]=useState(null);
   const reload=()=>retry(n=>n+1);
@@ -242,38 +252,19 @@ export function DriveImport({onSelect,onResume,onDisconnect,media,selected,readO
   async function connect(){
     await signInDrive();
     await onResume();
-    setMessage('Drive connected. Choose a file or reopen a shared file to grant access.');
   }
+  if(state==='ready')return <DriveLibrary {...{media,selected,readOnly,shared,onSelect}}
+    onDisconnect={()=>{onDisconnect();setState('login');setMessage('Drive disconnected in this tab. Project references are kept.');}}
+    onExpired={()=>{onDisconnect();setState('login');setMessage('Sign in to Google Drive again.');}}
+    onSwitch={()=>run(connect)}/>;
   return <div className="cloud-form">
-    <p>Choose your Google account, then pick a file. Google may display {location.hostname} on the consent screen. Transcriber reads the files you select and leaves the originals unchanged.</p>
+    <p>Choose your Google account, then pick a file. Google may display {location.hostname} on the consent screen. Transcriber reads the files you choose. Sharing a Drive file publicly requires separate confirmation.</p>
     {state==='loading'&&<span>Preparing Google Drive…</span>}
     {state==='error'&&<>
       <div role="alert" className="drive-issue">{message}</div>
       <button type="button" className="btn pri" onClick={reload}>Retry connection</button>
     </>}
     {state==='login'&&<button className="btn pri" onClick={()=>run(connect)}>Sign in to Google Drive</button>}
-    {state==='ready'&&<>
-      {!readOnly&&<label>Use this file as
-        <select value={backup} onChange={e=>setBackup(e.target.value)}>
-          <option value="">Separate media asset</option>
-          {Object.entries(media).filter(([,m])=>m.iconik&&!m.sharedFile).map(([id,m])=>
-            <option value={id} key={id}>Backup for {m.name}</option>)}
-        </select>
-      </label>}
-      {backup&&<p>Use the same edit with matching duration and start frame. Iconik stays primary.</p>}
-      <button className="btn pri" onClick={()=>run(async()=>{
-        const id=await pickDrive();if(!id)return;
-        if(readOnly&&!Object.values(media).some(m=>!m.sharedFile&&m.drive?.id===id))
-          throw Error('Choose a Drive file already linked to this project.');
-        await onSelect(id,readOnly?'':backup);setMessage('Source connected.');
-      })}>Choose from Google Drive</button>
-      <div style={{display:'flex',gap:10,flexWrap:'wrap'}}>
-        <button className="btn sm" onClick={()=>run(connect)}>Switch Google account</button>
-        <button className="btn sm" onClick={()=>{
-          onDisconnect();setState('login');setMessage('Drive disconnected in this tab. Project references are kept.');
-        }}>Disconnect Drive</button>
-      </div>
-    </>}
     {state==='busy'&&<span>Connecting…</span>}
     {state!=='error'&&message&&<span role="status">{message}</span>}
     {settings?.canConfigure&&['login','error'].includes(state)&&

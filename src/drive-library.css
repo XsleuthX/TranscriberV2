@@ -1,0 +1,12 @@
+.tx .drive-library .drive-actions-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px;margin:0}
+.tx .drive-library .drive-actions-row label{display:flex;flex-wrap:wrap;gap:8px;align-items:center;color:var(--ink-dim);min-width:0}
+.tx .drive-library .drive-actions-row select{max-width:min(320px,100%);color:var(--ink);font:inherit}
+.drive-library .ik-trail small{margin-left:auto}
+.drive-library .drive-empty{display:grid;justify-items:center;text-align:center;gap:7px;color:var(--ink-dim);padding:26px 10px;grid-column:1/-1;background:var(--field);border-radius:10px}
+.drive-empty svg{color:var(--now)}
+.drive-empty strong{color:var(--ink);font-size:14px}
+.tx .drive-library .ik-results{max-height:clamp(200px,calc(80vh - 405px),590px)}
+.tx .drive-library .ik-item small{display:block}
+.tx .drive-library .ik-message{line-height:1.5}
+.tx .drive-library [role=alert]{color:#9a3412}
+@media(max-width:680px){.tx .drive-library .ik-disconnect{margin-left:0}.tx .drive-library .ik-tools strong{width:100%}}

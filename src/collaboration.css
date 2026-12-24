@@ -38,3 +38,14 @@ body:has(.tx .collab-shade,.tx .ovl) .team-overlay{display:none}
 .share-media-dialog .collab-media small{font-weight:400}
 .share-media-dialog .collab-media .collab-upload{position:relative}
 .share-media-dialog>.collab-primary{display:block;margin:12px 0 0 auto}
+.tx .drive-share{margin:14px 0;border:1px solid #dbe4ee;border-radius:10px;padding:12px;background:#f8fafc;font-size:13px;overflow-wrap:anywhere}
+.tx .drive-share h3{margin:0 0 6px}
+.tx .drive-share p{font-size:12px;margin:6px 0;line-height:1.5}
+.tx .drive-share-row{padding:9px 0;border-top:1px solid #dbe4ee}
+.tx .drive-share-row .collab-sync>span{flex:1;min-width:130px}
+.tx .drive-share-row small{display:block;margin-top:4px}
+.tx .drive-share-row a{display:inline-block;color:#185abc;margin:6px;font-size:12px}
+.tx .drive-warning{margin-top:8px;background:#fff8e9;color:#623e0a;padding:10px;border-radius:7px}
+.tx .drive-warning label{display:flex;gap:7px;align-items:center;margin:10px 0}
+.tx .drive-warning input[type=checkbox]{width:16px;height:16px;flex:none;margin:0}
+.tx .drive-share button:disabled{opacity:.55;cursor:default}

@@ -4091,7 +4091,7 @@ export default function Transcriber() {
     if(sharedReadOnly&&!known)throw Error('Choose the Drive file already linked to this project.');
     const key=backup||known||'drive_'+id;
     if(sharedReadOnly&&media[key]?.drive?.id!==id)throw Error('Select the existing backup.');
-    if(backup&&media[key]?.drive&&media[key].drive.id!==id&&!window.confirm('Replace the Drive backup for this project?'))return;
+    if(backup&&media[key]?.drive&&media[key].drive.id!==id&&!window.confirm('Replace the Drive backup for this project?'))return false;
     if(media[key]?.sharedFile)throw Error('This asset already has a hosted upload. Choose a different source.');
     const prepared=await driveSource(id);
     if(media[key]?.drive?.id!==id){
@@ -4655,7 +4655,13 @@ export default function Transcriber() {
             {envKeys.workspaceProtected && <form method="post" action="/auth/logout" style={{ margin: 0 }}>
               <button className="btn sm" type="submit">Sign out</button>
             </form>}
-            <Collaboration proxyRequest={proxyRequest} collaboration={collaboration} media={media} fileFor={id => fileStore.current.get(id)} onUploaded={onSharedUpload} onBackup={exportProjectFile} />
+            <Collaboration proxyRequest={proxyRequest} collaboration={collaboration} media={media} fileFor={id => fileStore.current.get(id)} onUploaded={onSharedUpload} onBackup={exportProjectFile}
+              openDrive={()=>setModal({kind:'pool',source:'drive'})}
+              onDriveAccess={(key,drive)=>{
+                const asset=history.current.media[key];
+                if(!asset||asset.drive?.id!==drive.id||asset.sharedFile)throw Error('The project source changed. Check sharing in Drive.');
+                patchAsset(key,{drive});
+              }} />
             <button className="share" onClick={() => exportSubs("srt")}>
               <Download size={13} /> Export
             </button>
@@ -7139,7 +7145,7 @@ function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shar
                     onChange={(e) => { onImport(e.target.files); e.target.value = ""; setSource("project"); }} />
                 </label>
               ) : source === "iconik" ? <IconikImport media={media} readOnly={readOnly} onSignedIn={cloud.resumeIconik} reconnect={media[reconnect]?.iconik} onImport={onIconik} />
-              : source==='drive'?<DriveImport media={media} readOnly={readOnly} selected={media[reconnect]?.iconik?reconnect:''}
+              : source==='drive'?<DriveImport media={media} shared={shared} readOnly={readOnly} selected={media[reconnect]?.iconik?reconnect:''}
                 onResume={cloud.resumeDrive} onDisconnect={cloud.detachDrive} onSelect={onDrive}/>
               : (
                 <button className="btn pri" disabled={readOnly} onClick={openProxy}>Open project sharing</button>

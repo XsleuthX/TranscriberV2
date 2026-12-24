@@ -1,14 +1,15 @@
-# Direct media playback in Transcriber v10.4.4
+# Direct media playback in Transcriber v10.4.5
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
-the provider IDs. Each participant needs permission to play the media.
-Sharing a Transcriber link does not grant access to the original file.
+the provider IDs. Sharing a project alone leaves provider permissions unchanged.
+You can explicitly enable a Drive viewer link for individual files.
 
 ## Opening a project invitation
 
-A shared project carries asset IDs. Each teammate needs access to the Iconik proxy
-or the Drive file in their own account. This also applies to viewers and reviewers.
+Sign in to the workspace if prompted. Drive files with verified guest access
+play directly from Google without a Google login. For private Drive files and
+Iconik proxies, each participant needs access through their own account.
 Use **Connect Iconik** or **Connect Google Drive** above the workspace to
 see offline files. After signing in, Transcriber tries the linked sources again.
 For Drive, allow downloads and select the same file in the picker if prompted.
@@ -113,9 +114,34 @@ See [Google Picker setup](https://developers.google.com/workspace/drive/picker/g
 
 Use a browser-compatible MP4 with H.264 and AAC for the widest compatibility.
 Use **Google Drive → Sign in to Google Drive → Choose from Google Drive**.
-Google Picker grants the app access to the selected file. For other users,
-share the file in Drive, allow downloads and have each participant authorize
-the same file. Restricted previews alone are insufficient.
+**Recent assets** and **Folders** show items already authorized for this app
+on your account. Selecting a folder does not authorize its entire contents.
+Use Google Picker to select additional files. **In project** lets you reconnect
+existing sources. Thumbnails depend on Google making a preview available.
+
+### Guest playback
+
+1. As the project owner, connect your Drive account and open **Share Project**.
+2. Under **Google Drive guest playback**, choose **Review sharing** for one file.
+   Check the original name and size. Leave this off for confidential material.
+3. Read the warning and check the box. **Share as viewer** changes the original
+   file to **Anyone with the link · Viewer**. Only the Drive owner can create
+   this permission here. **Use existing link** leaves existing permissions intact.
+4. Wait for verification and project sync. Transcriber checks anonymous
+   metadata and a byte range directly from Google. The shared project stores
+   the file ID, guest flag and optional Google resource key. No OAuth token
+   travels with the project. Each viewer fetches media directly from Drive.
+
+Anyone who gets the Drive link can view and download the file outside this
+project. **Stop using link in project** only removes the project reference
+to public playback. Set **General access → Restricted** in Google Drive to
+revoke link access. Downloaded or buffered data may remain. A permission can
+succeed even if verification fails, so check Drive if the result is uncertain.
+
+For private files or blocked guest access, grant each participant access in
+Drive and have them choose the same file. Downloads must be allowed.
+
+### Adding media
 
 - Choose **Separate media asset** for a new source.
 - Choose **Backup for …** to link a second copy to an Iconik asset. Match
@@ -136,10 +162,13 @@ Configure Google OAuth consent, including test users if needed. Create a Web
 application OAuth client and add the exact JavaScript origins you use,
 including the scheme and port. For example, the Windows launcher uses
 `http://127.0.0.1:3420`. Add the HTTPS staging origin separately. Create
-a browser API key restricted to Picker and your app's allowed origins.
+a browser API key restricted to your app's allowed origins and Google Picker API.
+For guest playback, also authorize Google Drive API on this key or provide a
+separate website-restricted Drive API key below. A blocked key prevents guest
+access. Signed-in playback continues to use OAuth.
 
 Populate these settings in the host environment or a private `app/.env`
-file and restart the app. All three values are visible to the browser.
+file and restart the app. These settings are visible to the browser.
 Never supply an OAuth client secret or service account key here.
 
 | Setting | Value |
@@ -147,6 +176,7 @@ Never supply an OAuth client secret or service account key here.
 | `GOOGLE_DRIVE_CLIENT_ID` | Web client ID ending in apps.googleusercontent.com |
 | `GOOGLE_DRIVE_PROJECT_NUMBER` | Numeric project number, distinct from the project name |
 | `GOOGLE_DRIVE_PICKER_KEY` | Restricted Google Picker browser key |
+| `GOOGLE_DRIVE_PUBLIC_KEY` | Optional restricted Drive API browser key for guest access. Defaults to the Picker key |
 
 The app uses the [Google token model](https://developers.google.com/identity/oauth2/web/guides/use-token-model)
 and the file-specific `drive.file` scope with [Google Picker](https://developers.google.com/workspace/drive/picker/guides/overview).

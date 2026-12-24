@@ -19,7 +19,7 @@ const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
-let metrics,needsPicker=false;
+let metrics,needsPicker=false,guest=false,guestBytes=0,writes=0,viewerUrl;
 function fresh(){return {providerBytes:0,ranges:0,appMedia:0,appApi:0,redirects:0,serverReads:0,connections:0};}
 function generate(cmd,args){
   const r=spawnSync(cmd,args,{cwd:dir,windowsHide:true});
@@ -35,6 +35,7 @@ try{
     ...heavy?['-b:v','44500k','-maxrate','44500k','-minrate','44500k','-bufsize','44500k','-x264-params','nal-hrd=cbr']:['-b:v',delay?'9000k':'900k'],
     '-c:a','aac','-b:a','96k','-movflags','+faststart','test.mp4']);
   video=readFileSync(path.join(dir,'test.mp4'));
+  generate(ffmpeg,['-loglevel','error','-i','test.mp4','-frames:v','1','thumb.png']);
   generate(ffmpeg,['-loglevel','error','-i','test.mp4','-vn','-c:a','copy','-movflags','+faststart','audio.m4a']);
   const audio=readFileSync(path.join(dir,'audio.m4a'));
   let allowAudio=false,mov=false,offerAudio=false,audioBytes=0;
@@ -44,14 +45,35 @@ try{
     const drive=req.headers.host==='www.googleapis.com';
     if(drive||!noCors){
       res.setHeader('Access-Control-Allow-Origin','*');
-      res.setHeader('Access-Control-Allow-Headers','Range, Authorization');
-      res.setHeader('Access-Control-Allow-Methods','GET,OPTIONS');
+      res.setHeader('Access-Control-Allow-Headers','Range, Authorization, X-Goog-Api-Key, X-Goog-Drive-Resource-Keys, Content-Type');
+      res.setHeader('Access-Control-Allow-Methods','GET,POST,OPTIONS');
       res.setHeader('Access-Control-Expose-Headers','Content-Range');
     }
     if(req.method==='OPTIONS')return res.writeHead(204).end();
     if(drive){
-      if(needsPicker||req.headers.authorization!=='Bearer fixture'||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
-      if(!req.url.includes('alt=media'))return res.end(JSON.stringify({name:'Drive interview',id,mimeType:mov?'video/quicktime':'video/mp4',size:String(video.length),capabilities:{canDownload:true}}));
+      const owner=req.headers.authorization==='Bearer fixture';
+      const anonymous=req.headers['x-goog-api-key']==='test'&&!req.headers.authorization&&!req.headers.cookie;
+      if(owner&&req.url.startsWith('/drive/v3/files?')){
+        const query=new URL(req.url,'https://www.googleapis.com').searchParams;
+        const clip={id,thumbnailLink:'https://lh3.googleusercontent.com/fixture',name:'Drive interview',mimeType:'video/mp4',size:String(video.length),videoMediaMetadata:{durationMillis:'24000'},capabilities:{canDownload:true}};
+        const folder={id:'folder_1',name:'Interviews',mimeType:'application/vnd.google-apps.folder'};
+        const q=query.get('q');
+        if(q.includes('missing'))return res.end(JSON.stringify({files:[]}));
+        if(q.includes(' in parents'))return res.end(JSON.stringify({files:[clip]}));
+        if(q.includes('apps.folder'))return res.end(JSON.stringify({files:[folder]}));
+        return res.end(JSON.stringify(query.has('pageToken')?{files:[clip]}:{files:[clip,{...clip,name:'Locked',id:'other',capabilities:{canDownload:false}}],nextPageToken:'more'}));
+      }
+      if(owner&&req.method==='POST'&&req.url.startsWith('/drive/v3/files/'+id+'/permissions?')){
+        let body='';req.on('data',b=>{body+=b;});
+        req.on('end',()=>{
+          assert.deepEqual(JSON.parse(body),{role:'reader',type:'anyone',allowFileDiscovery:false});
+          guest=true;writes++;res.end(JSON.stringify({id:'anyoneWithLink'}));
+        });return;
+      }
+      if(anonymous&&(!guest||req.headers['x-goog-drive-resource-keys']!==id+'/test_key'))return res.writeHead(404).end('{}');
+      if(needsPicker||(!anonymous&&!owner)||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
+      if(anonymous&&req.url.includes('alt=media'))guestBytes++;
+      if(!req.url.includes('alt=media'))return res.end(JSON.stringify({ownedByMe:owner,resourceKey:'test_key',name:'Drive interview',id,mimeType:mov?'video/quicktime':'video/mp4',size:String(video.length),capabilities:{canDownload:true,canShare:owner}}));
     }else if(req.headers.authorization||req.headers.cookie||!req.url.startsWith('/proxy.mp4?signature=')){
       errors.push('Unexpected credential or provider target');return res.writeHead(403).end();
     }
@@ -159,6 +181,7 @@ try{
     const document={media:{one:asset},rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
     const res=await fetch(origin+'/api/collaboration/projects',{method:'POST',body:JSON.stringify({document})});
     const room=await res.json();assert.equal(res.status,201,room.error);
+    viewerUrl=origin+'/#project='+room.id+'&key='+room.viewerKey;
     return origin+'/#project='+room.id+'&key='+room[role+'Key'];
   };
   async function exercise(n,kind){
@@ -275,6 +298,54 @@ try{
     for(const kind of heavy?['local','iconik','drive']:delay?['drive']:['iconik','drive'])await exercise(n,kind);
   }
   if(!heavy&&!delay){
+    const ownerPage=await pageFor(await project('drive','owner'),2);
+    await expect(ownerPage.locator('.docname')).toHaveValue('Media test');
+    await ownerPage.route('https://lh3.googleusercontent.com/**',route=>route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization'},body:readFileSync(path.join(dir,'thumb.png'))}));
+    await driveLogin(ownerPage);
+    const lib=ownerPage.locator('.drive-library');
+    await btn(ownerPage,'Recent assets').click();
+    await expect(lib.locator('.ik-item')).toHaveCount(2);
+    await expect(lib.locator('.ik-duration').first()).toHaveText('0:24');
+    await expect(lib.locator('.ik-item').filter({hasText:'Locked'}).getByRole('button')).toBeDisabled();
+    await expect.poll(()=>lib.locator('.ik-preview img').first().evaluate(img=>img.naturalWidth)).toBeGreaterThan(0);
+    await lib.screenshot({path:'.test-temp/drive-library1045.png'});
+    await lib.getByTitle('List view').click();
+    await expect(lib.locator('.ik-rows')).toBeVisible();
+    await lib.getByRole('button',{name:'Next'}).click();
+    await expect(lib.getByText('Page 2')).toBeVisible();
+    await lib.getByRole('button',{name:'Previous'}).click();
+    await lib.getByRole('searchbox').fill('missing');await lib.getByRole('searchbox').press('Enter');
+    await expect(lib.getByText('No matches')).toBeVisible();
+    await btn(ownerPage,'Folders').click();
+    await btn(ownerPage,'Open Interviews').click();
+    await expect(lib.locator('.ik-item')).toContainText('Drive interview');
+    await lib.getByTitle('Thumbnail grid').click();
+    await lib.getByLabel('Drive path').getByText('Folders').click();
+    await expect(btn(ownerPage,'Open Interviews')).toBeVisible();
+    await btn(ownerPage,'Done').click();
+    await btn(ownerPage,'Collaboration and sharing').click();
+    await btn(ownerPage,'Review sharing').click();
+    await expect(btn(ownerPage,'Share as viewer')).toBeDisabled();
+    assert.equal(writes,0);
+    await ownerPage.locator('.drive-warning input').check();
+    await btn(ownerPage,'Share as viewer').click();
+    await expect(ownerPage.getByText(/Guest playback verified/)).toBeVisible({timeout:12000});
+    assert.equal(writes,1);
+    await expect(ownerPage.locator('.collab-panel')).toContainText('Shared revision 2',{timeout:18000});
+    const before=guestBytes;
+    const guestPage=await pageFor(viewerUrl,3);
+    await ready(guestPage);
+    await guestPage.locator('.viewer button[title="Play"]').first().click();
+    await guestPage.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>.3);
+    assert.ok(guestBytes>before);
+    await expect(guestPage.locator('.shared-playback')).toHaveCount(0);
+    assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
+    await guestPage.context().close();guest=false;
+    const revoked=await pageFor(viewerUrl,4);
+    await expect(btn(revoked,'Connect Google Drive')).toBeVisible({timeout:15000});
+    await revoked.context().close();
+    await ownerPage.context().close();
+    console.log('Drive grid, folders, paging, search, owner confirmation, anonymous guest playback and revoked access passed.');
     // Decode a real AAC track via the Drive worker, intercept the outgoing
     // transcription locally and make sure no camera file was uploaded.
     allowAudio=true;metrics=fresh();
