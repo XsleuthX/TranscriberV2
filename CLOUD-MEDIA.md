@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.4.7
+# Direct media playback in Transcriber v10.4.8
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -81,6 +81,10 @@ Keep credentials out of source control. A signed media URL is visible to
 its recipient in browser network tools. Treat it as confidential until expiry.
 
 ## Google Drive
+
+Drive library thumbnails load as lazy images without an OAuth header.
+If Google cannot display an image this way, the library shows a media
+icon. Neither thumbnail URLs nor account tokens enter shared projects.
 
 Sign in to the hosted workspace with the Transcriber password. Google sign-in
 starts only when you choose **Media Pool → Google Drive → Sign in to Google Drive**.
@@ -208,10 +212,20 @@ app's service worker, Google sign-in pop-ups and the storage origin. The worker
 serves virtual media URLs only. The tab uses a 32 MiB rolling cache across sources.
 Iconik uses 512 KiB blocks. Drive reads 1 MiB blocks for files up to 32 MiB
 and 3 MiB blocks for larger files. **Smart cache** is the default. It
-prefetches one block at a time during playback, targeting 30–60 seconds
-ahead with a 24 MiB cap. Seeking cancels obsolete reads. The active
-player can retry a transient failure once per minute at the current position.
-A denial still requires restored access or another playback option.
+targets 12 seconds ahead, including the player's reported buffer, and
+limits speculative reads to 6 MiB per window. Transcriber delivers blocks
+to the player before background saves. It pauses speculative work when
+the player waits or drops frames. The browser may still request its own
+buffer. Normal playback can skip saving blocks under pressure. Choose
+**Cache entire video** to request a complete copy explicitly.
+
+When Drive cannot deliver a range, Transcriber can retry in 1 MiB and
+512 KiB pieces. Access denials and quota responses stop the attempt.
+An unreadable cross-origin response can hide the server's status. The
+app reports a possible network or CORS problem in this case. After one
+automatic reconnect, a repeated interruption keeps the playhead and
+offers **Retry at** with its timecode. For guest media **Drive preview**
+opens a separate player without synchronized editing.
 
 Smart cache uses up to 2 GiB of local IndexedDB storage across Drive files.
 Guest and signed-in entries are separate. Reopening requires online
@@ -309,7 +323,9 @@ requires a supported browser encoder, readable video and a duration up to
 
 Play the source for a few seconds, then open **Drive ⓘ** over the picture.
 The panel gives the file's average data rate, seconds buffered ahead of the
-playhead, stall count, waiting time and dropped frames. A zero buffer at the end
+playhead, stall count, waiting time, seek duration, retries and dropped
+frames. It distinguishes public from signed-in connections. Seeking is
+tracked separately from playback stalls. A zero buffer at the end
 of playback is expected. Repeated buffering near zero during playback suggests slow
 delivery. If the buffer stays full while frames drop, try a smaller picture
 size and check decoding performance.
@@ -327,7 +343,8 @@ confirms decoding only. Check the source, tab mute, volume and output device
 if it still sounds silent. **Unknown** means the browser does not expose this
 counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
 
-See the [v10.4.7 playback results](PERFORMANCE-v10.4.7.md) and the
+See the [v10.4.8 playback checks](PERFORMANCE-v10.4.8.md), the
+[v10.4.7 playback results](PERFORMANCE-v10.4.7.md) and the
 [earlier audio and playback checks](PERFORMANCE-v10.4.3.md).
 See the [v10.3.3 results](PERFORMANCE-v10.3.3.md) for high-bitrate playback
 and earlier simultaneous-session tests.

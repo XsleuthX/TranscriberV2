@@ -1,11 +1,12 @@
-# Transcriber v10.4.7
+# Transcriber v10.4.8
 
 Drive playback defaults to **Smart cache**. Open **Drive ⓘ** in the viewer
 to select memory-only **Stream** or **Cache entire video**. Cached sections
 can remain on this device after sign-out. Use **Media Pool → Clear playback
 cache** before leaving a shared computer. See [Direct media playback](CLOUD-MEDIA.md).
 
-See [direct media setup and testing](CLOUD-MEDIA.md).
+The Drive panel reports retry counts and seek time. After a repeated
+interruption, choose **Retry at** to resume from the saved position.
 
 Use **Transcript** (F1), **Subtitle** (F2), **Clips** (F3), **Story** (F4)
 and **Timeline** (F5). **Clips** in the sidebar opens a floating library.

@@ -88,5 +88,5 @@ export async function clearDisk(){
 
 export function lookAheadBlocks(size,duration,block,seconds){
   if(!Number.isFinite(duration)||duration<=0)return 1;
-  return Math.max(1,Math.min(Math.floor(24*MiB/block),Math.ceil(size/duration*seconds/block)));
+  return Math.max(1,Math.min(Math.floor(6*MiB/block),Math.ceil(size/duration*seconds/block)));
 }

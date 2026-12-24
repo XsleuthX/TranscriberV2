@@ -19,6 +19,7 @@ const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
+let refusedLarge=0,smallRecovery=0;
 let driveVersion='1',firstRangeBytes=0;
 let guestFailure='',pickerOrigins=[],previewRequests=0;
 let metrics,needsPicker=false,guest=false,guestBytes=0,writes=0,viewerUrl;
@@ -77,8 +78,17 @@ try{
       if(needsPicker||(!anonymous&&!owner)||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
       if(anonymous&&req.url.includes('alt=media')){
         guestBytes++;
-        if(guestFailure==='once'){
-          guestFailure='';
+        if(guestFailure==='large'){
+          const [a,b]=req.headers.range.slice(6).split('-').map(Number);
+          if(b-a+1>1048576){
+            refusedLarge++;
+            res.removeHeader('Access-Control-Allow-Origin');
+            return res.writeHead(503).end();
+          }
+          smallRecovery+=b-a+1;
+        }
+        if(guestFailure==='once'||guestFailure==='cors'){
+          if(guestFailure==='once')guestFailure='';
           res.removeHeader('Access-Control-Allow-Origin');
           return res.writeHead(503).end();
         }
@@ -176,7 +186,11 @@ try{
     });
     await context.route('https://apis.google.com/js/api.js',r=>r.fulfill({contentType:'text/javascript',body:
       "window.gapi={load:(api,opts)=>{google.picker={Action:{PICKED:'picked'},ViewId:{DOCS:'docs'},DocsView:class{setIncludeFolders(){return this} setMimeTypes(){return this}setParent(id){this.parent=id;return this}setSelectFolderEnabled(v){this.folder=v;return this}},PickerBuilder:class{setAppId(){return this}setDeveloperKey(){return this}setOAuthToken(){return this}setOrigin(v){if(v!==location.origin)throw Error('Unexpected Picker origin');return this}addView(v){this.view=v;return this}setCallback(fn){this.fn=fn;return this}build(){return this}setVisible(){const f=document.createElement('iframe');f.src='https://docs.google.com/picker';f.onload=()=>{f.remove();this.fn({action:'picked',docs:[this.view.folder?{id:'folder_1',name:'Interviews',mimeType:'application/vnd.google-apps.folder'}:{id:'fixtureDriveFile'}]})};document.body.append(f)}}};opts.callback()}}"}));
-    await context.route('https://lh3.googleusercontent.com/**',route=>route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization'},body:readFileSync(path.join(dir,'thumb.png'))}));
+    await context.route('https://lh3.googleusercontent.com/**',route=>{
+      const req=route.request();
+      if(req.resourceType()!=='image'||req.headers().authorization)errors.push('Unexpected credential or preflight on thumbnail');
+      return route.fulfill({contentType:'image/png',body:readFileSync(path.join(dir,'thumb.png'))});
+    });
     const page=await context.newPage();
     page.on('pageerror',e=>errors.push(e.message));
     if(i===0)page.on('console',m=>{if(m.type()==='error'&&!noCors&&!deny)console.log('Browser',m.text().slice(0,170));});
@@ -330,10 +344,13 @@ try{
     generate(ffmpeg,['-loglevel','error','-stream_loop','103','-i','test.mp4','-t','2486','-c','copy','-movflags','+faststart','long.mp4']);
     const original=video;
     video=readFileSync(path.join(dir,'long.mp4'));
-    guest=true;metrics=fresh();
+    guest=true;metrics=fresh();guestFailure='large';
     const p=await pageFor(await project('drive','viewer',true),7);
     await ready(p);
+    assert.ok(refusedLarge>0&&smallRecovery>=3*1048576,'Large range did not recover via smaller CORS-readable responses');
+    guestFailure='';
     await p.getByLabel('Drive playback details').click();
+    await expect(p.locator('.drive-playback')).toContainText('Public Drive');
     const mode=p.getByLabel('Drive playback mode');
     await expect(mode).toHaveValue('smart');
     await expect(p.locator('.drive-playback')).toContainText('Saved on this browser');
@@ -376,6 +393,24 @@ try{
       return {duration:v.duration,seeks,stalls,at:v.currentTime};
     });
     console.log('Long guest playback',JSON.stringify({...stats,...metrics}));
+    // Another transport failure in the same minute must offer manual
+    // recovery at the retained playhead, with the same URL and cache.
+    const previousURL=await p.locator('.viewer video').getAttribute('src');
+    await p.evaluate(()=>{
+      const v=document.querySelector('.viewer video');
+      Object.defineProperty(v,'error',{configurable:true,value:{code:2}});
+      v.dispatchEvent(new Event('error'));delete v.error;
+    });
+    const retry=p.getByRole('button',{name:/Retry at .*05:57/});
+    await expect(retry).toBeVisible();
+    await expect(p.locator('.drive-playback').getByRole('button',{name:'Drive preview'})).toBeVisible();
+    await retry.click();
+    await p.waitForFunction(()=>{
+      const v=document.querySelector('.viewer video');
+      return v.paused&&!v.seeking&&v.readyState>=2&&v.currentTime>357&&v.currentTime<358;
+    });
+    assert.equal(await p.locator('.viewer video').getAttribute('src'),previousURL);
+    console.log('Large CORS-blocked range recovery and second interruption at 05:57 passed.');
     for(const name of ['Clips','Timeline','Transcript']){
       const tab=p.locator('.vtabs .vtab').filter({hasText:name});
       await tab.click();await expect(tab).toHaveClass(/\bon\b/);
@@ -472,6 +507,15 @@ try{
     assert.ok(guestBytes>previous,'Cleared data should be fetched again');
     console.log('Guest cache reuse, new version and cache clearing passed.');
     await guestPage.context().close();
+    guestFailure='cors';
+    const firstBlocked=guestBytes;
+    const blocked=await pageFor(viewerUrl,6);
+    await expect(blocked.locator('.shared-playback')).toContainText('network or CORS',{timeout:18000});
+    assert.equal(guestBytes-firstBlocked,3,'Persistent CORS failure needs a bounded retry count');
+    await expect(btn(blocked,'Drive preview')).toBeVisible();
+    assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
+    await blocked.context().close();
+    console.log('Persistent CORS error bounded, visible, no automatic relay.');
     guestFailure='forbidden';
     const startDenied=guestBytes;
     const denied=await pageFor(viewerUrl,5);

@@ -1,38 +1,18 @@
-import React,{useEffect,useRef,useState} from 'react';
+import React,{useEffect,useState} from 'react';
 import {ChevronLeft,ChevronRight,Clock3,Cloud,FileAudio,FileVideo,Folder,FolderOpen,Grid2X2,List,Plus,RefreshCw,Search,Film} from 'lucide-react';
-import {driveFolder,driveLibraryPage,driveProjectPage,driveReady,loadDriveThumb,pickDrive,thumbnailUrl} from './cloud-media.js';
+import {driveFolder,driveLibraryPage,driveProjectPage,driveReady,pickDrive,thumbnailUrl} from './cloud-media.js';
 import './iconik-library.css';
 import './drive-library.css';
 
 function Preview({file}){
-  const node=useRef(null);
-  const [src,setSrc]=useState('');
+  const [failed,setFailed]=useState(null);
   const folder=file.mimeType===driveFolder;
   const seconds=Math.floor(Number(file.videoMediaMetadata?.durationMillis)/1000);
   const Icon=folder?Folder:file.mimeType?.startsWith('audio/')?FileAudio:FileVideo;
-  useEffect(()=>{
-    const link=thumbnailUrl(file.thumbnailLink);
-    if(folder||!link)return;
-    const controller=new AbortController();
-    let local;
-    const load=async()=>{
-      observer?.disconnect();
-      try{
-        const blob=await loadDriveThumb(link,controller.signal);
-        if(!controller.signal.aborted)setSrc(local=URL.createObjectURL(blob));
-      }catch{
-        // Some thumbnails are displayable only as an image, without CORS.
-        if(!controller.signal.aborted)setSrc(link);
-      }
-    };
-    const observer=window.IntersectionObserver?new IntersectionObserver(rows=>{
-      if(rows.some(row=>row.isIntersecting))load();
-    }):null;
-    if(observer)observer.observe(node.current);else load();
-    return ()=>{controller.abort();observer?.disconnect();if(local)URL.revokeObjectURL(local);};
-  },[file.thumbnailLink,folder]);
-  return <span className="ik-preview" ref={node}>
-    {src?<img alt="" decoding="async" referrerPolicy="no-referrer" src={src} onError={()=>setSrc('')}/>:<Icon size={folder?34:28} fill={folder?'currentColor':'none'}/>}
+  // Display only. No OAuth header, fetch or canvas access to the image host.
+  const src=!folder&&thumbnailUrl(file.thumbnailLink);
+  return <span className="ik-preview">
+    {src&&failed!==src?<img alt="" loading="lazy" decoding="async" referrerPolicy="no-referrer" src={src} onError={()=>setFailed(src)}/>:<Icon size={folder?34:28} fill={folder?'currentColor':'none'}/>}
     {seconds>0&&<span className="ik-duration">{Math.floor(seconds/60)}:{String(seconds%60).padStart(2,'0')}</span>}
   </span>;
 }

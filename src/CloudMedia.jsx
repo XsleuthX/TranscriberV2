@@ -3,10 +3,10 @@ import {iconikRequest} from './IconikImport.jsx';
 import {driveViewURL} from './drive-sharing.js';
 import DriveLibrary from './DriveLibrary.jsx';
 import DriveSetup from './DriveSetup.jsx';
-import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveError} from './cloud-media.js';
+import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveFeedback,driveError} from './cloud-media.js';
 import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,signInDrive,sourceSize} from './cloud-media.js';
 
-export function DrivePlayback({videoRef,url}){
+export function DrivePlayback({videoRef,url,failure,retry,position,asset}){
   const [open,setOpen]=useState(false);
   const [stats,setStats]=useState({});
   const [issue,setIssue]=useState('');
@@ -15,8 +15,17 @@ export function DrivePlayback({videoRef,url}){
   const [,redraw]=useState(0);
   useEffect(()=>{
     const el=videoRef.current;
-    const activity=event=>driveActivity(url,el,event?.type);
-    const changes=['play','pause','seeking','seeked','loadedmetadata','ended'];
+    if(!el)return;
+    let seekSince=null,lastSeek=0,dropped=0;
+    const activity=event=>{
+      driveActivity(url,el,event?.type);
+      if(event?.type==='seeking')seekSince??=performance.now();
+      if(seekSince!==null&&['seeked','error','emptied'].includes(event?.type)){
+        lastSeek=performance.now()-seekSince;
+        seekSince=null;
+      }
+    };
+    const changes=['play','playing','waiting','pause','seeking','seeked','loadedmetadata','ended','emptied','error'];
     activity();
     changes.forEach(event=>el.addEventListener(event,activity));
     let stalls=0,waitingSince=null,waitMs=0;
@@ -35,11 +44,14 @@ export function DrivePlayback({videoRef,url}){
       for(let i=0;i<v.played.length;i++)played+=v.played.end(i)-v.played.start(i);
       const q=v.getVideoPlaybackQuality?.(),bytes=v.webkitAudioDecodedByteCount;
       const audio=typeof bytes!=='number'?'Unknown':bytes>0?'Decoded':played>=2?'No audio decoded':'Checking…';
-      const waiting=!v.paused&&!v.seeking&&!v.ended&&v.readyState<3;
+      const seekMs=seekSince===null?lastSeek:performance.now()-seekSince;
+      const waiting=(!v.paused&&!v.ended&&v.readyState<3)||(v.seeking&&seekMs>750);
+      driveFeedback(url,ahead,(q?.droppedVideoFrames||0)-dropped,waiting);
+      dropped=q?.droppedVideoFrames||0;
       setStats({ahead:ahead.toFixed(1),rate:(8*sourceSize(url)/v.duration/1e6).toFixed(1),
         frames:q?q.droppedVideoFrames+' / '+q.totalVideoFrames:'Unknown',
         stalls,seconds:((waitMs+(waitingSince===null?0:performance.now()-waitingSince))/1000).toFixed(1),
-        audio,muted:v.muted||!v.volume,waiting});
+        audio,muted:v.muted||!v.volume,waiting,seekSeconds:(seekMs/1000).toFixed(1),seeking:v.seeking});
     };
     sample();
     const timer=setInterval(sample,750);
@@ -47,14 +59,21 @@ export function DrivePlayback({videoRef,url}){
   },[url,videoRef]);
   const silent=stats.audio==='No audio decoded';
   return <div className="drive-playback">
+    {failure&&<div role="alert">
+      <div>{failure.message}</div>
+      <button type="button" onClick={retry}>Retry at {position}</button>
+      {policy.guest&&asset?.drive?.guest&&<GuestActions asset={asset} canPreview/>}
+    </div>}
     <button type="button" aria-label="Drive playback details" aria-expanded={open} onClick={()=>setOpen(!open)}>
       {open?'Close ×':stats.waiting?'Buffering…':silent?stats.audio:'Drive ⓘ'}
     </button>
     {open&&<div role="status">
       {!stats.audio?'Reading media…':<>
+        <div>{policy.guest?'Public Drive':'Signed-in Drive'} · {policy.retries} retries</div>
         <div>File average · {stats.rate} Mbps</div>
         <div>Buffered · {stats.ahead} s ahead</div>
         <div>Stalls · {stats.stalls} ({stats.seconds} s)</div>
+        <div>{stats.seeking?'Seeking':'Last seek'} · {stats.seekSeconds} s</div>
         <div>Dropped frames · {stats.frames}</div>
         <div>Audio · {stats.audio}{stats.muted?' (muted)':''}</div>
         <label className="cache-choice">Playback
@@ -64,7 +83,7 @@ export function DrivePlayback({videoRef,url}){
             <option value="smart">Smart cache</option><option value="stream">Stream</option>
           </select>
         </label>
-        <div>{policy.mode==='stream'?'Memory only':policy.disk?'Saved on this browser':'Memory only · browser storage unavailable'}</div>
+        <div>{policy.mode==='stream'?'Memory only':policy.held?'Cache paused for playback':policy.disk?'Saved on this browser':'Memory only · browser storage unavailable'}</div>
         {cache&&<button type="button" style={{marginTop:5,background:'#2458ad'}} onClick={async()=>{
           setIssue('');
           try{await bufferDriveClip(url);}catch(e){setIssue(e.message);}
@@ -222,7 +241,7 @@ function GuestActions({asset,canPreview,retry}){
     if(viewing)dialog.current?.showModal();
   },[viewing]);
   return <>
-    <button className="btn sm" title={asset.name} onClick={retry}>Retry guest playback</button>
+    {retry&&<button className="btn sm" title={asset.name} onClick={retry}>Retry guest playback</button>}
     {canPreview&&<>
       <button className="btn sm" title={asset.name} onClick={()=>setViewing(true)}>Drive preview</button>
       {viewing&&<dialog className="guest-preview" aria-label="Google Drive preview" ref={dialog}

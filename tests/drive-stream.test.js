@@ -6,8 +6,8 @@ import assert from 'node:assert/strict';
 import {lookAheadBlocks,MiB} from '../src/drive-cache.js';
 
 test('Drive lookahead adapts to bitrate and remains bounded',()=>{
-  assert.equal(lookAheadBlocks(300*MiB,1200,3*MiB,60),5);
-  assert.equal(lookAheadBlocks(5000*MiB,500,3*MiB,60),8);
+  assert.equal(lookAheadBlocks(300*MiB,1200,3*MiB,12),1);
+  assert.equal(lookAheadBlocks(5000*MiB,500,3*MiB,12),2);
   assert.equal(lookAheadBlocks(5000*MiB,NaN,3*MiB,60),1);
 });
 
@@ -23,10 +23,16 @@ test('a cancelled range returning 503 cannot disconnect a newer seek',async t=>{
   const client={postMessage:(data,ports)=>onMessage({data,ports,source:controller})};
   const self={clients:{get:async()=>client},location:{origin:'https://test.invalid'},addEventListener:(k,fn)=>{if(k==='fetch')onRequest=fn;}};
   runInNewContext(readFileSync('public/cloud-media-sw.js','utf8'),{self,URL,Request,Response,MessageChannel,ReadableStream,Number,Promise,setTimeout,clearTimeout});
+  const parts=[];
   globalThis.fetch=async(url,opts)=>{
    if(url==='/api/drive/config')return Response.json({apiKey:'test'});
    if(!url.includes('alt=media'))return Response.json({id:'fixture',size:N,name:'sample.mp4',mimeType:'video/mp4',capabilities:{canDownload:true}});
    const [a,b]=opts.headers.Range.slice(6).split('-').map(Number);
+   if(a>=4*B&&a<5*B){
+     parts.push([a-4*B,b-a+1]);
+     if(parts.length===1||parts.length===3)throw TypeError('Blocked response');
+     return new Response(new Uint8Array(b-a+1).fill((a-4*B)/(MiB/2)),{status:206,headers:{'Content-Range':'bytes '+a+'-'+b+'/'+N}});
+   }
    if(a===2*B){sharedReads++;await sharedGate;opts.signal.throwIfAborted();}
    if(a===B){tries++;started();await respondOld;return new Response(null,{status:503});}
    return new Response(new Uint8Array(b-a+1),{status:206,headers:{'Content-Range':'bytes '+a+'-'+b+'/'+N}});
@@ -56,5 +62,21 @@ test('a cancelled range returning 503 cannot disconnect a newer seek',async t=>{
   releaseShared();
   assert.equal((await playback).byteLength,101);
   assert.equal(sharedReads,1);
+  await t.test('smaller range retries keep successful parts and reassemble in order',async()=>{
+    const end=await range(5*B-101);
+    assert.deepEqual(new Uint8Array(await end.arrayBuffer()),new Uint8Array(101).fill(5));
+    assert.deepEqual(parts,[[0,B],[0,MiB],[MiB,MiB],[MiB,MiB/2],[1.5*MiB,MiB/2],[2*MiB,MiB/2],[2.5*MiB,MiB/2]]);
+    assert.equal(m.drivePolicy(url).retries,2);
+  });
+  const video={paused:false,seeking:false,ended:false,duration:600};
+  m.driveActivity(url,video,'playing');
+  m.driveFeedback(url,3,0,false);
+  assert.equal(m.drivePolicy(url).held,false);
+  m.driveActivity(url,video,'waiting');
+  assert.equal(m.drivePolicy(url).held,true);
+  m.driveActivity(url,video,'playing');
+  assert.equal(m.drivePolicy(url).held,false);
+  m.driveFeedback(url,3,1,false);
+  assert.equal(m.drivePolicy(url).held,true);
   m.forgetSource(url);
 });

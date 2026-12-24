@@ -60,7 +60,7 @@ import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
 import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
-import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError} from './cloud-media.js';
+import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError,clearDriveError} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
 import IconikImport from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
@@ -1728,7 +1728,10 @@ export default function Transcriber() {
     }
     if (ws !== 'multi' && v && playbackSource) {
       if (playing) {v.pause();setTime(v.currentTime);}
-      else v.play().catch(() => { setPlaying(false); setToast('Playback could not start. Relink or reconnect this source.'); });
+      else v.play().catch(error => {
+        if(error.name==='AbortError'||v!==videoRef.current)return;
+        setPlaying(false); setToast('Playback could not start. Relink or reconnect this source.');
+      });
     }
     setPlaying(p => !p);
   }, [playing, playbackSource, youtubeId, ws, mtlDur, duration, time, seek]);
@@ -7341,23 +7344,37 @@ function Viewer({
   const [preview,setPreview]=useState('');
   const [progress,setProgress]=useState(null);
   const conversion=useRef(null),restorePosition=useRef(null);
-  const lastRecovery=useRef(0),resumeAfterLoad=useRef(false);
+  const lastRecovery=useRef(0),recovering=useRef(null);
+  const [driveFailure,setDriveFailure]=useState(null);
+  const retryDrive=(el,at,resume)=>{
+    lastRecovery.current=Date.now();
+    recovering.current={at,resume};
+    setDriveFailure(null);
+    setPlaying(false);setTime(at);
+    clearDriveError(videoUrl);
+    notify('Reconnecting Drive at the current timecode…');
+    el.load();
+  };
   const mediaError=event=>{
     const el=event.currentTarget;
     if(el!==videoRef.current||!el.error)return;
     if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');return;}
     if(!cloudIdentity(mediaInfo))return;
     const code=el.error.code,issue=driveError(videoUrl);
-    if(!audioOnly&&isDriveSource(videoUrl)&&(issue?.retryable||(!issue&&code===2))&&Date.now()-lastRecovery.current>60000){
-      lastRecovery.current=Date.now();
-      const at=el.currentTime||time;
-      restorePosition.current=at;
-      resumeAfterLoad.current=playing;
+    const at=recovering.current?.at??(el.currentTime||time);
+    if(!audioOnly&&isDriveSource(videoUrl)&&(issue?.retryable||(!issue&&code===2))){
+      if(!recovering.current&&Date.now()-lastRecovery.current>60000){
+        retryDrive(el,at,playing);
+        return;
+      }
+      // Retain the verified source and the requested position for manual retry.
+      recovering.current=null;
       setPlaying(false);setTime(at);
-      notify('Reconnecting Drive at the current timecode…');
-      el.load();
+      setDriveFailure({message:issue?.message||'Drive playback interrupted.'});
       return;
     }
+    if(recovering.current)setTime(at);
+    recovering.current=null;
     setPlaying(false);
     if(!audioOnly)onCloudError?.(code);
   };
@@ -7423,11 +7440,10 @@ function Viewer({
     const audio = !width || !height;
     setFormat(previous => previous.audio === audio && (audio || previous.width === width && previous.height === height) ? previous : { audio, width: width || 16, height: height || 9 });
     el.volume = vol; el.muted = muted; el.playbackRate = rate;
-    const at=restorePosition.current??time;
+    const at=recovering.current?.at??restorePosition.current??time;
     restorePosition.current=null;
     if (Number.isFinite(el.duration) && at > 0) el.currentTime = Math.min(at, el.duration);
-    if(resumeAfterLoad.current){
-      resumeAfterLoad.current=false;
+    if(recovering.current?.resume){
       el.play().then(()=>{if(videoRef.current===el&&!el.paused)setPlaying(true);}).catch(()=>{});
     }
     if(!preview)onMeta(el.duration, audioOnly||(!width&&isDriveSource(videoUrl))?{}:{ width, height, mediaKind: audio ? 'audio' : 'video' });
@@ -7449,7 +7465,15 @@ function Viewer({
           <MediaTag onError={mediaError} ref={videoRef} src={preview||videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
             onDurationChange={(e) => {if(!preview)onMeta(e.target.duration);}}
-            onTimeUpdate={(e) => {if(e.target.paused||e.target.seeking)setTime(e.target.currentTime);}} onEnded={() => { if (playing) toggle(); }} />
+            onCanPlay={e=>{
+              const v=e.currentTarget;
+              if(!v.seeking&&recovering.current&&Math.abs(v.currentTime-recovering.current.at)<1)recovering.current=null;
+              if(isDriveSource(videoUrl)&&!v.error)clearDriveError(videoUrl);
+            }}
+            onTimeUpdate={(e) => {
+              const v=e.currentTarget;
+              if(!recovering.current&&!driveFailure&&!v.error&&v.readyState>=1&&(v.paused||v.seeking))setTime(v.currentTime);
+            }} onEnded={() => { if (playing) toggle(); }} />
         ) : !format.audio && (
           <div className="vnone">
             <FileVideo size={22} />
@@ -7458,10 +7482,10 @@ function Viewer({
         )}
         {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>{audioOnly?'Audio preview · Video unavailable':'Audio'}</span></div>}
         {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
-        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl}/>}
+        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl} asset={mediaInfo} failure={driveFailure} retry={()=>retryDrive(videoRef.current,time,false)} position={formatTime(time)}/>}
       </div>}
 
-      <ViewerTransport {...{videoRef,playing,toggle,time,duration,seek,formatTime,tcDur}} native={!stage&&!!videoUrl&&!youtubeId}/>
+      <ViewerTransport {...{videoRef,playing,time,duration,seek,formatTime,tcDur}} toggle={driveFailure?()=>retryDrive(videoRef.current,time,true):toggle} native={!stage&&!!videoUrl&&!youtubeId}/>
       <ViewerOptions {...{vol,muted,setVol,setMuted,volOpen,setVolOpen,rate,setRate,cc,setCc,follow,setFollow,stage,youtubeId}}/>
     </>
   );
