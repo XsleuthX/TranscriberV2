@@ -1,6 +1,6 @@
 // Playback-only records. Source URLs and object URLs never enter the project or the disk index.
 const folder='transcriber-previews-v1', life=7*86400000;
-const MiB=1024**2, limit=2048*MiB;
+const MiB=1024**2, limit=2048*MiB, temporaryLimit=512*MiB;
 const entries=new Map(),listeners=new Set();
 let revision=0,epoch=0;
 export const proxyVersion=()=>revision;
@@ -19,12 +19,15 @@ export function releaseProxy(path){
   entries.delete(path);
   URL.revokeObjectURL(item.url);item.cleanup?.();changed();
 }
-function install(path,file,persisted){
+function install(path,file,persisted,temporary=false){
   releaseProxy(path);
-  entries.set(path,{url:URL.createObjectURL(file),size:file.size,name:file.name,enabled:true,persisted});
+  entries.set(path,{url:URL.createObjectURL(file),size:file.size,name:file.name,enabled:true,persisted,temporary});
   changed();
 }
-const supported=()=>!!(globalThis.navigator?.storage?.getDirectory&&globalThis.crypto?.subtle);
+function supported(){
+  try{return !!(globalThis.navigator?.storage?.getDirectory&&globalThis.crypto?.subtle);}
+  catch{return false;}
+}
 async function directory(create){
   const root=await navigator.storage.getDirectory();
   return root.getDirectoryHandle(folder,{create});
@@ -117,8 +120,38 @@ async function verify(file,duration,signal){
   }
 }
 
+// MP4 finalization can rewrite an earlier header. Keep immutable pages so a
+// positional write never requires copying the whole movie into a JS buffer.
+export function temporaryMovie(maxBytes){
+  const pages=[];
+  let size=0;
+  return {
+    write({position,data}){
+      if(position+data.byteLength>maxBytes)
+        throw Error('Temporary preview limit reached (512 MiB). Clear playback cache or allow site storage.');
+      for(let i=0;i<data.byteLength;){
+        const at=position+i,index=Math.floor(at/MiB),offset=at%MiB;
+        const count=Math.min(MiB-offset,data.byteLength-i);
+        const page=pages[index]??new Blob();
+        const before=page.slice(0,offset),after=page.slice(offset+count);
+        pages[index]=new Blob([before,new Uint8Array(offset-before.size),data.subarray(i,i+count),after]);
+        i+=count;
+      }
+      size=Math.max(size,position+data.byteLength);
+    },
+    finish(){
+      const blank=new Blob([new Uint8Array(MiB)]);
+      const parts=Array.from(pages,(page,i)=>{
+        const missing=Math.min(MiB,size-i*MiB)-(page?.size||0);
+        return missing?new Blob([page??blank.slice(0,0),blank.slice(0,missing)]):page;
+      });
+      return new Blob(parts,{type:'video/mp4'});
+    }
+  };
+}
+
 // Write privately under a temporary name. Only publish after validation.
-export async function buildProxy({path,key,duration,controller,encode}){
+export async function buildProxy({path,key,duration,controller,encode,onTemporary}){
   const {signal}=controller;
   const generation=epoch;
   const estimate=Math.ceil(duration*1_250_000/8)+4*MiB;
@@ -128,28 +161,43 @@ export async function buildProxy({path,key,duration,controller,encode}){
   };
   if(jobs.size)throw Error('Another preview is being prepared. Wait for it to finish.');
   jobs.set(path,controller);
+  const temporary=async reason=>{
+    check();
+    const used=[...entries.values()].reduce((sum,item)=>sum+(item.temporary?item.size:0),0);
+    const remaining=temporaryLimit-used;
+    if(estimate>remaining)throw Error('Temporary preview limit is 512 MiB per tab. Clear playback cache or allow site storage for longer videos.');
+    onTemporary?.(reason);
+    const sink=temporaryMovie(remaining);
+    await encode(sink,remaining);
+    check();
+    const file=sink.finish();
+    await verify(file,duration,signal);
+    check();install(path,file,false,true);
+  };
   const run=async lock=>{
     if(!lock)throw Error('Another tab is preparing a preview. Try again after it finishes.');
     check();
-    let dir;
-    if(supported()){
-      try{dir=await directory(true);}catch{}
-    }
-    if(!dir){
-      if(duration>900)throw Error('Long previews need browser storage. Allow site storage and try again.');
-      const blob=await encode(null,160*MiB);
-      await verify(blob,duration,signal);
-      check();install(path,blob,false);return;
-    }
+    if(!supported())return temporary('Storage API unavailable');
+    let dir,available,fileHandle,sink;
     if(estimate>limit)throw Error('Estimated proxy exceeds the 2 GiB browser preview limit.');
-    const available=await reserve(dir,estimate);
-    check();
-    if(key&&await restoreProxy(path,key,()=>!signal.aborted&&generation===epoch))return;
-    let name=crypto.randomUUID()+'.tmp';
-    const fileHandle=await dir.getFileHandle(name,{create:true});
-    let sink,complete=false;
+    let name;
     try{
+      dir=await directory(true);
+      check();
+      if(key&&await restoreProxy(path,key,()=>!signal.aborted&&generation===epoch))return;
+      available=await reserve(dir,estimate);
+      check();
+      name=crypto.randomUUID()+'.tmp';
+      fileHandle=await dir.getFileHandle(name,{create:true});
       sink=await fileHandle.createWritable();
+    }catch(error){
+      if(fileHandle)await dir.removeEntry(name).catch(()=>{});
+      // Only fall back before reading video. Never restart a failed transfer.
+      if(error.name==='QuotaExceededError'||/cache is full|Not enough browser storage/.test(error.message))throw error;
+      return temporary(error.name);
+    }
+    let complete=false;
+    try{
       check();
       await encode(sink,available);
       check();
@@ -181,7 +229,13 @@ export async function buildProxy({path,key,duration,controller,encode}){
     }
   };
   try{
-    if(navigator.locks)await navigator.locks.request(folder,{ifAvailable:true},run);
-    else await run(true);
+    let entered=false;
+    try{
+      if(navigator.locks)await navigator.locks.request(folder,{ifAvailable:true},lock=>{entered=true;return run(lock);});
+      else {entered=true;await run(true);}
+    }catch(error){
+      if(entered)throw error;
+      await temporary(error.name);
+    }
   }finally{jobs.delete(path);}
 }

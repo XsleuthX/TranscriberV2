@@ -7471,11 +7471,17 @@ function Viewer({
     v.pause();setPlaying(false);setTime(v.currentTime);
     const job=conversion.current=new AbortController();
     const start=performance.now();
+    let temporary=false;
     setProgress('0%');
     try{
       await makePreview(videoUrl,localFile,v.duration,job,percent=>{
         const seconds=Math.ceil((performance.now()-start)/1000*(100-percent)/percent);
-        setProgress(percent+'%'+(percent>=3&&seconds>0?' · ~'+clock(seconds)+' left':''));
+        setProgress((temporary?'Temporary · ':'')+percent+'%'+(percent>=3&&seconds>0?' · ~'+clock(seconds)+' left':''));
+      },reason=>{
+        temporary=true;
+        console.info('Smooth preview using temporary storage',reason);
+        setProgress('Temporary · 0%');
+        notify('Browser cache unavailable. Preparing a temporary preview for this tab.');
       });
       if(!job.signal.aborted){
         setPlaying(false);setDriveFailure(null);
@@ -7541,7 +7547,7 @@ function Viewer({
           title={progress!==null?'Cancel conversion':proxy?'640 × 360 · '+(proxy.size/1048576).toFixed(1)+' MiB · '+(proxy.persisted?'Saved in this browser':'This session'):'Read the full video and save a 640 × 360 copy in this browser. Uses provider bandwidth. Keep this source open.'}>
           {progress!==null?'Cancel · '+progress:preview?'Use original':proxy?'Use cached preview':'Smooth preview'}
         </button>}
-        {preview&&<span style={{float:'right',fontSize:11}}>{proxy.persisted?'Cached':'Preview'} · 360p</span>}
+        {preview&&<span style={{float:'right',fontSize:11}} title={proxy.persisted?'Saved in this browser':'Keep this tab open. Reloading removes this preview.'}>{proxy.persisted?'Cached':'Temporary'} · 360p</span>}
         {youtubeId && <a className="yt-external" href={'https://www.youtube.com/watch?v='+youtubeId} target="_blank" rel="noreferrer">YouTube ↗</a>}
         <span>{name}</span>
       </div>

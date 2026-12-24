@@ -352,8 +352,17 @@ the app verifies provider metadata and checks file identity, revision and size.
 Guest and signed-in Drive previews have separate keys. Signed-in viewers may
 need to reconnect. Relink a local original before reuse. The local key uses
 file metadata and samples from the beginning, middle and end. Sources without
-a stable revision use a session copy. When private browser storage is
-unavailable only short temporary previews (up to 15 minutes) are supported.
+a stable revision use a session copy.
+
+**Temporary · 360p** means the preview lasts only in the current tab.
+If the browser cannot open private file storage, conversion automatically
+uses temporary chunks with a combined 512 MiB limit per tab. The app checks
+estimated size before reading video, then enforces the actual byte limit as
+it writes. The previous 15-minute cutoff is gone. Keep the tab open and
+avoid reloading. Temporary copies are released when you clear playback
+cache or remove the source. If the cache is full or disk space runs out
+during a conversion, the app reports the problem without downloading the
+source again. Free space or clear the playback cache before retrying.
 
 The preview cache has a separate 2 GiB budget and a seven-day reuse window.
 Old previews are pruned when new ones are built. Browser quotas can be lower.

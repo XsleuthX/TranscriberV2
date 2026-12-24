@@ -2,15 +2,15 @@ import {audioRanges,cloudPreviewKey,drivePolicy,isDriveSource} from './cloud-med
 import {buildProxy,localPreviewKey} from './preview-cache.js';
 
 // Keep the original for export and processing. Only the playback layer sees this MP4.
-export async function makePreview(path,file,duration,controller,progress){
+export async function makePreview(path,file,duration,controller,progress,onTemporary){
   const {signal}=controller;
   if(isDriveSource(path)&&drivePolicy(path).mode==='stream')
     throw Error('Select Smart cache under Drive ⓘ before saving a preview.');
   const key=file?await localPreviewKey(file):cloudPreviewKey(path);
   signal.throwIfAborted();
-  await buildProxy({path,key,duration,controller,encode:async(sink,available)=>{
+  await buildProxy({path,key,duration,controller,onTemporary,encode:async(sink,available)=>{
     const {Input,BlobSource,UrlSource,CustomSource,ALL_FORMATS,Output,Mp4OutputFormat,
-      StreamTarget,BufferTarget,Conversion}=await import('mediabunny');
+      StreamTarget,Conversion}=await import('mediabunny');
     signal.throwIfAborted();
     const ranges=audioRanges(path,signal);
     const source=file?new BlobSource(file):ranges?
@@ -27,14 +27,14 @@ export async function makePreview(path,file,duration,controller,progress){
       const video=await input.getPrimaryVideoTrack();
       if(!video)throw Error('Missing video track.');
       const audio=await input.getPrimaryAudioTrack();
-      const target=sink?new StreamTarget(new WritableStream({
+      const target=new StreamTarget(new WritableStream({
         write(chunk){
           signal.throwIfAborted();
-          if(chunk.position+chunk.data.byteLength>available)
+          if(sink.close&&chunk.position+chunk.data.byteLength>available)
             throw Error('Preview cache is full. Clear playback cache and try again.');
           return sink.write(chunk);
         }
-      }),{chunked:true,chunkSize:1024*1024}):new BufferTarget();
+      }),{chunked:true,chunkSize:1024*1024});
       // Write the sample table last. Fast-start in memory would retain the entire movie.
       const output=new Output({format:new Mp4OutputFormat({fastStart:false}),target});
       conversion=await Conversion.init({input,output,tracks:'primary',showWarnings:false,
@@ -52,7 +52,6 @@ export async function makePreview(path,file,duration,controller,progress){
       };
       await conversion.execute();
       signal.throwIfAborted();
-      if(!sink)return new Blob([target.buffer],{type:'video/mp4'});
     }finally{
       signal.removeEventListener('abort',cancel);
       input.dispose();

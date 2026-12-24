@@ -351,10 +351,13 @@ try{
         stalled:results.reduce((s,r)=>s+r.stalled,0),dropped:results.reduce((s,r)=>s+r.dropped,0),frames:results.reduce((s,r)=>s+r.frames,0)}));
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
   }
-  if(process.env.PROXY_CACHE){
-    const long=['long','full'].includes(process.env.PROXY_CACHE);
+  if(process.env.PROXY_CACHE)await previewChecks();
+  else await normalChecks();
+  async function previewChecks(){
+    const temporary=process.env.PROXY_CACHE==='temporary';
+    const long=temporary||['long','full'].includes(process.env.PROXY_CACHE);
     if(long){
-      const rate=process.env.PROXY_CACHE==='full'?25:2;
+      const rate=process.env.PROXY_CACHE==='long'?2:25;
       generate(ffmpeg,['-loglevel','error','-i','test.mp4','-vf','fps='+rate+',scale=1280:720','-c:v','libx264','-preset','veryfast','-g',String(rate),'-bf','0','-b:v','880k','-c:a','copy','seed.mp4']);
       generate(ffmpeg,['-loglevel','error','-stream_loop','105','-i','seed.mp4','-t','2486','-c','copy','-movflags','+faststart','full.mp4']);
       video=readFileSync(path.join(dir,'full.mp4'));
@@ -362,8 +365,11 @@ try{
     guest=true;
     const p=await pageFor(await project('drive','viewer',true),0);
     const media=p.locator('.source-viewer video');
+    if(temporary)await p.evaluate(()=>{
+      navigator.storage.getDirectory=async()=>{throw new DOMException('Private storage unavailable','SecurityError');};
+    });
     const proxyFiles=()=>p.evaluate(async()=>{
-      const root=await navigator.storage.getDirectory();
+      const root=await StorageManager.prototype.getDirectory.call(navigator.storage);
       const dir=await root.getDirectoryHandle('transcriber-previews-v1',{create:true});
       const files=[];
       for await(const h of dir.values())files.push((await h.getFile()).size);
@@ -393,7 +399,13 @@ try{
     const previewInfo=await media.evaluate(v=>({w:v.videoWidth,h:v.videoHeight,d:v.duration,at:v.currentTime,blob:v.src.startsWith('blob:')}));
     const files=await proxyFiles();
     console.log('Full preview',JSON.stringify({elapsed:(Date.now()-start)/1000,originalBytes:video.length,files,...previewInfo,...metrics}));
-    assert.equal(files.length,1);assert.ok(files[0]>10000);
+    if(temporary){
+      assert.deepEqual(files,[]);
+      await expect(p.locator('.viewer .vhead')).toContainText('Temporary · 360p');
+      const size=await media.evaluate(async v=>Number((await fetch(v.src)).headers.get('Content-Length')));
+      console.log('Temporary preview size',size);
+      assert.ok(size>10000&&size<=512*1024**2);
+    }else{assert.equal(files.length,1);assert.ok(files[0]>10000);}
     assert.ok(previewInfo.blob&&previewInfo.w===640&&previewInfo.h===360&&Math.abs(previewInfo.at-3)<.25);
     assert.ok(Math.abs(originalDuration-(long?2486:24))<1);
     assert.ok(Math.abs(previewInfo.d-originalDuration)<.25);
@@ -410,7 +422,7 @@ try{
     await btn(p,'Use cached preview').click();await ready(p);
     guestFailure='forbidden';
     const reads=guestBytes;
-    await p.reload();await ready(p);
+    if(!temporary){await p.reload();await ready(p);}
     await expect(btn(p,'Use original')).toBeVisible();
     await expect(media).toHaveAttribute('src',/^blob:/);
     if(long){
@@ -424,8 +436,17 @@ try{
     });
     console.log('Blocked Drive playback',playback);
     assert.ok(playback.remaining<3.5&&playback.audio>0);
-    assert.equal(guestBytes,reads,'Saved preview should need metadata only');
+    assert.equal(guestBytes,reads,'Preview playback should not read video from Drive');
     assert.equal(metrics.appMedia,0);assert.equal(metrics.serverReads,0);
+    if(temporary){
+      guestFailure='';
+      await p.reload();await ready(p);
+      await expect(btn(p,'Smooth preview')).toBeVisible();
+      await p.context().close();
+      assert.deepEqual(errors,[]);
+      console.log('Temporary playback with storage denied, cancellation, seek, audio and reload passed.');
+      return;
+    }
     guest=false;
     await p.reload();
     await expect(btn(p,'Connect Google Drive')).toBeVisible({timeout:15000});
@@ -474,7 +495,7 @@ try{
       }
       assert.deepEqual(errors,[]);
     }
-  }else await normalChecks();
+  }
   async function normalChecks(){
   if(process.env.DRIVE_PAIR==='1'){
     const original=video;

@@ -1,8 +1,10 @@
-# Transcriber v10.5.2
+# Transcriber v10.5.3
 
 Select **Smooth preview** above a readable video to build a full-length
 640 × 360 playback proxy. Keep the source open until **Cached · 360p**
-appears. **Use original** and **Use cached preview** switch at the current
+or **Temporary · 360p** appears. When the browser cannot open its private
+file storage, the temporary preview works in this tab until reload or close.
+**Use original** and **Use cached preview** switch at the current
 timecode. Each viewer prepares their own copy. See [Smooth preview](CLOUD-MEDIA.md#smooth-preview)
 for storage, access and compatibility details.
 
