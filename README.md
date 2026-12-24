@@ -1,4 +1,4 @@
-# Transcriber v10.4.3
+# Transcriber v10.4.4
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 

@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.4.3
+# Direct media playback in Transcriber v10.4.4
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -87,8 +87,12 @@ The app requests `drive.file` for files you select through Google Picker.
 **Switch Google account** rechecks access with a different account.
 **Disconnect Drive** ends the connection in this tab and retains project links.
 Neither action signs you out of Transcriber or changes file sharing permissions.
-While the Google project is in External testing, only listed testers can authorize
-Drive. The Google project owner controls the audience separately from app releases.
+The hosted Transcriber web client uses an External production audience.
+The workspace password is still required. Google sign-in takes place in the
+Drive tab and only requests drive.file. Users may see the deployment domain
+during consent until brand verification is complete. Workspace administrators
+can still limit third-party apps. YouTube caption access has separate consent.
+Self-hosted installations in Google testing mode require listed testers.
 
 
 On a trusted Windows PC, use **Start Live Test.cmd** or **Start Transcriber.cmd**.
@@ -209,6 +213,15 @@ audio track. The speech engine still needs the decoded mono signal in memory.
 If storage blocks browser reads, choose **Use local copy** and select a file
 with identical start and duration. This also works with a saved WAV while
 the source is offline. An offline selection is for this session only.
+During Iconik preparation, the progress bar shows the current stage. The server
+counts proxy bytes read by the extraction pipeline. An estimate appears after
+three seconds and 1% of the source, based on the average rate since reading
+started. If the file size is unknown, the panel shows MB read. Waiting jobs
+show the number ahead. Transfer and decoding follow extraction. The estimate
+excludes those stages and any speech service time. The browser checks progress
+about every two seconds using a session-bound identifier that expires with
+the request. There is no extra read of the proxy.
+
 Server extraction accepts streamable proxies up to 4 GiB and two hours.
 A single worker processes proxy jobs serially with a 15-minute deadline including
 queue time. For non-streamable containers choose a local copy. Drive has no
@@ -256,7 +269,7 @@ confirms decoding only. Check the source, tab mute, volume and output device
 if it still sounds silent. **Unknown** means the browser does not expose this
 counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
 
-See the [v10.4.3 audio and playback checks](PERFORMANCE-v10.4.3.md) for the current release.
+See the [v10.4.3 audio and playback checks](PERFORMANCE-v10.4.3.md) for the previous release.
 See the [v10.3.3 results](PERFORMANCE-v10.3.3.md) for high-bitrate playback
 and earlier simultaneous-session tests.
 The [v10.3.1 baseline](PERFORMANCE-v10.3.1.md) used muted playback. The

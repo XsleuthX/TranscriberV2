@@ -245,7 +245,7 @@ export function DriveImport({onSelect,onResume,onDisconnect,media,selected,readO
     setMessage('Drive connected. Choose a file or reopen a shared file to grant access.');
   }
   return <div className="cloud-form">
-    <p>Choose a Google account to open files in Drive. Transcriber requests access only to files you select. Your workspace sign-in stays the same.</p>
+    <p>Choose your Google account, then pick a file. Google may display {location.hostname} on the consent screen. Transcriber reads the files you select and leaves the originals unchanged.</p>
     {state==='loading'&&<span>Preparing Google Drive…</span>}
     {state==='error'&&<>
       <div role="alert" className="drive-issue">{message}</div>

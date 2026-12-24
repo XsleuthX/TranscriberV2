@@ -76,7 +76,14 @@ try{
         metrics.serverReads++;
         const bytes=url.includes('signature=audio')?audio:video;
         if(bytes===audio)audioBytes+=bytes.length;
-        return Object.assign(Readable.from([bytes]),{statusCode:200,headers:{'content-length':bytes.length}});
+        async function* throttled(){
+          const step=Math.ceil(bytes.length/16);
+          for(let i=0;i<bytes.length;i+=step){
+            yield bytes.subarray(i,i+step);
+            if(bytes===video)await new Promise(r=>setTimeout(r,480));
+          }
+        }
+        return Object.assign(Readable.from(throttled()),{statusCode:200,headers:{'content-length':bytes.length}});
       }}
   });
   server.prependListener('request',(req,res)=>{
@@ -122,7 +129,7 @@ try{
       document.addEventListener('loadeddata',e=>{if(e.target.matches?.('.viewer video'))stats.decoded=performance.now();},true);
     },i);
     await context.route('https://accounts.google.com/gsi/client',r=>r.fulfill({contentType:'text/javascript',body:
-      "window.google={accounts:{oauth2:{initTokenClient:opts=>({requestAccessToken:()=>opts.callback({access_token:'fixture',expires_in:3600})})}}}"}));
+      "window.google={accounts:{oauth2:{initTokenClient:opts=>({requestAccessToken:params=>{if(opts.scope!=='https://www.googleapis.com/auth/drive.file'||opts.include_granted_scopes!==false||params.prompt!=='select_account')throw Error('Unexpected Google grant');opts.callback({access_token:'fixture',scope:opts.scope,expires_in:3600})}})}}}"}));
     await context.route('https://apis.google.com/js/api.js',r=>r.fulfill({contentType:'text/javascript',body:
       "window.gapi={load:(api,opts)=>{google.picker={Action:{PICKED:'picked'},ViewId:{DOCS:'docs'},DocsView:class{setIncludeFolders(){return this} setMimeTypes(){return this}},PickerBuilder:class{setAppId(){return this}setDeveloperKey(){return this}setOAuthToken(){return this}setOrigin(){return this}addView(){return this}setCallback(fn){this.fn=fn;return this}build(){return this}setVisible(){this.fn({action:'picked',docs:[{id:'fixtureDriveFile'}]})}}};opts.callback()}}"}));
     const page=await context.newPage();
@@ -275,9 +282,16 @@ try{
     await ready(ik);
     await ik.locator('.drawer-tab button[title="Transcribe"]').click();
     await btn(ik,'Prepare audio').click();
+    const stage=ik.getByRole('status',{name:'Media audio preparation'});
+    await expect(stage).toContainText(/Extracting audio.*%.*~.*s left/,{timeout:11000});
+    const meter=ik.getByRole('progressbar',{name:'Audio preparation stage'});
+    const value=Number(await meter.getAttribute('value'));
+    assert.ok(value>0&&value<100);
+    console.log('Measured server extraction',await stage.innerText());
     await expect(ik.locator('.cloud-audio .audio-file')).toContainText('Iconik video proxy',{timeout:18000}).catch(async e=>{
       console.log(await ik.locator('.operation-status').allTextContents());throw e;
     });
+    await expect(meter).toHaveCount(0);
     await ik.evaluate(()=>{window.showDirectoryPicker=()=>navigator.storage.getDirectory().then(root=>root.getDirectoryHandle('iconik-test',{create:true}));});
     await ik.locator('.cloud-audio .audio-options').click();
     await btn(ik,'Choose audio folder').click();

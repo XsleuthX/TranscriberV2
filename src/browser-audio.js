@@ -1,4 +1,5 @@
-import {audioRanges,audioProxyRanges,isDriveSource} from './cloud-media.js';
+import {timedStage,watchExtraction} from './extraction-progress.js';
+import {audioRanges,audioProxyRanges,isDriveSource,sourceSize} from './cloud-media.js';
 
 // Only the mono signal needs to fit in RAM for alignment and speech jobs.
 const rate=16000, maxSamples=rate*60*60*2, maxBytes=44+maxSamples*2;
@@ -107,8 +108,13 @@ export async function prepareCloudAudio({asset,info,folder,local,report,signal,b
     }
   }
   const {CustomSource,BlobSource}=await import('mediabunny');
-  const decode=(source,label,duration)=>convert(source,handle,signal,
-    pct=>report(label+' · '+pct+'%',Math.min(29,2+Math.round(pct*.27))),duration);
+  const decode=(source,label,duration,base=2)=>{
+    const start=performance.now();
+    return convert(source,handle,signal,pct=>{
+      const stage=timedStage(label,pct/100,(performance.now()-start)/1000);
+      report(stage.phase,base+Math.round((29-base)*pct/100),stage.percent);
+    },duration);
+  };
   const result=(samples,label)=>({samples,message:label+(handle?' · Saved '+name:' · Ready in this tab')});
   if(local)return result(await decode(new BlobSource(local),'Reading local copy',asset.duration),'Local copy');
   if(!drive&&!browserOnly){
@@ -116,12 +122,18 @@ export async function prepareCloudAudio({asset,info,folder,local,report,signal,b
     const label=info?.audioProxy?'Iconik audio proxy':'Iconik video proxy';
     report('Preparing Iconik audio on server',2);
     const started=performance.now();
-    const response=await fetch('/api/iconik/audio/'+encodeURIComponent(asset.iconik.assetId)+'/'+encodeURIComponent(proxyId),
-      {signal,headers:{Accept:'audio/mpeg'},cache:'no-store'});
+    const job=crypto.randomUUID();
+    const stop=watchExtraction(job,info?.audioProxy?info.audioProxy.size:sourceSize(asset.url),signal,report);
+    let response;
+    try{
+      response=await fetch('/api/iconik/audio/'+encodeURIComponent(asset.iconik.assetId)+'/'+encodeURIComponent(proxyId),
+        {signal,headers:{Accept:'audio/mpeg','X-Audio-Job':job},cache:'no-store'});
+    }finally{stop();}
     if(!response.ok){
       const data=await response.json().catch(()=>({}));
       throw Error(data.error?.message||data.error||'Iconik audio unavailable. Try Options → Use local copy.');
     }
+    report('Receiving audio…',25);
     const blob=await response.blob();
     signal.throwIfAborted();
     if(!blob.size)throw Error('Empty audio from Iconik.');
@@ -129,7 +141,7 @@ export async function prepareCloudAudio({asset,info,folder,local,report,signal,b
     const mb=n=>(Number(n)/1e6).toFixed(2)+' MB';
     const input=response.headers.get('X-Source-Bytes');
     const stats=(input?mb(input)+' read · ':'')+mb(blob.size)+' received in '+seconds+' s';
-    const samples=await decode(new BlobSource(blob),'Decoding server audio',asset.duration);
+    const samples=await decode(new BlobSource(blob),'Decoding audio',asset.duration,25);
     return result(samples,label+' · '+stats);
   }
   if(!drive&&info?.audioProxy){

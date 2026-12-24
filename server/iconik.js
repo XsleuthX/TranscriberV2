@@ -100,6 +100,7 @@ export function iconikMiddleware(env = {}, deps = {}) {
   const drive=driveConfig(env,deps.localDriveSetup);
   const sessions = new Map();
   const signed = new Map();
+  const audioJobs = new Map();
   const getSession = req => {
     const id = /(?:^|;\s*)transcriber_iconik=([a-f0-9]{48})(?:;|$)/.exec(req.headers.cookie || '')?.[1];
     const session = sessions.get(id);
@@ -180,6 +181,16 @@ export function iconikMiddleware(env = {}, deps = {}) {
         return json(res, 200, { connected: true });
       }
       const session = oauth.enabled?await oauth.session(req):getSession(req);
+      // Polling is optional. A session can only inspect its own in-flight request.
+      const job=req.headers['x-audio-job'];
+      if(job!==undefined&&!UUID.test(job))return json(res,400,{error:'Invalid audio job.'});
+      const slot=job&&session.id+':'+job;
+      if(pathname==='/api/iconik/audio-progress'&&req.method==='GET'){
+        const progress=audioJobs.get(slot);
+        if(!progress)return json(res,404,{error:'No active extraction.'});
+        const {phase,ahead,bytes,total,started}=progress;
+        return json(res,200,{phase,ahead,bytes,total,elapsed:started==null?0:(performance.now()-started)/1000});
+      }
       if(pathname==='/api/iconik/thumbnail'&&req.method==='POST'){
         if(!oauth.enabled)return json(res,403,{error:'Sign in with an individual Iconik account.'});
         const {id}=await bodyJson(req);
@@ -250,8 +261,13 @@ export function iconikMiddleware(env = {}, deps = {}) {
         return res.end();
       }
       if(req.method==='HEAD')return res.end();
-      return await sendProxyAudio(env, signal=>upstream(assetId,proxyId,session,{},signal),
-        res,controller.signal,req.headers.accept==='audio/mpeg');
+      if(slot&&audioJobs.has(slot))return json(res,409,{error:'Audio job already active.'});
+      const status=slot?{phase:'queued',ahead:0}:undefined;
+      if(slot)audioJobs.set(slot,status);
+      try{
+        return await sendProxyAudio(env,signal=>upstream(assetId,proxyId,session,{},signal),
+          res,controller.signal,req.headers.accept==='audio/mpeg',status);
+      }finally{if(slot)audioJobs.delete(slot);}
     } catch (error) {
       if (!res.headersSent && !res.destroyed) json(res, error.status || 400, { error: error.message });
       else res.destroy();

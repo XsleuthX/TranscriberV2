@@ -504,6 +504,8 @@ const CSS = `
 .tx .cloud-audio{margin:0 14px 12px;border-bottom:1px solid var(--rule);padding:6px 0 9px;overflow-wrap:anywhere;font-size:12px}
 .cloud-audio .audio-row,.cloud-audio .audio-ready,.cloud-audio .audio-folder,.cloud-audio .audio-actions{display:flex;align-items:center;gap:6px}
 .cloud-audio .audio-row{min-height:30px;justify-content:space-between}
+.cloud-audio .audio-meter{display:block;width:100%;height:5px;accent-color:var(--accent,#3169e8);margin:3px 0 4px}
+.cloud-audio .audio-row [role=status]{font-variant-numeric:tabular-nums}
 .cloud-audio .audio-ready{color:#247047;font-weight:600}
 .cloud-audio svg{flex-shrink:0}
 .cloud-audio .audio-row .btn.sm{padding-inline:3px}
@@ -1200,7 +1202,7 @@ export default function Transcriber() {
     const update = patch => {
       if (current()) setAudioPreparation(p => p[key]?.id !== id ? p : ({ ...p, [key]: { ...p[key], ...patch } }));
     };
-    return { current, report: (phase, pct) => update({ phase, pct }),
+    return { current, report: (phase, pct, percent) => update({ phase, pct, percent }),
       ready: message => update({ state: 'ready', pct: 100, message }), failed: error => update({ state: 'failed', error: error.message }) };
   };
   const cancelAudioTask = () => {
@@ -1442,7 +1444,7 @@ export default function Transcriber() {
     existing?.controller.abort();
     const controller=new AbortController(),ui=beginPreparation(key);
     const record={url:asset.url,controller,listeners:new Set(progress?[progress]:[])};
-    const report=(phase,pct)=>{ui.report(phase,pct);record.listeners.forEach(fn=>fn(phase,pct));};
+    const report=(phase,pct,percent)=>{ui.report(phase,pct,percent);record.listeners.forEach(fn=>fn(phase,pct));};
     const current=()=>{
       const now=history.current.media[key];
       return ui.current()&&now&&now.url===asset.url&&cloudIdentity(now)===cloudIdentity(asset);

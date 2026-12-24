@@ -16,18 +16,37 @@ const workLimit=12;
 
 // Separate lanes keep a long proxy read from delaying a small speech request.
 function lane(){
-  let tail=Promise.resolve(),pending=0;
-  return async(signal,work)=>{
-    if(pending>=workLimit)throw failure('Audio queue full. Try again shortly.',429);
-    pending++;
-    const job=tail.then(()=>{signal.throwIfAborted();return work();});
+  let tail=Promise.resolve();
+  const pending=new Set();
+  const positions=()=>{
+    let ahead=0;
+    for(const entry of pending){
+      if(entry.signal.aborted)continue;
+      if(entry.status?.phase==='queued')entry.status.ahead=ahead;
+      ahead++;
+    }
+  };
+  return async(signal,work,status)=>{
+    if(pending.size>=workLimit)throw failure('Audio queue full. Try again shortly.',429);
+    const entry={signal,status};
+    pending.add(entry);
+    positions();
+    signal.addEventListener('abort',positions,{once:true});
+    const job=tail.then(()=>{
+      signal.throwIfAborted();
+      if(status)status.phase='connecting';
+      return work();
+    });
     tail=job.catch(()=>{});
-    try{return await job;}finally{pending--;}
+    try{return await job;}finally{
+      signal.removeEventListener('abort',positions);
+      pending.delete(entry);positions();
+    }
   };
 }
 const proxies=lane(),chunks=lane();
 
-async function encode(env,open,signal,compressed,consume){
+async function encode(env,open,signal,compressed,consume,status){
   const space=extractionBudget(env);
   const limit=compressed?compressedLimit:maxSeconds*64000;
   let dir,source,child;
@@ -39,9 +58,11 @@ async function encode(env,open,signal,compressed,consume){
     if(source.statusCode!==200)throw failure('Iconik proxy unavailable. Reconnect and retry.',502);
     const expected=Number(source.headers?.['content-length']);
     if(expected>maxInput)throw failure('Choose a proxy smaller than 4 GiB.',413);
+    if(status)Object.assign(status,{phase:'extracting',bytes:0,total:expected>0?expected:null,started:performance.now()});
     let bytes=0;
     const meter=new Transform({transform(data,encoding,done){
       bytes+=data.length;
+      if(status)status.bytes=bytes;
       done(bytes>maxInput?failure('Proxy exceeds 4 GiB.',413):null,data);
     }});
     signal.throwIfAborted();
@@ -70,14 +91,15 @@ async function encode(env,open,signal,compressed,consume){
   }
 }
 
-export function sendProxyAudio(env,open,res,signal,compressed){
+export function sendProxyAudio(env,open,res,signal,compressed,status){
   const deadline=AbortSignal.any([signal,AbortSignal.timeout(15*60*1000)]);
   return proxies(deadline,()=>encode(env,open,deadline,compressed,async({output,bytes,size})=>{
+    if(status)status.phase='sending';
     res.setHeader('Content-Type',compressed?'audio/mpeg':'application/octet-stream');
     res.setHeader('Content-Length',size);
     res.setHeader('X-Source-Bytes',bytes);
     await pipeline(createReadStream(output),res,{signal:deadline});
-  }));
+  },status),status);
 }
 
 export function compressSpeech(env,wav,signal){

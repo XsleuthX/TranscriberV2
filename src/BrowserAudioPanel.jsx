@@ -29,6 +29,7 @@ export default function BrowserAudioPanel({state,ready,connected,canUseServer,bu
           Options<ChevronDown size={13}/>
         </button>}
     </div>
+    {running&&<progress className="audio-meter" aria-label="Audio preparation stage" max={100} value={state.percent??undefined}/>}
     {failed&&<div role="alert" className="audio-error">{state.error}</div>}
     <div className="audio-details" hidden={!open||running}>
       {ready&&<div className="audio-file">{state.message}</div>}
