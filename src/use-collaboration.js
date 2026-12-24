@@ -255,7 +255,28 @@ export default function useCollaboration({ ready, history, getDocument, applyDoc
       return data;
     }catch(error){update({discussionError:error.message});throw error;}
   };
-  return { ...state, target, name, setName: value => { setName(value); localStorage.setItem('transcriber.displayName', value); },
+  async function claimTranscript(assetKey,onLost){
+    const s=session.current;
+    const send=(action,lease)=>request('/transcription',{method:'POST',
+      body:JSON.stringify({action,assetKey,lease,revision:s.revision})});
+    if(!s.base?.media?.[assetKey]||s.conflict)throw Error('Sync this source before transcribing.');
+    const {data:{lease}}=await send('acquire');
+    let stopped=false;
+    const timer=setInterval(()=>send('renew',lease).catch(()=>{if(!stopped)onLost();}),25000);
+    return async completed=>{
+      stopped=true;clearInterval(timer);
+      if(completed){
+        // Give the shared document time to publish before another editor can start.
+        s.syncSoon?.();
+        for(let i=0;i<40;i++){
+          await new Promise(resolve=>setTimeout(resolve,250));
+          if(equal(s.base?.media?.[assetKey]?.words,refs.current.get().media[assetKey]?.words))break;
+        }
+      }
+      await send('release',lease).catch(()=>{});
+    };
+  }
+  return { ...state, target, claimTranscript, name, setName: value => { setName(value); localStorage.setItem('transcriber.displayName', value); },
     clientId, participantId, comment, refreshDiscussion, setActivity: value => { if (!equal(session.current.activity,value)) { session.current.activity = value; session.current.pulse?.(); } },
     create, newLink, loadVersions, restore, resolve, upload, mediaURL, canCreate: ready,
     syncNow: () => { document.activeElement?.blur(); session.current.syncSoon?.(); session.current.pulse?.(); },

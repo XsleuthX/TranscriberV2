@@ -1,6 +1,8 @@
 import React, {useEffect, useRef, useState} from 'react';
 import {ExternalLink, Search} from 'lucide-react';
 
+import YouTubeCaptions from './YouTubeCaptions.jsx';
+
 const validId = id => typeof id==='string' && /^[\w-]{11}$/.test(id);
 
 function readVideoId(text) {
@@ -21,7 +23,7 @@ function decode(value) {
   })[entity]) || '';
 }
 
-export default function YouTubeLibrary({media,initialId,configured,onSave,onAttach,onOpen}) {
+export default function YouTubeLibrary({media,initialId,configured,onSave,onAttach,onOpen,onCaptions}) {
   const [query,setQuery] = useState('');
   const [label,setLabel] = useState('');
   const [key,setKey] = useState('');
@@ -103,7 +105,7 @@ export default function YouTubeLibrary({media,initialId,configured,onSave,onAtta
           <button className="btn pri" disabled={!!saved} onClick={()=>onSave(selected,label)}>
             {saved?'Saved in Media Pool':'Save reference'}</button>
           {saved && <button className="btn pri" onClick={()=>onOpen(saved[0])}>Open in player</button>}
-          <label className="btn">Attach video file<input hidden type="file" accept="video/*" onChange={e=>{
+          <label className="btn">Attach video or audio<input hidden type="file" accept="video/*,audio/*" onChange={e=>{
             const file=e.target.files?.[0];
             if (file) onAttach(selected,file);
             e.target.value='';
@@ -111,6 +113,7 @@ export default function YouTubeLibrary({media,initialId,configured,onSave,onAtta
           <a href={'https://www.youtube.com/watch?v='+selected} target="_blank" rel="noreferrer">
             Open on YouTube <ExternalLink size={12}/></a>
         </div>
+        {onCaptions&&<YouTubeCaptions key={selected} id={selected} onImport={text=>onCaptions(selected,label,text)}/>}
         <p>Attach a local copy you have permission to use for editing, transcription or AI analysis.</p>
 
       </section>}

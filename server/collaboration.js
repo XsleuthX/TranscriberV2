@@ -63,7 +63,7 @@ export function collaborationMiddleware(env = {}, options = {}) {
   const root = path.resolve(env.COLLAB_DATA_DIR || 'data/collaboration');
   const mediaSecret=token();
   const playback=(record,role)=>digest(mediaSecret+record.id+record[role+'Hash']).slice(0,48);
-  const locks = new Map(), presence = new Map();
+  const locks = new Map(), presence = new Map(), transcriptions = new Map();
   const db=env.COLLAB_DATABASE_URL?postgresStore(env.COLLAB_DATABASE_URL):null;
   // Immutable document trees are shared between readers. Mutation handlers
   // replace the changed branches and publish only after the durable write.
@@ -175,7 +175,7 @@ export function collaborationMiddleware(env = {}, options = {}) {
         await persist(record);
         return json(res, 201, { ...publicRecord(record, 'owner'), ownerKey, editorKey, viewerKey });
       }
-      const route = /^\/api\/collaboration\/projects\/([a-f0-9]{32})(?:\/(presence|discussion|links|media|versions)(?:\/([a-f0-9]{32}))?)?$/.exec(url.pathname);
+      const route = /^\/api\/collaboration\/projects\/([a-f0-9]{32})(?:\/(presence|discussion|links|media|versions|transcription)(?:\/([a-f0-9]{32}))?)?$/.exec(url.pathname);
       if (!route) fail(404, 'Unknown collaboration route.');
       const [, id, operation, mediaId] = route;
       const key = req.headers.authorization?.replace(/^Bearer /, '') || (operation === 'media' && req.method === 'GET' ? url.searchParams.get('key') : '');
@@ -188,6 +188,30 @@ export function collaborationMiddleware(env = {}, options = {}) {
         if(cookie)role=['owner','editor','reviewer','viewer'].find(r=>record[r+'Hash']&&playback(record,r)===cookie);
       }
       if (!role) fail(403, 'This project link is invalid. Ask the owner for a new link.');
+      if(operation==='transcription'&&req.method==='POST'){
+        if(!canEdit(role))fail(403,'An editor link is required to transcribe.');
+        const {action,assetKey,lease,revision}=JSON.parse((await readBody(req,2048)).toString());
+        if(typeof assetKey!=='string'||!['acquire','renew','release'].includes(action))fail(400,'Invalid transcription request.');
+        return await locked(id,async()=>{
+          const current=await load(id);
+          if(!canEdit(roleFor(current,key)))fail(403,'Invitation revoked.');
+          const now=Date.now(),slot=id+'/'+assetKey;
+          for(const [name,entry] of transcriptions)if(entry.until<=now)transcriptions.delete(name);
+          const held=transcriptions.get(slot);
+          if(action==='acquire'){
+            if(!Object.hasOwn(current.document.media,assetKey)||revision!==current.revision)
+              fail(412,'Sync this source with the project, then try again.');
+            if(held)fail(423,'Transcription is already in progress for this source. The result will appear here when shared.');
+          }else if(!held||held.lease!==lease)fail(423,'Transcription reservation expired.');
+          if(action==='release'){
+            transcriptions.delete(slot);
+            return json(res,200,{ok:true});
+          }
+          const entry={lease:held?.lease||token(),until:now+90000};
+          transcriptions.set(slot,entry);
+          return json(res,200,{lease:entry.lease});
+        });
+      }
       if (operation === 'links' && req.method === 'POST') {
         if (!manages(record,role)) fail(403, 'Only the project owner can manage links.');
         const {access='viewer'}=JSON.parse((await readBody(req,1024)).toString()||'{}');

@@ -5,15 +5,7 @@ import { randomBytes } from 'node:crypto';
 import { lookup } from 'node:dns';
 import https from 'node:https';
 import net from 'node:net';
-import { pipeline } from 'node:stream/promises';
-import { Transform } from 'node:stream';
-import { createReadStream, createWriteStream } from 'node:fs';
-import { mkdtemp, rm, stat } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
-import path from 'node:path';
-import { spawn } from 'node:child_process';
-import { extractionBudget } from './extraction-budget.js';
-import ffmpeg from 'ffmpeg-static';
+import {sendProxyAudio} from './speech-audio.js';
 
 const API = 'https://app.iconik.io/API';
 const UUID = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/i;
@@ -170,7 +162,6 @@ export function iconikMiddleware(env = {}, deps = {}) {
     if (!sameOrigin(req, env)) return json(res, 403, { error: 'Open the app from its configured address.' });
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableEnded) controller.abort(); });
-    let folder, space;
     try {
       if(pathname.startsWith('/api/iconik/oauth/')){
         try{return await oauth.handle(req,res,pathname);}
@@ -258,37 +249,12 @@ export function iconikMiddleware(env = {}, deps = {}) {
         res.writeHead(307,{Location:location.href,'Referrer-Policy':'no-referrer','Content-Length':0});
         return res.end();
       }
-      space = extractionBudget(env);
-      space.add(1073741824 + 1024 * 1024);
-      folder = await mkdtemp(path.join(tmpdir(), 'transcriber-iconik-'));
-      const input = path.join(folder, 'proxy'), output = path.join(folder, 'audio.f32');
-      const response = await upstream(assetId, proxyId, session, {}, controller.signal);
-      if (response.statusCode !== 200) { response.resume(); throw new Error(`Audio download failed (HTTP ${response.statusCode}).`); }
-      let bytes = 0;
-      const limit = new Transform({ transform(chunk, encoding, done) {
-        try { space.add(chunk.length); } catch (error) { return done(error); }
-        bytes += chunk.length;
-        done(bytes > 4 * 1024 ** 3 ? new Error('Proxy exceeds the 4 GB extraction limit. Select a smaller proxy.') : null, chunk);
-      } });
-      await pipeline(response, limit, createWriteStream(input), { signal: controller.signal });
-      await new Promise((resolve, reject) => {
-        const child = spawn(env.FFMPEG_PATH || ffmpeg, ['-nostdin', '-v', 'error', '-i', input,
-          '-vn', '-ac', '1', '-ar', '16000', '-f', 'f32le', '-fs', '1073741824', output],
-        { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], signal: controller.signal });
-        child.stderr.resume();
-        child.on('error', () => reject(new Error('Audio extraction could not start. Reinstall dependencies or set FFMPEG_PATH.')));
-        child.on('close', code => code === 0 ? resolve() : reject(new Error('Audio extraction failed. The proxy may have no audio or use an unsupported codec.')));
-      });
-      const info = await stat(output);
-      if (!info.size || info.size >= 1073741824) throw new Error('Audio is empty or exceeds the extraction limit. Use a shorter asset.');
-      res.setHeader('Content-Type', 'application/octet-stream'); res.setHeader('Content-Length', info.size);
-      await pipeline(createReadStream(output), res);
+      if(req.method==='HEAD')return res.end();
+      return await sendProxyAudio(env, signal=>upstream(assetId,proxyId,session,{},signal),
+        res,controller.signal,req.headers.accept==='audio/mpeg');
     } catch (error) {
       if (!res.headersSent && !res.destroyed) json(res, error.status || 400, { error: error.message });
       else res.destroy();
-    } finally {
-      if (folder) await rm(folder, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 }).then(() => space?.release()).catch(() => {});
-      else space?.release();
     }
   };
   middleware.logout=oauth.forget;

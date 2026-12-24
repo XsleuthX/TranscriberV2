@@ -1,4 +1,4 @@
-# Transcriber v10.3.6
+# Transcriber v10.4.3
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 
@@ -51,7 +51,13 @@ internet access and permission to embed the video. If embedding is disabled,
 **Open on YouTube** opens the watch page.
 
 Saved references contain a video ID and label. The player streams from YouTube.
-For transcription, analysis and Timeline editing, use **Attach video file**
+Use **Load captions** with SRT or VTT, or **Import YouTube captions** to choose a track
+on a video you can edit. Direct import requires the YouTube Data API v3 enabled
+for the Google web client, separate consent for `youtube.force-ssl` and an
+eligible account. This scope may require additional verification for public
+use. The browser only lists and downloads captions. See the
+[caption API](https://developers.google.com/youtube/v3/docs/captions/download).
+For transcription, analysis and Timeline editing, use **Attach video or audio**
 to import an authorized local copy as a separate editable asset. This preserves
 the online reference. The project JSON does not include original video files.
 
@@ -323,8 +329,8 @@ Provider/worker failures release progress so you can retry.
 ## Local media preparation
 
 Small media is read in bounded slices with alternate-reader fallback and retries,
-then decoded in the browser. Large media (over 64 MB) and unsupported browser
-audio use FFmpeg on the app server. Import and Transcribe share one preparation
+then decoded in the browser. Large media (over 64 MiB) and QuickTime files use browser demuxing first.
+Unsupported formats can fall back to FFmpeg on the app server. Import and Transcribe share one preparation
 job; decoded audio is cached so later transcription does not re-read the original.
 On a hosted app, this fallback uploads the selected media to that app server.
 Temporary files are removed after audio is delivered, and idle jobs expire.
@@ -386,8 +392,9 @@ server restart or credential expiry.
 The app chooses a completed video proxy, preferring a smaller MP4/WebM, with
 audio-only proxies as a fallback. The app authenticates requests and redirects
 the browser to the provider. See [cloud playback](CLOUD-MEDIA.md) for caching,
-access and Drive fallback. [Browser audio](CLOUD-MEDIA.md#audio-extraction-and-hosted-uploads)
-uses an available audio proxy or reads the video in ranges on your device.
+access and Drive fallback. [Audio preparation](CLOUD-MEDIA.md#audio-extraction-and-hosted-uploads)
+streams an available audio proxy or the selected video proxy to server FFmpeg.
+Choose **Transcribe → Options → Use local copy** to supply the file yourself.
 Choose a private audio folder to save and reuse WAVs across sessions.
 
 After extraction, use **Transcribe**, **Subtitle**, **Translate**, **Find clips**,
@@ -398,8 +405,8 @@ transcript and AI workflows.
 
 Supported: signed-in asset links and UUIDs with completed MP4, WebM, M4A, MP3 or
 WAV proxies. Browser codec support still applies. HLS-only streams, DRM and
-live broadcasts are unsupported. The optional Iconik server extraction fallback
-has separate temporary storage limits. Use smaller proxies for large masters.
+live broadcasts are unsupported. Server extraction supports streamable proxies
+up to 4 GiB and two hours, subject to storage and timeout limits. Use smaller proxies for large masters.
 
 ## Story assembly
 

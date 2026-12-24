@@ -39,7 +39,7 @@ try {
  await page.goto(origin);
  await expect(page.getByText('All changes saved')).toBeVisible();
  await btn('Plug-in').click();
- await expect(btn('No plug-ins installed')).toBeVisible();
+ await expect(btn('Creative Studio')).toBeVisible();
  await page.keyboard.press('Escape');
  await page.keyboard.press('F4');
  await expect(page.getByLabel('Include producer notes')).toHaveCount(1);
@@ -70,7 +70,7 @@ try {
  await btn('Batch transcribe media').click();await snap('batch');
  await btn('Close batch transcription').click();
  await btn('Add media').click();
- await btn('YouTube').click();
+ await page.locator('.mptab').filter({hasText:'YouTube'}).click();
  const input=page.getByLabel('YouTube search');
  await input.fill('https://youtu.be/AbCdef12345?t=10');await btn('Search').click();
  await expect(page.locator('iframe')).toHaveAttribute('src',/embed\/AbCdef12345/);
@@ -84,7 +84,7 @@ try {
  expect(calls[0].key).toBe('fixture');expect(calls[0].url).toContain('videoLicense=creativeCommon');
  await snap('youtube');
  const mp4=spawnSync(ffmpeg,['-v','error','-f','lavfi','-i','color=c=blue:s=160x90:d=1','-f','lavfi','-i','sine=frequency=440:duration=1','-c:v','libx264','-c:a','aac','-movflags','frag_keyframe+empty_moov','-f','mp4','pipe:1'],{windowsHide:true});
- await page.locator('.yt-preview input[type=file]').setInputFiles({name:'Owned local video.mp4',mimeType:'video/mp4',buffer:mp4.stdout});
+ await page.locator('.yt-preview input[accept^="video"]').setInputFiles({name:'Owned local video.mp4',mimeType:'video/mp4',buffer:mp4.stdout});
  await expect(page.locator('.mpname').filter({hasText:'Owned local video.mp4'})).toBeVisible();
  await expect(page.locator('.mpcard').filter({hasText:'Reference link'})).toContainText('Test reference');
  const ref=page.locator('.mpcard').filter({hasText:'Reference link'});
@@ -129,6 +129,27 @@ try {
    console.log(name,'horizontal overflow:',overflow);
    expect(overflow).toBeLessThan(3);
  }
+ await page.keyboard.press('F1');
+ await btn('Add media').click();
+ await page.locator('.mptab').filter({hasText:'YouTube'}).click();
+ await input.fill('https://youtu.be/CCAbcdef123');await btn('Search').click();
+ await page.locator('.yt-preview input[accept^=".srt"]').setInputFiles({name:'sub.vtt',mimeType:'text/vtt',
+   buffer:Buffer.from('WEBVTT\n\n00:00.000 --> 00:02.000\nLocal caption example')});
+ await expect(page.getByText(/Local caption example/).first()).toBeVisible();
+ await page.route('**/api/drive/config',r=>r.fulfill({json:{clientId:'test'}}));
+ await page.route('https://accounts.google.com/gsi/client',r=>r.fulfill({contentType:'application/javascript',
+   body:"window.google={accounts:{oauth2:{initTokenClient:o=>({requestAccessToken:()=>o.callback({access_token:o.include_granted_scopes?'wrong':'temporary'})})}}}"}));
+ await page.route('https://youtube.googleapis.com/**',r=>{
+   if(r.request().headers().authorization!=='Bearer temporary')return r.fulfill({status:403});
+   return r.request().url().includes('/captions/id?tfmt=srt')?
+    r.fulfill({body:'1\n00:00:00,000 --> 00:00:02,000\nImported caption example'}):
+    r.fulfill({json:{items:[{id:'id',snippet:{videoId:'AbCdef12345',language:'en',name:'English'}}]}});
+ });
+ await btn('Add media').click();await page.locator('.mptab').filter({hasText:'YouTube'}).click();
+ await input.fill('https://youtu.be/AbCdef12345');await btn('Search').click();
+ await btn('Import YouTube captions').click();await btn('Sign in to YouTube').click();
+ await btn('Import en English').click();
+ await expect(page.getByText(/Imported caption example/).first()).toBeVisible();
  expect(errors).toEqual([]);
  console.log('All editor checks passed');
 } catch(e) {await snap('failure');throw e;} finally {await browser.close();server.closeAllConnections();server.close();}

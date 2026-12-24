@@ -227,6 +227,12 @@ async function loadGoogle(){
   });
   return window.google;
 }
+export async function prepareYouTubeLogin(){
+  const {clientId}=await driveSettings();
+  if(!clientId)throw Error('Google login is not configured. Load an SRT or VTT file instead.');
+  await script('https://accounts.google.com/gsi/client');
+  return clientId;
+}
 export function prepareDrive(settings){
   if(config&&(config.clientId!==settings.clientId||config.appId!==settings.appId||config.apiKey!==settings.apiKey)){
     grant=null;
@@ -269,13 +275,14 @@ export function signInDrive(){
     client.requestAccessToken({prompt:'select_account'});
   });
 }
+export const driveTypes=['video/mp4','video/webm','video/quicktime','video/x-quicktime','video/mov','video/x-m4v','audio/mp4','audio/mpeg','audio/wav','audio/x-wav','audio/x-m4a','audio/flac','audio/aac','audio/ogg'];
 export function pickDrive(){
   return new Promise((resolve,reject)=>{
     if(!driveReady())return reject(Error('Sign in to Google Drive again.'));
     const p=window.google.picker;
     const picker=new p.PickerBuilder().setAppId(config.appId).setDeveloperKey(config.apiKey)
       .setOAuthToken(grant.token).setOrigin(location.origin)
-      .addView(new p.DocsView(p.ViewId.DOCS).setIncludeFolders(true).setMimeTypes('video/mp4,video/webm,audio/mp4,audio/mpeg,audio/wav'))
+      .addView(new p.DocsView(p.ViewId.DOCS).setIncludeFolders(true).setMimeTypes(driveTypes.join(',')))
       .setCallback(data=>{
         if(data.action===p.Action.PICKED)resolve(data.docs[0].id);
         else if(data.action===p.Action.CANCEL)resolve(null);
@@ -299,7 +306,10 @@ export async function driveSource(id,fail){
   const info=await res.json();
   if(account!==grant)throw Error('Drive account changed. Choose the file again.');
   if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
-  if(!/^(video\/(mp4|webm)|audio\/(mp4|mpeg|wav))$/.test(info.mimeType))throw Error('Select an MP4, WebM or supported audio file.');
+  let mime=String(info.mimeType||'').split(';')[0].toLowerCase();
+  if(mime==='application/octet-stream'&&/\.mov$/i.test(info.name))mime='video/quicktime';
+  if(!driveTypes.includes(mime))throw Error('Select a MOV, MP4, WebM or supported audio file.');
+  info.mimeType=['video/mov','video/x-quicktime'].includes(mime)?'video/quicktime':mime;
   const url=await cached({drive:true,revision:info.version||"",ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
     if(account!==grant)throw Error('Reconnect to Google Drive.');
     try{

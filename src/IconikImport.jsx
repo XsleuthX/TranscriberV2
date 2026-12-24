@@ -7,18 +7,6 @@ export async function iconikRequest(route, body, signal) {
   if (!response.ok || data.error) throw new Error(data.error?.message || data.error || 'Iconik request failed.');
   return data;
 }
-export async function iconikSamples(asset, progress, signal) {
-  progress?.('Preparing Iconik audio', 10);
-  const response = await fetch('/api/iconik/audio/'+encodeURIComponent(asset.iconik.assetId)+'/'+encodeURIComponent(asset.iconik.proxyId),{signal});
-  if (!response.ok) {
-    const data = await response.json().catch(() => ({}));
-    throw new Error(data.error?.message || data.error || 'Iconik audio extraction failed.');
-  }
-  const buffer = await response.arrayBuffer();
-  if (!buffer.byteLength || buffer.byteLength % 4) throw new Error('Incomplete audio received. Reconnect and retry.');
-  progress?.('Audio ready · 16 kHz mono', 30);
-  return new Float32Array(buffer);
-}
 export default function IconikImport({ onImport, reconnect, onSignedIn,media={},readOnly }) {
   const [oauth,setOAuth]=useState(null);
   const check=async()=>{

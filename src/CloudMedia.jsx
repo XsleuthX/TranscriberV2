@@ -109,9 +109,14 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       if(previous?.url&&previous.url!==url)forgetSource(previous.url);
     }
   }
-  function failed(key,url){
+  function failed(key,url,code){
     const entry=entries.current.get(key);
     if(!entry||entry.url!==url)return;
+    // A decoder failure doesn't invalidate the Drive grant or the demuxer's byte source.
+    if(entry.kind==='drive'&&(code===3||code===4)){
+      show(key,{kind:'drive',audioOnly:true,label:'Drive · audio only'});
+      return;
+    }
     if(entry.kind==='iconik'&&!entry.renew)return void connect(key,{renew:true});
     if(entry.kind==='iconik'&&history.current.media[key]?.drive&&driveReady())return void connect(key,{driveFirst:true});
     forgetSource(url);entry.url=null;

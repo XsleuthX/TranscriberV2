@@ -72,7 +72,12 @@ async function convert(source,handle,signal,progress,duration){
   }
 }
 
-export async function prepareCloudAudio({asset,info,folder,local,report,signal}){
+export async function demuxLocal(file,report,signal=new AbortController().signal){
+  const {BlobSource}=await import('mediabunny');
+  return convert(new BlobSource(file),null,signal,pct=>report?.('Reading audio · '+pct+'%',Math.round(5+pct*.24)));
+}
+
+export async function prepareCloudAudio({asset,info,folder,local,report,signal,browserOnly=false,cached}){
   const drive=isDriveSource(asset.url);
   if(!local&&(!asset.url||(!drive&&!asset.iconik)))throw Error('Reconnect this source in Media Pool first.');
   const name=folder&&asset.url?await audioFileName(asset,info):null;
@@ -81,6 +86,17 @@ export async function prepareCloudAudio({asset,info,folder,local,report,signal})
     report('Checking audio folder',1);
     handle=await folder.getFileHandle(name,{create:true});
     const file=await handle.getFile();
+    if(cached){
+      if(file.size)return {samples:cached.samples,message:'File already exists · '+name};
+      report('Saving prepared audio',5);
+      const sink=await handle.createWritable();
+      try{
+        await sink.write(cached.wav());
+        signal.throwIfAborted();
+        await sink.close();
+      }catch(error){await sink.abort().catch(()=>{});throw error;}
+      return {samples:cached.samples,message:'Saved '+name};
+    }
     if(file.size&&local)handle=null; // Never replace a saved WAV with a different local file.
     else if(file.size){
       report('Reading saved WAV',5);
@@ -95,6 +111,27 @@ export async function prepareCloudAudio({asset,info,folder,local,report,signal})
     pct=>report(label+' · '+pct+'%',Math.min(29,2+Math.round(pct*.27))),duration);
   const result=(samples,label)=>({samples,message:label+(handle?' · Saved '+name:' · Ready in this tab')});
   if(local)return result(await decode(new BlobSource(local),'Reading local copy',asset.duration),'Local copy');
+  if(!drive&&!browserOnly){
+    const proxyId=info?.audioProxy?.id||asset.iconik.proxyId;
+    const label=info?.audioProxy?'Iconik audio proxy':'Iconik video proxy';
+    report('Preparing Iconik audio on server',2);
+    const started=performance.now();
+    const response=await fetch('/api/iconik/audio/'+encodeURIComponent(asset.iconik.assetId)+'/'+encodeURIComponent(proxyId),
+      {signal,headers:{Accept:'audio/mpeg'},cache:'no-store'});
+    if(!response.ok){
+      const data=await response.json().catch(()=>({}));
+      throw Error(data.error?.message||data.error||'Iconik audio unavailable. Try Options → Use local copy.');
+    }
+    const blob=await response.blob();
+    signal.throwIfAborted();
+    if(!blob.size)throw Error('Empty audio from Iconik.');
+    const seconds=((performance.now()-started)/1000).toFixed(1);
+    const mb=n=>(Number(n)/1e6).toFixed(2)+' MB';
+    const input=response.headers.get('X-Source-Bytes');
+    const stats=(input?mb(input)+' read · ':'')+mb(blob.size)+' received in '+seconds+' s';
+    const samples=await decode(new BlobSource(blob),'Decoding server audio',asset.duration);
+    return result(samples,label+' · '+stats);
+  }
   if(!drive&&info?.audioProxy){
     try{
       return result(await decode(new CustomSource(audioProxyRanges(info.audioProxy)),'Reading Iconik audio proxy',asset.duration),'Iconik audio proxy');

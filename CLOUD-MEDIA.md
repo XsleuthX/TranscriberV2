@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.3.6
+# Direct media playback in Transcriber v10.4.3
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -177,15 +177,21 @@ For transcription and alignment, Transcriber reuses cached 16 kHz mono
 samples when available. Ordinary playback does not require server extraction.
 
 - **Local** files up to 64 MiB are normally decoded in the browser at import.
-  Larger files wait until audio is needed. Large files and unsupported browser
-  formats can go to the app server in chunks for FFmpeg extraction.
-- **Iconik** first tries a completed M4A, MP3 or WAV proxy on the same asset.
-  If unavailable or incompatible, Transcriber reads the video proxy directly
-  from storage in ranges. The app server handles authorization and redirects.
-  It does not relay the media. Audio-only proxies depend on the library.
+  Larger files wait until audio is needed. Large and QuickTime files use
+  browser demuxing first. Incompatible local formats can fall back to an
+  upload to server FFmpeg.
+- **Iconik** uses the app server for uncached audio, including local recognition.
+  The server streams a matching M4A, MP3 or WAV proxy if available, otherwise
+  the selected video proxy. FFmpeg writes only the extracted sound to temporary
+  storage and sends 48 kbps mono MP3 to the browser (about 22 MB/hour).
+  Server reads can consume the whole proxy. Check your Iconik transfer plan.
+  Playback remains direct. **Options → Use local copy** bypasses the server
+  read. **Try in browser** requires readable storage and a supported decoder.
 - **Google Drive** uses authorized byte ranges in the browser, including when
   playing an active backup. Interleaved files can still require most of the
   video to be downloaded from the provider. No 64 MiB cloud file cap applies.
+  QuickTime MOV files with supported sound can be transcribed even when
+  the browser cannot display the picture. Try Prepare audio for an audio preview.
 
 In **Transcribe → Options**, select **Choose audio folder** in desktop
 Chrome or Edge, then **Prepare audio**. When **Audio ready** appears, open
@@ -203,9 +209,16 @@ audio track. The speech engine still needs the decoded mono signal in memory.
 If storage blocks browser reads, choose **Use local copy** and select a file
 with identical start and duration. This also works with a saved WAV while
 the source is offline. An offline selection is for this session only.
-If Iconik browser preparation fails, **Options → Use server extraction** is an optional
-fallback. Confirming it downloads the proxy to the app server for FFmpeg
-processing. It uses bandwidth and temporary space. Drive has no server fallback.
+Server extraction accepts streamable proxies up to 4 GiB and two hours.
+A single worker processes proxy jobs serially with a 15-minute deadline including
+queue time. For non-streamable containers choose a local copy. Drive has no
+server extraction fallback.
+
+Shared editors reserve a source during transcription. Reservations expire after
+90 seconds without renewal. The shared project carries the resulting transcript.
+This protection is per server process and project source, and resets on restart.
+Large WAV chunks sent for cloud speech are compressed to mono MP3 on the
+app server. The browser still sends WAV chunks to that server.
 
 Cloud transcription sends audio chunks through the app to the selected provider.
 **Share project → Share Media** lets owners and editors upload media or create
@@ -243,8 +256,9 @@ confirms decoding only. Check the source, tab mute, volume and output device
 if it still sounds silent. **Unknown** means the browser does not expose this
 counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
 
+See the [v10.4.3 audio and playback checks](PERFORMANCE-v10.4.3.md) for the current release.
 See the [v10.3.3 results](PERFORMANCE-v10.3.3.md) for high-bitrate playback
-and the latest simultaneous-session tests.
+and earlier simultaneous-session tests.
 The [v10.3.1 baseline](PERFORMANCE-v10.3.1.md) used muted playback. The
 [v10.3.2 results](PERFORMANCE-v10.3.2.md) cover both providers. The
 updated `npm run test:cloud-media` checks unmuted playback with synthetic

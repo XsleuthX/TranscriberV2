@@ -122,9 +122,12 @@ try {
     assetId, proxyId: '22222222-2222-2222-2222-222222222222', name: 'Iconik test footage',
     url: '/fixtures/blue.mp4', audioUrl: '/api/iconik/audio/'+assetId+'/22222222-2222-2222-2222-222222222222',
   } }));
-  await page.route('**/api/iconik/audio/**', route => route.fulfill({
-    contentType: 'application/octet-stream', body: Buffer.from(new Float32Array(16000).fill(.05).buffer),
-  }));
+  const speech=spawnSync(ffmpeg,['-loglevel','error','-i',path.join(directory,'blue.mp4'),'-vn','-ac','1','-ar','16000','-b:a','48k','-f','mp3','pipe:1'],{windowsHide:true});
+  let reads=0;
+  await page.route('**/api/iconik/audio/**',route=>{
+    reads++;
+    return route.fulfill({contentType:'audio/mpeg',body:speech.stdout});
+  });
   let transcriptBytes = 0;
   await page.route('**/api/transcribe', route => {
     transcriptBytes = route.request().postDataBuffer()?.length || 0;
@@ -142,23 +145,16 @@ try {
   await page.getByRole('button', { name: 'Done', exact: true }).click();
   await page.keyboard.press('F2');
   await page.locator('.drawer-tab button[title="Transcribe"]').click();
-  // The fixture has no readable ranges. Server extraction must be deliberate.
-  const prepare=page.getByRole('button',{name:'Prepare audio',exact:true});
-  await prepare.click();
+  expect(reads).toBe(0);
   const panel=page.locator('.cloud-audio');
   const options=panel.getByRole('button',{name:'Options'});
-  await expect(panel.getByRole('alert')).toContainText('Download it in Iconik');
+  await options.click();
   await expect(panel.getByRole('button',{name:'Use local copy'})).toBeVisible();
-  await options.click();
-  page.once('dialog',dialog=>dialog.accept());
-  await page.getByRole('button',{name:'Use server extraction…'}).click();
-  await expect(panel.getByText('Audio ready')).toBeVisible();
-  await expect(options).toHaveAttribute('aria-expanded','false');
-  await options.click();
-  await expect(page.getByText('Prepared on the server for this tab')).toBeVisible();
   await options.click();
   await page.getByRole('button', { name: 'Transcribe → Sub A', exact: true }).click();
   await expect(page.getByText('Imported speech.', { exact: true }).first()).toBeVisible({ timeout: 10000 });
+  expect(reads).toBe(1);
+  await expect(panel.getByText('Audio ready')).toBeVisible();
   if (transcriptBytes < 32000) throw new Error('Transcription did not receive the extracted audio');
   // New speech model selection must send its ID, then request Whisper timing.
   const speechCalls = [];

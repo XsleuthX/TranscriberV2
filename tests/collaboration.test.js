@@ -88,11 +88,22 @@ test('workspace auth, role enforcement, compare-and-swap, durable restart, prese
   assert.equal((await request(route)).status, 403);
   const viewer = await (await request(route, p.viewerKey)).json(); assert.equal(viewer.role, 'viewer');
   assert.ok(!JSON.stringify(viewer).includes(p.editorKey)); assert.ok(!JSON.stringify(viewer).includes('Hash'));
+  const claim=(action,lease,key=p.editorKey)=>request(route+'/transcription',key,{
+    method:'POST',body:JSON.stringify({action,lease,revision:1,assetKey:'a'})});
+  assert.equal((await claim('acquire',null,p.viewerKey)).status,403);
+  const attempts=await Promise.all(Array.from({length:10},()=>claim('acquire')));
+  assert.equal(attempts.filter(r=>r.status===423).length,9);
+  const {lease}=await attempts.find(r=>r.ok).json();
+  assert.ok(lease);
+  assert.equal((await claim('release','incorrect')).status,423);
+  assert.equal((await claim('renew',lease)).status,200);
+  assert.equal((await claim('release',lease)).status,200);
   const put = { method: 'PUT', body: JSON.stringify({ revision: 1, document: document() }) };
   assert.equal((await request(route, p.viewerKey, put)).status, 403);
   const simultaneous = await Promise.all([request(route, p.editorKey, put), request(route, p.editorKey, put)]);
   assert.deepEqual(simultaneous.map(r => r.status).sort(), [200, 409]);
   assert.equal((await (await request(route + '?revision=2', p.viewerKey)).json()).unchanged, true);
+  assert.equal((await claim('acquire')).status,412);
   const invalid = document(); invalid.media.a.cues[0].we = 100;
   assert.equal((await request(route, p.editorKey, { method: 'PUT', body: JSON.stringify({ revision: 2, document: invalid }) })).status, 400);
   const person = await (await request(route + '/presence', p.viewerKey, { method: 'POST', body: JSON.stringify({ clientId: '1'.repeat(32), participantId:'1'.repeat(32), name: '<b>Viewer</b>' }) })).json();

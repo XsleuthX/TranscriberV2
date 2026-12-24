@@ -39,11 +39,17 @@ test('audio endpoint extracts real proxy audio to complete 16 kHz mono samples',
     server = http.createServer((req, res) => middleware(req, res, () => res.end()));
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const response = await fetch(`http://127.0.0.1:${server.address().port}/api/iconik/audio/${asset}/${proxy}`);
-    assert.equal(response.status, 200);
+    assert.equal(response.status, 200, response.ok?undefined:await response.text());
     const samples = new Float32Array(await response.arrayBuffer());
     assert.ok(samples.length >= 16000 && samples.length < 17000, 'Complete one-second audio at 16 kHz');
     assert.ok(samples.some(v => Math.abs(v) > .01), 'Audio contains the tone');
     assert.ok(samples.every(Number.isFinite));
+    const compressed=await fetch(response.url,{headers:{Accept:'audio/mpeg'}});
+    assert.equal(compressed.headers.get('content-type'),'audio/mpeg');
+    assert.equal(Number(compressed.headers.get('x-source-bytes')),bytes.length);
+    const mp3=Buffer.from(await compressed.arrayBuffer());
+    assert.ok(mp3.length>5000&&mp3.length<8000);
+    assert.equal(mp3.toString('ascii',0,3),'ID3');
   } finally {
     if (server) await new Promise(resolve => server.close(resolve));
     await rm(directory, { recursive: true, force: true });

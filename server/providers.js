@@ -1,3 +1,4 @@
+import {compressSpeech} from './speech-audio.js';
 import { deepSeekRequest } from './deepseek.js';
 import { discoveredDeepSeek } from '../src/deepseek-models.js';
 import { DEFAULT_AI_PROVIDER, DEFAULT_OPENAI_MODEL, OPENAI_MODELS, TRANSCRIPTION_MODELS, usesResponses } from '../src/models.js';
@@ -111,7 +112,14 @@ export function providerMiddleware(env = {}, deps = {}) {
       const model = String(req.headers['x-model'] || conf[2]);
       if (engine === 'openai' && !TRANSCRIPTION_MODELS.some(m => m.id === model)) throw new Error('Choose a supported transcription model.');
       const bytes = await readBody(req, 25 * 1024 * 1024);
-      const fd = new FormData(); fd.append('file', new Blob([bytes]), decodeURIComponent(req.headers['x-filename'] || 'audio.wav'));
+      let file=bytes, filename=decodeURIComponent(req.headers['x-filename'] || 'audio.wav');
+      // Keep short timing repairs lossless.
+      if(engine!=='local'&&bytes.length>512*1024&&bytes.toString('ascii',0,4)==='RIFF'&&bytes.toString('ascii',8,12)==='WAVE'){
+        file=await compressSpeech(env,bytes,signal);
+        filename=filename.replace(/\.wav$/i,'')+'.mp3';
+      }
+      const fd=new FormData();
+      fd.append('file',new Blob([file],{type:file===bytes?'audio/wav':'audio/mpeg'}),filename);
       fd.append('model', model);
       const timed = engine !== 'openai' || model === 'whisper-1';
       fd.append('response_format', timed ? 'verbose_json' : 'json');

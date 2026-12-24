@@ -41,12 +41,8 @@ try {
   const prepare=async()=>{
     const panel=page.locator('.cloud-audio');
     await panel.getByRole('button',{name:'Prepare audio'}).click();
-    await expect(panel.getByRole('alert')).toBeVisible();
-    await panel.getByRole('button',{name:'Options'}).click();
-    page.once('dialog',d=>d.accept());
-    await panel.getByRole('button',{name:'Use server extraction…'}).click();
   };
-  const completeAudio = route => route.fulfill({ contentType: 'application/octet-stream', body: Buffer.from(new Float32Array(16000).fill(.05).buffer) });
+  const completeAudio = route => route.fulfill({contentType:'audio/wav',body:recording});
   const result = text => ({ text, words: text.split(' ').map((word, i) => ({ word, start: i * .3, end: (i + 1) * .3 })), segments: [{ text, start: 0, end: .9 }] });
   const project = () => page.evaluate(async () => {
     const db = await new Promise(resolve => { const req = indexedDB.open('transcriber', 1); req.onsuccess = () => resolve(req.result); });

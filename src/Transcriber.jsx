@@ -59,10 +59,10 @@ import { defaultTracks, newMediaTrack, gapAt, rippleGap, adjacentCut, snapEdit, 
 import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
 import BrowserAudioPanel from './BrowserAudioPanel.jsx';
-import {prepareCloudAudio} from './browser-audio.js';
+import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
 import {cloudIdentity,driveSource,isDriveSource,clearMediaCache} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
-import IconikImport, { iconikSamples } from './IconikImport.jsx';
+import IconikImport from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
 import React, { useState, useMemo, useRef, useEffect, useCallback, createContext, useContext } from "react";
 import {
@@ -1433,7 +1433,7 @@ export default function Transcriber() {
       audioFolder.current=folder;setFolderName(folder.name);
     }catch(error){if(error.name!=='AbortError')setToast('Could not open audio folder. Choose a writable folder.');}
   }
-  const remoteSamples = (key,asset,progress,{local,server=false}={}) => {
+  const remoteSamples = (key,asset,progress,{local,browserOnly=false}={}) => {
     const existing=remoteAudioJobs.current.get(key);
     if(existing&&existing.url===asset.url){
       if(progress)existing.listeners.add(progress);
@@ -1451,15 +1451,17 @@ export default function Transcriber() {
     const cancel=()=>controller.abort();
     task?.signal.addEventListener('abort',cancel,{once:true});
     const folder=audioFolder.current,info=cloud.audioInfo(key,asset.url);
+    const cached=folder&&!local&&!browserOnly&&audioOrigins.current.get(key)===asset.url&&pcmStore.current.get(key);
     record.promise=prepareSerial.current(async()=>{
       controller.signal.throwIfAborted();
       if(!current())throw new DOMException('Media changed.','AbortError');
-      if(server)return {samples:await iconikSamples(asset,report,controller.signal),message:'Prepared on the server for this tab'};
-      return prepareCloudAudio({asset,info,folder,local,report,signal:controller.signal});
+      return prepareCloudAudio({asset,info,folder,local,browserOnly,report,signal:controller.signal,
+        cached:cached?{samples:cached,wav:()=>encodeWav(cached)}:null});
     }).then(({samples,message})=>{
       controller.signal.throwIfAborted();
       if(!current())throw new DOMException('Source changed during preparation.','AbortError');
       storeSamples(key,samples);audioOrigins.current.set(key,asset.url);
+      if(!history.current.media[key].duration)patchAsset(key,{duration:samples.length/16000});
       ui.ready(message);
       return samples;
     }).catch(error=>{
@@ -2645,9 +2647,22 @@ export default function Transcriber() {
     // Local speech recognition runs in this browser; preparation may use FFmpeg on the app server.
     if (provider !== "local" && !envKeys[provider] && !keys[provider]) { setKeyModal({ provider }); return {state:'failed',error:'Provider API key is missing.'}; }
 
+    if(sharedReadOnly)return {state:'failed',error:'Read-only project.'};
+    if(collaboration.target&&cur.words?.length&&!window.confirm('This project already has a transcript for '+srcName+'. Run transcription again and replace it?'))
+      return {state:'cancelled'};
     const task = audioTasks.current.start({ kind: 'transcribe', assetKey: key, name: cur.name || srcName });
     if (!task) return {state:'failed',error:'Another audio operation is running.'};
-    const samplesForTask = () => waitForAudio(getSamples(key, (phase, pct) => task.report({ phase, pct })), task.signal);
+    let release,completed=false;
+    const finish=()=>{task.finish();release?.(completed).catch(()=>{});};
+    const samplesForTask = async () => {
+      if(collaboration.target){
+        release=await collaboration.claimTranscript(key,()=>{
+          task.cancel();setToast('Lost the shared transcription reservation. Check your connection.');
+        });
+        assertUnchanged();
+      }
+      return waitForAudio(getSamples(key, (phase, pct) => task.report({ phase, pct })), task.signal);
+    };
     const requestChunk = (blob, filename, provider, opts = {}) => transcribeChunk(blob, filename, provider, { ...opts, signal: task.signal });
 
     const glossaryRules = (dict.asr || []).filter((r) => r.from && r.to).map((r) => [r.from, r.to]);
@@ -2707,6 +2722,7 @@ export default function Transcriber() {
           timingEstimated: clean.cues.some(c => c.timingEstimated) || w.some(w=>w.timingEstimated),
           transcriptionSource: { segments, suppressed:screened.suppressed, words: w0, languages: [], repairCandidates: holes, repaired, repairLimit: 12, unresolved: Math.max(0,holes.length-repaired) } });
         setToast(`${mins} min → ${clean.cues.length} cues, transcribed on this machine ${screened.suppressed.length ? "· Likely stock ending omitted " : ""}· ${repaired} gaps filled · ${clean.cues.filter(c=>c.suspect).length} cues flagged for review.`);
+        completed=true;
         return {state:'completed',text:options.batch ? transcriptText(w) : undefined};
     } catch (err) {
         if (task.signal.aborted) return {state:'cancelled'};
@@ -2726,7 +2742,7 @@ export default function Transcriber() {
           setToast(`Local transcribe failed: ${raw}`);
         }
         return {state:'failed',error:raw};
-      } finally { task.finish(); }
+      } finally { finish(); }
       return;
     }
 
@@ -2846,13 +2862,14 @@ export default function Transcriber() {
         `${holes.length>repaired ? ' · '+(holes.length-repaired)+' possible audio gaps remain for review' : ''}` +
         `${cs.filter((c) => c.suspect).length ? ` · ${cs.filter((c) => c.suspect).length} cue(s) flagged for review` : ""}` +
         `${degraded.length ? ` · ${degraded.length} region(s) with degraded timing` : ""}.`);
+      completed=true;
       return {state:'completed',text:options.batch ? transcriptText(w) : undefined};
     } catch (err) {
       if (task.signal.aborted) return {state:'cancelled'};
       setToast(`Transcribe failed: ${err?.message || err}`);
       return {state:'failed',error:String(err?.message||err)};
     } finally {
-      task.finish();
+      finish();
     }
   };
 
@@ -4119,10 +4136,23 @@ export default function Transcriber() {
     }
     setActiveAsset(key); setSel(null); setSelCue(null); setSelClip(null); setTlSel(null);
   };
+  const importCaptions=(id,label,text)=>{
+    if(sharedReadOnly)return;
+    const {words,cues}=srtToProject(text.replace(/^(?=\d{2}:\d{2}\.\d{3}\s+-->).*$/gm,
+      line=>line.replace(/(^|-->\s*)(\d{2}:\d{2}\.\d{3})/g,(_,prefix,t)=>prefix+'00:'+t)));
+    if(!words.length||!cues.length)throw Error('No timed captions found. Choose an SRT or VTT file.');
+    const known=Object.entries(history.current.media).find(([,a])=>a.type==='youtube'&&a.youtubeId===id);
+    if(known?.[1].words?.length&&!window.confirm('Replace the existing transcript with these captions?'))return;
+    const key=known?.[0]||saveYouTubeReference(id,label);
+    applyTranscript(key,words,cues,{timingEstimated:true,transcriptionModel:'Captions'});
+    setActiveAsset(key);setTime(0);setPlaying(false);setTrack('A');setWs('transcript');setModal(null);
+  };
+
   const saveYouTubeReference = (id,label) => {
     const key = 'youtube_'+crypto.randomUUID();
     setMedia(current=>({...current,[key]:{name:label.trim() || 'YouTube · '+id,type:'youtube',youtubeId:id,
       words:[],cues:[],cuesB:[],clips:[],url:null}}));
+    return key;
   };
 
   const importFiles = (files, youtubeId) => {
@@ -4149,8 +4179,7 @@ export default function Transcriber() {
     if (!recordings.length) return setToast('Overlay added to the media library.');
     openSource(recordings[0][0]);
     setBatchSelected(prev=>new Set([...prev,...recordings.map(([key])=>key)]));
-    // Large recordings require a server upload for extraction. Defer that
-    // work until a transcription or alignment actually needs the audio.
+    // Defer large files until a transcription or alignment needs their audio.
     const eager=recordings.filter(([,file])=>file.size<=64*1024**2);
     setToast(eager.length?'Preparing audio…':'Ready to play. Audio for transcription will be prepared on demand.');
 
@@ -4553,9 +4582,18 @@ export default function Transcriber() {
   if(ws==='timeline'){const clip=clips.find(c=>c.id===selClip);Object.assign(teamContext,{kind:selClip?'clip':'range',id:selClip||'source-range',timeStart:tlSel?.start??clip?.in??time,timeEnd:tlSel?.end??clip?.out});}
   if(ws==='multi'){const clip=mtl.clips.find(c=>mtlSel.has(c.id));const start=mtlMarks.in??clip?.pin??time;Object.assign(teamContext,{kind:mtlSel.size?'multi':'range',id:[...mtlSel][0]||'sequence-range',selectionIds:[...mtlSel].slice(0,100),timeStart:start,timeEnd:mtlMarks.out!=null&&mtlMarks.out>start?mtlMarks.out:clip?.pout});}
 
-  const player = (<Viewer onCloudError={()=>cloud.failed(activeAsset,videoUrl)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
+  const audioOnly=cloud.status[activeAsset]?.audioOnly&&isDriveSource(videoUrl);
+  const fallbackSamples=audioOnly&&audioOrigins.current.get(activeAsset)===videoUrl?pcmStore.current.get(activeAsset):null;
+  const [drivePreview,setDrivePreview]=useState(null);
+  useEffect(()=>{
+    if(!fallbackSamples)return;
+    const url=URL.createObjectURL(encodeWav(fallbackSamples));
+    setDrivePreview({source:videoUrl,url});
+    return ()=>{URL.revokeObjectURL(url);setDrivePreview(null);};
+  },[fallbackSamples,videoUrl]);
+  const player = (<Viewer audioOnly={audioOnly} onCloudError={code=>cloud.failed(activeAsset,videoUrl,code)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
                 mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
-                videoRef={videoRef} videoUrl={videoUrl} playing={playing} toggle={toggle}
+                videoRef={videoRef} videoUrl={audioOnly?(drivePreview?.source===videoUrl?drivePreview.url:null):videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
                 stage={ws === 'multi' ? <ProgramMonitor openPool={() => setModal({kind:'pool'})} doc={programDoc} media={media} time={time} playing={playing}
                   rate={rate} volume={vol} muted={muted} cc={cc} duration={mtlDur} onTime={setTime} onStop={() => setPlaying(false)}
@@ -5274,7 +5312,7 @@ export default function Transcriber() {
                     </select></div>
                   </fieldset><div className="fld">
                     <button className="btn pri" style={{ width: "100%", justifyContent: "center" }}
-                      disabled={!!job||batchBusy||!!youtubeId} title={youtubeId ? "Attach local footage to transcribe this video" : undefined} onClick={()=>runTranscribe()}>
+                      disabled={sharedReadOnly||!!job||batchBusy||!!youtubeId} title={youtubeId ? "Attach local footage to transcribe this video" : undefined} onClick={()=>runTranscribe()}>
                       {job?.kind === "transcribe" ? `${job.phase} ${Math.round(job.pct)}%` : `Transcribe → Sub A`}
                     </button>
                   </div>
@@ -6247,7 +6285,7 @@ export default function Transcriber() {
           onClose={() => setModal(null)}
           onActivate={openSource}
           onRemove={(k, used) => removeAsset(k, used)}
-          youtubeConfigured={envKeys.youtube} initialReference={modal.youtubeId} onSaveReference={saveYouTubeReference}
+          youtubeConfigured={envKeys.youtube} initialReference={modal.youtubeId} onSaveReference={saveYouTubeReference} onCaptions={importCaptions}
           preparations={audioPreparation} onImport={importFiles} onIconik={importIconik}
           onRename={(k, name) => patchAsset(k, { name })}
           onRelink={relinkAsset} />
@@ -6621,10 +6659,13 @@ async function extractAudio(file, onProgress, browserOnly=false) {
   onProgress?.("Reading file", 5);
 
   if (!file.size) throw new Error('This media file is empty.');
-  // Large MP4s must not be decoded as a single multi-gigabyte ArrayBuffer.
-  if (file.size > 64 * 1024 * 1024) {
-    if(browserOnly)throw Error('Use a Drive proxy up to 64 MiB for browser audio preparation.');
-    return serverSamples(file, onProgress);
+  // Read the audio track without allocating a full camera master in memory.
+  if(file.size>64*1024**2||/\.mov$/i.test(file.name)||file.type==='video/quicktime'){
+    try{return await demuxLocal(file,onProgress);}
+    catch(error){
+      if(browserOnly||error.name==='AbortError')throw error;
+      if(file.size>64*1024**2)return serverSamples(file,onProgress);
+    }
   }
   const buf = await readMedia(file, onProgress);
 
@@ -6952,7 +6993,7 @@ function PoolTabs({tab,select,mediaCount,clipCount}) {
  * only Local is wired here, the rest describe what the backend will provide so
  * the shape is right when those routes land.
  */
-function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shared, onDrive, openProxy, media, libraryProps, clipCount, initialTab='media', youtubeConfigured, initialReference, onSaveReference, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
+function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shared, onDrive, openProxy, media, libraryProps, clipCount, initialTab='media', youtubeConfigured, initialReference, onSaveReference, onCaptions, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
   const [tab,setTab] = useState(initialTab);
   const [reconnect,setReconnect]=useState(initialReconnect||'');
   const [cleared,setCleared]=useState(false);
@@ -7000,7 +7041,7 @@ function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shar
 
         {shared&&['iconik','drive'].includes(source)&&<ProjectAccess {...{media,cloud,source}}/>}
         {source==='youtube' ? <YouTubeLibrary media={media} initialId={reference}
-          configured={youtubeConfigured} onSave={onSaveReference} onOpen={key=>{onActivate(key);onClose();}} onAttach={(id,file)=>{
+          configured={youtubeConfigured} onSave={onSaveReference} onCaptions={readOnly?null:onCaptions} onOpen={key=>{onActivate(key);onClose();}} onAttach={(id,file)=>{
             onImport([file],id);
             setQ('');
             setSource('project');
@@ -7269,7 +7310,7 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
 function Viewer({
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
-  formatTime, tcDur, stage, poolOpen, assetCount, onCloudError, mediaInfo = {}, youtubeId, setPlaying, notify,
+  formatTime, tcDur, stage, poolOpen, assetCount, audioOnly, onCloudError, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
@@ -7332,7 +7373,7 @@ function Viewer({
   const ratio = (youtubeId || format.audio) ? 16 / 9 : format.width / format.height;
   const maxHeight=ratio<1&&poolOpen?Math.min(space.height,space.portraitCap??space.height):space.height;
   const stageWidth = Math.min(space.width, (youtubeId ? Math.max(200,maxHeight) : maxHeight) * ratio);
-  const MediaTag = format.audio ? 'audio' : 'video';
+  const MediaTag = audioOnly||format.audio ? 'audio' : 'video';
   const metadata = el => {
     const width = el.videoWidth || 0, height = el.videoHeight || 0;
     const audio = !width || !height;
@@ -7341,7 +7382,7 @@ function Viewer({
     const at=restorePosition.current??time;
     restorePosition.current=null;
     if (Number.isFinite(el.duration) && at > 0) el.currentTime = Math.min(at, el.duration);
-    if(!preview)onMeta(el.duration, { width, height, mediaKind: audio ? 'audio' : 'video' });
+    if(!preview)onMeta(el.duration, audioOnly||(!width&&isDriveSource(videoUrl))?{}:{ width, height, mediaKind: audio ? 'audio' : 'video' });
   };
 
   return (
@@ -7357,17 +7398,17 @@ function Viewer({
       {stage || <div ref={stageRef} className="vstage" aria-label="Source player" style={{ width: stageWidth, height: youtubeId ? Math.max(200, stageWidth / ratio) : stageWidth / ratio, aspectRatio: String(ratio), alignSelf: 'center' }}>
         {youtubeId ? <YouTubePlayer key={youtubeId} id={youtubeId} videoRef={videoRef}
           {...{vol,muted,rate,setRate,time,setTime,setPlaying,onMeta,notify}}/> : videoUrl ? (
-          <MediaTag onError={()=>{if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');}else if(cloudIdentity(mediaInfo)){setPlaying(false);onCloudError?.();}}} ref={videoRef} src={preview||videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
+          <MediaTag onError={event=>{if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');}else if(cloudIdentity(mediaInfo)){setPlaying(false);if(!audioOnly)onCloudError?.(event.currentTarget.error?.code);}}} ref={videoRef} src={preview||videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
             onDurationChange={(e) => {if(!preview)onMeta(e.target.duration);}}
             onTimeUpdate={(e) => {if(e.target.paused||e.target.seeking)setTime(e.target.currentTime);}} onEnded={() => { if (playing) toggle(); }} />
         ) : !format.audio && (
           <div className="vnone">
             <FileVideo size={22} />
-            <span>{cloudIdentity(mediaInfo)?'SOURCE OFFLINE · CONNECT IN MEDIA POOL':'NO SIGNAL — SYNTHETIC CLOCK'}</span>
+            <span>{audioOnly?'Video unavailable · Prepare audio in Transcribe':cloudIdentity(mediaInfo)?'SOURCE OFFLINE · CONNECT IN MEDIA POOL':'NO SIGNAL — SYNTHETIC CLOCK'}</span>
           </div>
         )}
-        {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>Audio</span></div>}
+        {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>{audioOnly?'Audio preview · Video unavailable':'Audio'}</span></div>}
         {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
         {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl}/>}
       </div>}
