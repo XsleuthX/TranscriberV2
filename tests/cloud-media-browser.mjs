@@ -19,6 +19,7 @@ const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
+let driveVersion='1',firstRangeBytes=0;
 let guestFailure='',pickerOrigins=[],previewRequests=0;
 let metrics,needsPicker=false,guest=false,guestBytes=0,writes=0,viewerUrl;
 function fresh(){return {providerBytes:0,ranges:0,appMedia:0,appApi:0,redirects:0,serverReads:0,connections:0};}
@@ -83,7 +84,7 @@ try{
         }
         if(guestFailure==='forbidden')return res.writeHead(403).end('{}');
       }
-      if(!req.url.includes('alt=media'))return res.end(JSON.stringify({ownedByMe:owner,resourceKey:'test_key',name:'Drive interview',id,mimeType:mov?'video/quicktime':'video/mp4',size:String(video.length),capabilities:{canDownload:true,canShare:owner}}));
+      if(!req.url.includes('alt=media'))return res.end(JSON.stringify({version:driveVersion,ownedByMe:owner,resourceKey:'test_key',name:'Drive interview',id,mimeType:mov?'video/quicktime':'video/mp4',size:String(video.length),capabilities:{canDownload:true,canShare:owner}}));
     }else if(req.headers.authorization||req.headers.cookie||!req.url.startsWith('/proxy.mp4?signature=')){
       errors.push('Unexpected credential or provider target');return res.writeHead(403).end();
     }
@@ -96,6 +97,7 @@ try{
     const bytes=source.subarray(start,end+1);
     if(isAudio)audioBytes+=bytes.length;
     metrics.providerBytes+=bytes.length;metrics.ranges++;
+    if(start===0)firstRangeBytes+=bytes.length;
     if(drive&&delay)setTimeout(()=>res.end(bytes),delay);else res.end(bytes);
   });
   const port=await listen(cdn);
@@ -195,11 +197,17 @@ try{
       console.log('Player status',await page.evaluate(()=>[document.querySelector('.viewer video')?.getAttribute('src'),document.querySelector('.mdlist')?.innerText,document.querySelector('.mpsource')?.innerText,navigator.serviceWorker.controller?.scriptURL]));throw e;
     }
   };
-  const project=async (kind,role='editor')=>{
+  const project=async (kind,role='editor',long=false)=>{
     const [width,height]=resolution.split('x').map(Number);
     const asset={type:kind,name:'Interview',mediaKind:'video',duration:24,width,height,words:[],cues:[],cuesB:[],clips:[],
       ...(kind==='iconik'?{iconik:{assetId,proxyId}}:{drive:{id}})};
-    const document={media:{one:asset},rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
+    const media={};
+    if(long){
+      media.offline={...asset,type:'local',drive:undefined,name:'Offline sample'};
+      asset.duration=2486;asset.drive={id,guest:true,resourceKey:'test_key'};
+    }
+    media.one=asset;
+    const document={media,rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
     const res=await fetch(origin+'/api/collaboration/projects',{method:'POST',body:JSON.stringify({document})});
     const room=await res.json();assert.equal(res.status,201,room.error);
     viewerUrl=origin+'/#project='+room.id+'&key='+room.viewerKey;
@@ -257,7 +265,9 @@ try{
             startup:stats.started-stats.click,load:stats.decoded-stats.loaded};
         })()]);
       })));
-      const before=metrics.providerBytes;
+      // Only count the replayed range. Browsers can continue filling the
+      // previous seek at another offset, particularly with a delayed CDN.
+      const before=firstRangeBytes;
       if(kind==='drive'){
         await pages[0].getByLabel('Drive playback details').click();
         await expect(pages[0].locator('.drive-playback')).toContainText('Audio · Decoded');
@@ -266,7 +276,7 @@ try{
         const size=await p.evaluate(async()=>{const response=await fetch(document.querySelector('.viewer video').src,{headers:{Range:'bytes=0-65535'}});return (await response.arrayBuffer()).byteLength;});
         assert.equal(size,65536);
       }));
-      const replay=metrics.providerBytes-before;
+      const replay=firstRangeBytes-before;
       if(!heavy)assert.equal(replay,0);
       assert.equal(metrics.appMedia,0);
       assert.equal(metrics.serverReads,0);
@@ -276,7 +286,7 @@ try{
       assert.ok(results.every(r=>r.elapsed>=9&&Number.isFinite(r.load)&&Number.isFinite(r.startup)),JSON.stringify(results));
       if(heavy&&kind==='drive'){
         const page=pages[0];
-        await page.getByRole('button',{name:/Buffer full clip/}).click();
+        await page.getByRole('button',{name:/Cache entire video/}).click();
         await expect(page.getByRole('button',{name:/Fully buffered/})).toBeVisible({timeout:60000});
         const previous=metrics.providerBytes;
         await page.evaluate(async()=>{
@@ -287,7 +297,7 @@ try{
         });
         assert.equal(metrics.providerBytes,previous,'Replay used the network after buffering');
         await page.getByRole('button',{name:/Fully buffered/}).click();
-        await expect(page.getByRole('button',{name:/Buffer full clip/})).toBeVisible();
+        await expect(page.getByRole('button',{name:/Cache entire video/})).toBeVisible();
         console.log('Full Drive clip replay passed without new provider reads.');
       }
       if(heavy){
@@ -314,6 +324,79 @@ try{
         seekP95:p95(results.flatMap(r=>r.seeks)),minSeconds:Math.min(...results.map(r=>r.elapsed)),
         stalled:results.reduce((s,r)=>s+r.stalled,0),dropped:results.reduce((s,r)=>s+r.dropped,0),frames:results.reduce((s,r)=>s+r.frames,0)}));
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
+  }
+  if(process.env.DRIVE_LONG==='1'){
+    // Match the duration of the long guest project without using its footage.
+    generate(ffmpeg,['-loglevel','error','-stream_loop','103','-i','test.mp4','-t','2486','-c','copy','-movflags','+faststart','long.mp4']);
+    const original=video;
+    video=readFileSync(path.join(dir,'long.mp4'));
+    guest=true;metrics=fresh();
+    const p=await pageFor(await project('drive','viewer',true),7);
+    await ready(p);
+    await p.getByLabel('Drive playback details').click();
+    const mode=p.getByLabel('Drive playback mode');
+    await expect(mode).toHaveValue('smart');
+    await expect(p.locator('.drive-playback')).toContainText('Saved on this browser');
+    await mode.selectOption('stream');
+    await expect(p.locator('.drive-playback')).toContainText('Memory only');
+    await mode.selectOption('smart');
+    await p.getByLabel('Drive playback details').click();
+    await p.locator('.viewer button[title="Play"]').first().click();
+    await p.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>2);
+    const stats=await p.evaluate(async()=>{
+      const v=document.querySelector('.viewer video');
+      const sleep=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+      const event=(name)=>new Promise((resolve,reject)=>{
+        const timer=setTimeout(()=>reject(Error('Timed out: '+name+' at '+v.currentTime)),12000);
+        v.addEventListener(name,()=>{clearTimeout(timer);resolve();},{once:true});
+      });
+      if(Math.abs(v.duration-2486)>1)throw Error('Wrong video');
+      let stalls=0;
+      v.addEventListener('waiting',()=>{if(!v.seeking&&!v.paused)stalls++;});
+      document.querySelector('.viewer .vbar button[title="Pause"]').click();await sleep(300);
+      const seeks=[];
+      for(const time of [342,1220,2410,342,70]){
+        const start=performance.now();
+        const done=event('seeked');v.currentTime=time;await done;
+        if(Math.abs(v.currentTime-time)>.12)throw Error('Wrong seek');
+        seeks.push(Math.round(performance.now()-start));
+        await v.play();await sleep(1300);v.pause();
+        if(v.currentTime-time<1)throw Error('Stalled at '+time);
+      }
+      for(const time of [155,1700,510,2180,330,1950]){v.currentTime=time;await sleep(15);}
+      const done=event('seeked');v.currentTime=355;await done;await sleep(1000);
+      if(v.error||Math.abs(v.currentTime-355)>.12)throw Error('Lost seek');
+      const loaded=event('loadedmetadata');
+      Object.defineProperty(v,'error',{configurable:true,value:{code:2}});
+      v.dispatchEvent(new Event('error'));delete v.error;await loaded;
+      await sleep(1200);
+      if(!v.paused||Math.abs(v.currentTime-355)>.12)throw Error('Reconnect lost position '+v.currentTime);
+      await v.play();await sleep(2500);v.pause();
+      if(v.currentTime<357)throw Error('Resume failed');
+      return {duration:v.duration,seeks,stalls,at:v.currentTime};
+    });
+    console.log('Long guest playback',JSON.stringify({...stats,...metrics}));
+    for(const name of ['Clips','Timeline','Transcript']){
+      const tab=p.locator('.vtabs .vtab').filter({hasText:name});
+      await tab.click();await expect(tab).toHaveClass(/\bon\b/);
+      if(name!=='Timeline')await ready(p);
+    }
+    await p.getByLabel('Drive playback details').click();
+    await p.getByRole('button',{name:/Cache entire video/}).click();
+    await expect(p.getByRole('button',{name:/Fully buffered/})).toBeVisible({timeout:90000});
+    const filled=guestBytes;
+    await p.reload();await ready(p);
+    await p.evaluate(()=>{document.querySelector('.viewer video').currentTime=2100;});
+    await p.waitForFunction(()=>{const v=document.querySelector('.viewer video');return !v.seeking&&v.readyState>=2&&v.currentTime>2099;});
+    assert.equal(guestBytes,filled,'Reload fetched cached media from Drive');
+    assert.equal(metrics.appMedia,0);assert.equal(metrics.serverReads,0);
+    guest=false;
+    await p.reload();
+    await expect(btn(p,'Connect Google Drive')).toBeVisible({timeout:15000});
+    assert.equal(guestBytes,filled);
+    await p.context().close();
+    console.log('Long guest cache replay and revocation passed',video.length);
+    video=original;
   }
   for(const n of (process.env.CLOUD_COUNTS||'5,10').split(',').map(Number).filter(n=>n>0)){
     for(const kind of heavy?['local','iconik','drive']:delay?['drive']:['iconik','drive'])await exercise(n,kind);
@@ -366,6 +449,28 @@ try{
     assert.equal(guestFailure,'');
     await expect(guestPage.locator('.shared-playback')).toHaveCount(0);
     assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
+    await guestPage.getByLabel('Drive playback details').click();
+    await guestPage.getByRole('button',{name:/Cache entire video/}).click();
+    await expect(guestPage.getByRole('button',{name:/Fully buffered/})).toBeVisible();
+    let previous=guestBytes;
+    await guestPage.reload();await ready(guestPage);
+    assert.equal(guestBytes,previous,'Smart cache should serve a replay');
+    driveVersion='2';
+    await guestPage.reload();await ready(guestPage);
+    assert.ok(guestBytes>previous,'Another version must fetch new bytes');
+    await guestPage.getByTitle('Open Media Pool',{exact:true}).first().click();
+    await btn(guestPage,'Clear playback cache').click();
+    await expect(btn(guestPage,'Cache cleared')).toBeVisible();
+    const ledger=()=>guestPage.evaluate(()=>new Promise(resolve=>{
+      const req=indexedDB.open('transcriber-drive-blocks-v1');
+      req.onsuccess=()=>{const rows=req.result.transaction('sizes').objectStore('sizes').getAll();
+        rows.onsuccess=()=>{resolve(rows.result.map(r=>r.start));req.result.close();};};
+    }));
+    assert.deepEqual(await ledger(),[],'No disk blocks should remain after clearing');
+    previous=guestBytes;
+    await guestPage.reload();await ready(guestPage);
+    assert.ok(guestBytes>previous,'Cleared data should be fetched again');
+    console.log('Guest cache reuse, new version and cache clearing passed.');
     await guestPage.context().close();
     guestFailure='forbidden';
     const startDenied=guestBytes;

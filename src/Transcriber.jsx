@@ -60,7 +60,7 @@ import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
 import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
-import {cloudIdentity,driveSource,isDriveSource,clearMediaCache} from './cloud-media.js';
+import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
 import IconikImport from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
@@ -903,6 +903,8 @@ html.tx-timing-drag,html.tx-timing-drag *{-webkit-user-select:none!important;use
 .drive-playback{position:absolute;z-index:2;right:6px;top:6px;max-width:calc(100% - 12px);max-height:calc(100% - 12px);overflow:auto;color:white;text-align:right;font-size:11px;line-height:1.5}
 .tx .drive-playback button,.drive-playback>div{background:#111e;color:white;border-radius:6px;padding:4px 8px}
 .drive-playback>div{max-width:224px;text-align:left;padding:10px;margin-top:3px}
+.cache-choice{display:flex;align-items:center;justify-content:space-between;gap:10px;margin:6px 0 3px}
+.cache-choice select{background:#fff;color:#152d4d;font:inherit;border:0;padding:3px;border-radius:4px}
 .mpsource b{display:block;font-size:15px;margin-bottom:6px;font-weight:500}
 .mpsource p{margin:0;font-size:12.5px;line-height:1.6;color:var(--ink-dim)}
 .mpstub{margin-top:14px;padding:11px;border-radius:8px;border:1px dashed var(--rule-2);font-size:11.5px;color:var(--ink-3)}
@@ -4129,7 +4131,9 @@ export default function Transcriber() {
   };
   const cancelTranscribeBatch=()=>{batchController.current?.abort();audioTasks.current.cancel();};
   const showReference = () => setModal({kind:'pool',youtubeId});
+  const autoOpen=useRef({done:false});
   const openSource = key => {
+    autoOpen.current.done=true;
     if (ws==='multi' && media[key]?.type==='youtube') setWs('transcript');
     if (key !== activeAsset && ws!=='multi') {
       videoRef.current?.pause();
@@ -4138,6 +4142,18 @@ export default function Transcriber() {
     }
     setActiveAsset(key); setSel(null); setSelCue(null); setSelClip(null); setTlSel(null);
   };
+  // The invitation can start on the sample reel, before any Drive
+  // sources have resolved. Select once and never undo manual navigation.
+  useEffect(()=>{
+    const state=autoOpen.current;
+    if(!collaboration.target||!collaboration.ready||state.done)return;
+    state.initial??=activeAsset;
+    if(activeAsset!==state.initial||playing||time>0||ws!=='transcript'||cur.url||cur.youtubeId){
+      state.done=true;return;
+    }
+    const playable=Object.keys(media).find(k=>media[k].url&&!media[k].offline);
+    if(playable)openSource(playable);
+  },[collaboration.ready,activeAsset,media,ws,playing,time]);
   const importCaptions=(id,label,text)=>{
     if(sharedReadOnly)return;
     const {words,cues}=srtToProject(text.replace(/^(?=\d{2}:\d{2}\.\d{3}\s+-->).*$/gm,
@@ -7004,7 +7020,7 @@ function PoolTabs({tab,select,mediaCount,clipCount}) {
 function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shared, onDrive, openProxy, media, libraryProps, clipCount, initialTab='media', youtubeConfigured, initialReference, onSaveReference, onCaptions, preparations={}, activeAsset, rows, onClose, onActivate, onRemove, onImport, onIconik, onRename, onRelink }) {
   const [tab,setTab] = useState(initialTab);
   const [reconnect,setReconnect]=useState(initialReconnect||'');
-  const [cleared,setCleared]=useState(false);
+  const [cleared,setCleared]=useState('');
   const [source, setSource] = useState(initialSource||(initialReference?'youtube':'project'));
   const [reference,setReference] = useState(initialReference);
   const watch = id => {setReference(id);setSource('youtube');};
@@ -7156,7 +7172,7 @@ function MediaPoolModal({ cloud, readOnly, initialSource, initialReconnect, shar
 
         </>}
         <div className="mfoot">
-          {tab==='media'&&<button className="btn sm" onClick={()=>{clearMediaCache();setCleared(true);}}>{cleared?'Cache cleared':'Clear playback cache'}</button>}
+          {tab==='media'&&<button className="btn sm" onClick={async()=>{try{await clearMediaCache();setCleared('Cache cleared');}catch{setCleared('Could not clear disk cache · Retry');}}}>{cleared||'Clear playback cache'}</button>}
           {tab==='media' && source==='project' && <span style={{fontSize:11,color:"var(--chrome-dim)"}}>
             Double-click a card to open it. Double-click its name to rename.
           </span>}
@@ -7325,6 +7341,26 @@ function Viewer({
   const [preview,setPreview]=useState('');
   const [progress,setProgress]=useState(null);
   const conversion=useRef(null),restorePosition=useRef(null);
+  const lastRecovery=useRef(0),resumeAfterLoad=useRef(false);
+  const mediaError=event=>{
+    const el=event.currentTarget;
+    if(el!==videoRef.current||!el.error)return;
+    if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');return;}
+    if(!cloudIdentity(mediaInfo))return;
+    const code=el.error.code,issue=driveError(videoUrl);
+    if(!audioOnly&&isDriveSource(videoUrl)&&(issue?.retryable||(!issue&&code===2))&&Date.now()-lastRecovery.current>60000){
+      lastRecovery.current=Date.now();
+      const at=el.currentTime||time;
+      restorePosition.current=at;
+      resumeAfterLoad.current=playing;
+      setPlaying(false);setTime(at);
+      notify('Reconnecting Drive at the current timecode…');
+      el.load();
+      return;
+    }
+    setPlaying(false);
+    if(!audioOnly)onCloudError?.(code);
+  };
   useEffect(()=>()=>{conversion.current?.abort();},[]);
   useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
   const switchPreview=next=>{
@@ -7390,6 +7426,10 @@ function Viewer({
     const at=restorePosition.current??time;
     restorePosition.current=null;
     if (Number.isFinite(el.duration) && at > 0) el.currentTime = Math.min(at, el.duration);
+    if(resumeAfterLoad.current){
+      resumeAfterLoad.current=false;
+      el.play().then(()=>{if(videoRef.current===el&&!el.paused)setPlaying(true);}).catch(()=>{});
+    }
     if(!preview)onMeta(el.duration, audioOnly||(!width&&isDriveSource(videoUrl))?{}:{ width, height, mediaKind: audio ? 'audio' : 'video' });
   };
 
@@ -7406,7 +7446,7 @@ function Viewer({
       {stage || <div ref={stageRef} className="vstage" aria-label="Source player" style={{ width: stageWidth, height: youtubeId ? Math.max(200, stageWidth / ratio) : stageWidth / ratio, aspectRatio: String(ratio), alignSelf: 'center' }}>
         {youtubeId ? <YouTubePlayer key={youtubeId} id={youtubeId} videoRef={videoRef}
           {...{vol,muted,rate,setRate,time,setTime,setPlaying,onMeta,notify}}/> : videoUrl ? (
-          <MediaTag onError={event=>{if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');}else if(cloudIdentity(mediaInfo)){setPlaying(false);if(!audioOnly)onCloudError?.(event.currentTarget.error?.code);}}} ref={videoRef} src={preview||videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
+          <MediaTag onError={mediaError} ref={videoRef} src={preview||videoUrl} playsInline className="vvid" style={format.audio ? { display: 'none' } : undefined}
             onLoadedMetadata={(e) => metadata(e.currentTarget)}
             onDurationChange={(e) => {if(!preview)onMeta(e.target.duration);}}
             onTimeUpdate={(e) => {if(e.target.paused||e.target.seeking)setTime(e.target.currentTime);}} onEnded={() => { if (playing) toggle(); }} />

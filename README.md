@@ -1,4 +1,9 @@
-# Transcriber v10.4.6
+# Transcriber v10.4.7
+
+Drive playback defaults to **Smart cache**. Open **Drive ⓘ** in the viewer
+to select memory-only **Stream** or **Cache entire video**. Cached sections
+can remain on this device after sign-out. Use **Media Pool → Clear playback
+cache** before leaving a shared computer. See [Direct media playback](CLOUD-MEDIA.md).
 
 See [direct media setup and testing](CLOUD-MEDIA.md).
 

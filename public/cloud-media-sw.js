@@ -10,10 +10,12 @@ self.addEventListener('fetch',event=>{
 async function serve(event,path){
   const client=event.clientId&&await self.clients.get(event.clientId);
   if(!client)return new Response(null,{status:403});
+  let cancelRead;
   const ask=(start,end)=>new Promise((resolve,reject)=>{
     const channel=new MessageChannel();
-    const finish=()=>{clearTimeout(timer);channel.port1.close();};
-    const timer=setTimeout(()=>{finish();reject(Error('Media tab unavailable'));},45000);
+    const finish=()=>{clearTimeout(timer);channel.port1.close();cancelRead=null;};
+    cancelRead=()=>{channel.port1.postMessage({cancel:true});finish();resolve({});};
+    const timer=setTimeout(()=>{channel.port1.postMessage({cancel:true});finish();reject(Error('Media tab unavailable'));},45000);
     channel.port1.onmessage=({data})=>{finish();if(data.error)reject(Error(data.error));else resolve(data);};
     client.postMessage({type:'tx-range',path,start,end},[channel.port2]);
   });
@@ -39,7 +41,7 @@ async function serve(event,path){
       start+=bytes.byteLength;controller.enqueue(bytes);
       if(start>end)controller.close();
     },
-    cancel(){canceled=true;}
+    cancel(){canceled=true;cancelRead?.();}
   });
   return new Response(body,{status:range?206:200,headers});
 }

@@ -28,7 +28,7 @@ export async function guestRead(read,wait=ms=>new Promise(resolve=>setTimeout(re
   for(let attempt=0; ; attempt++){
     try{return await read();}
     catch(error){
-      const transient=error instanceof TypeError||error.name==='TimeoutError'||[502,503,504].includes(error.status);
+      const transient=error instanceof TypeError||error.name==='TimeoutError'||[500,502,503,504].includes(error.status);
       if(!transient||attempt>=2)throw error;
       await wait(600*2**attempt);
     }

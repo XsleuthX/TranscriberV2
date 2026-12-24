@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.4.6
+# Direct media playback in Transcriber v10.4.7
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -207,9 +207,20 @@ Use a current desktop Chrome or Edge browser on HTTPS or localhost. Allow the
 app's service worker, Google sign-in pop-ups and the storage origin. The worker
 serves virtual media URLs only. The tab uses a 32 MiB rolling cache across sources.
 Iconik uses 512 KiB blocks. Drive reads 1 MiB blocks for files up to 32 MiB
-and 3 MiB blocks for larger files with up to two speculative
-reads per source. Seeking may leave some prefetched bytes unused.
-**Clear playback cache** evicts those blocks and releases any pinned Drive clip.
+and 3 MiB blocks for larger files. **Smart cache** is the default. It
+prefetches one block at a time during playback, targeting 30–60 seconds
+ahead with a 24 MiB cap. Seeking cancels obsolete reads. The active
+player can retry a transient failure once per minute at the current position.
+A denial still requires restored access or another playback option.
+
+Smart cache uses up to 2 GiB of local IndexedDB storage across Drive files.
+Guest and signed-in entries are separate. Reopening requires online
+permission and version checks. Further block requests recheck after five
+minutes. Entries expire after seven days and are purged on later writes.
+These unencrypted bytes can survive sign-out. On shared computers use
+**Stream** for memory-only playback and **Media Pool → Clear playback cache**
+to clear stored blocks and release any pinned video. Incognito, limited
+space or missing file versions may restrict caching to memory.
 The browser can also buffer media separately. This is not an offline library.
 
 If Iconik storage does not permit browser range reads across origins or does
@@ -303,11 +314,12 @@ of playback is expected. Repeated buffering near zero during playback suggests s
 delivery. If the buffer stays full while frames drop, try a smaller picture
 size and check decoding performance.
 
-For clips up to 192 MiB, pause and choose **Buffer full clip** in the
-Drive panel. Wait for **Fully buffered**, then play. The copy uses memory
-in this tab and may require downloading the file again. This works for one
-file at a time. Use **Release** to free it or **Cancel** to stop filling it.
-The rolling cache and the browser's own media buffer use additional memory.
+Choose **Cache entire video** in the Drive panel to fill the cache for
+one file at a time. This switches to Smart cache. Wait for **Fully buffered**
+or choose **Cancel** to stop. Files up to 192 MiB can be held in memory.
+Larger files up to 2 GiB require available browser disk storage. **Release**
+unpins the clip. Cached blocks remain eligible for reuse and eviction.
+The browser's own media buffer uses additional memory.
 
 **No audio decoded** means a supported browser reported zero decoded audio
 bytes after playback. Check for a missing or unsupported track. **Decoded**
@@ -315,11 +327,15 @@ confirms decoding only. Check the source, tab mute, volume and output device
 if it still sounds silent. **Unknown** means the browser does not expose this
 counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
 
-See the [v10.4.3 audio and playback checks](PERFORMANCE-v10.4.3.md) for the previous release.
+See the [v10.4.7 playback results](PERFORMANCE-v10.4.7.md) and the
+[earlier audio and playback checks](PERFORMANCE-v10.4.3.md).
 See the [v10.3.3 results](PERFORMANCE-v10.3.3.md) for high-bitrate playback
 and earlier simultaneous-session tests.
 The [v10.3.1 baseline](PERFORMANCE-v10.3.1.md) used muted playback. The
 [v10.3.2 results](PERFORMANCE-v10.3.2.md) cover both providers. The
 updated `npm run test:cloud-media` checks unmuted playback with synthetic
-providers. Set `DRIVE_DELAY_MS=600` and `CLOUD_COUNTS=1` for the delayed
+providers. Set `DRIVE_LONG=1` for a 41:26 synthetic guest video, rapid seeks,
+pause and recovery, workspace switching, full caching and revoked access.
+Use `CLOUD_COUNTS=0` to skip the simultaneous-user portion.
+Set `DRIVE_DELAY_MS=600` and `CLOUD_COUNTS=1` for the delayed
 720p Drive test. Real-account throughput depends on the file and network.

@@ -1,105 +1,212 @@
 import {guestRead,guestHeaders,guestMetadata,reviewFile,enableFile,validFileId} from './drive-sharing.js';
-// Provider credentials and cached video remain in this tab. The player
-// consumes normal seekable URLs. The worker only transports byte ranges.
-const capacity=32*1024*1024;
-const blockSize=source=>source.drive?(source.size>capacity?3:1)*1024*1024:512*1024;
-const clipLimit=192*1024*1024;
-let pinned=null;
-export function driveCacheState(path){
-  if(pinned?.path===path)return pinned.complete?'Ready':Math.floor(100*pinned.loaded/pinned.size)+'%';
-  if(sourceSize(path)<=clipLimit)return 'Buffer full clip';
-}
-export async function bufferDriveClip(path){
-  const source=sources.get(path);
-  if(!source?.drive||source.size>clipLimit)throw Error('Use a Drive proxy up to 192 MiB.');
-  if(pinned?.path===path){pinned=null;return;}
-  const job=pinned={path,size:source.size,loaded:0,blocks:new Map()};
-  let next=0;
-  const fill=async()=>{
-    while(pinned===job&&next<source.size){
-      const start=next;
-      next+=blockSize(source);
-      const bytes=await getBlock(path,source,start);
-      if(pinned!==job)return;
-      job.blocks.set(start,bytes);
-      job.loaded+=bytes.length;
-    }
-  };
-  try{
-    await Promise.all([fill(),fill(),fill()]);
-    job.complete=true;
-  }catch(error){
-    if(pinned!==job)return;
-    pinned=null;
-    throw error;
-  }
-}
+import {MiB,diskLimit,cacheIdentity,diskRead,diskWrite,diskContents,clearDisk,cacheEpoch,lookAheadBlocks} from './drive-cache.js';
+
+const capacity=32*MiB;
+const blockSize=source=>source.drive?(source.size>capacity?3:1)*MiB:512*1024;
+const clipLimit=192*MiB;
+let pinned=null,writesPaused=false;
 const sources=new Map(),blocks=new Map(),pending=new Map();
 let used=0,worker,google,config,grant;
 export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id,m.drive?.guest,m.drive?.resourceKey]):'';
 export function bindFailures(path,handler){const source=sources.get(path);if(source)source.fail=handler;}
 export const sourceSize=path=>sources.get(path)?.size;
 export const isDriveSource=path=>!!sources.get(path)?.drive;
-export function clearMediaCache(){
-  pinned=null;blocks.clear();used=0;
+export const driveError=path=>sources.get(path)?.error;
+export function drivePolicy(path){
+  const s=sources.get(path);
+  return {mode:s?.mode||'smart',disk:!!s?.disk};
+}
+export function setDriveMode(path,mode){
+  const s=sources.get(path);
+  if(!s?.drive)return;
+  for(const item of sources.values())if(item.drive){item.warm?.abort();item.mode=mode;}
+  try{localStorage.setItem('tx.driveMode',mode);}catch{}
+  if(mode==='stream')releasePin();
+}
+export function driveActivity(path,el,event){
+  const s=sources.get(path);
+  if(!s?.drive)return;
+  if(event==='play')writesPaused=false;
+  s.playing=!!el&&!el.paused&&!el.ended&&!el.seeking;
+  if(!s.playing)s.warm?.abort();
+  if(el&&Number.isFinite(el.duration))s.duration=el.duration;
+}
+function releasePin(){
+  if(!pinned)return;
+  pinned.stop.abort();
+  pinned=null;
+}
+export async function clearMediaCache(){
+  // A paused player may still request more data after the clear action.
+  // Ignore those background writes until the user plays or caches again.
+  writesPaused=true;
+  releasePin();blocks.clear();used=0;
+  for(const s of sources.values()){s.warm?.abort();s.stored?.clear();}
+  await clearDisk();
 }
 export function forgetSource(path){
-  if(pinned?.path===path)pinned=null;
+  if(!path)return;
+  if(pinned?.path===path)releasePin();
+  sources.get(path)?.warm?.abort();
   sources.delete(path);
+  for(const [id,job] of pending)if(id.startsWith(path+':'))job.controller.abort();
   for(const [id,bytes] of blocks)if(id.startsWith(path+':')){used-=bytes.length;blocks.delete(id);}
 }
-async function getBlock(path,source,start){
+function remember(id,bytes){
+  if(blocks.has(id))return;
+  while(used+bytes.length>capacity&&blocks.size){
+    const first=blocks.keys().next().value;
+    used-=blocks.get(first).length;blocks.delete(first);
+  }
+  blocks.set(id,bytes);used+=bytes.length;
+}
+async function persist(source,start,bytes,generation){
+  if(writesPaused||!source.disk||source.mode==='stream'||generation!==cacheEpoch())return;
+  try{
+    await diskWrite(source.disk,start,bytes,generation);
+    if(generation===cacheEpoch())source.stored.add(start);
+  }catch{source.disk='';source.stored.clear();}
+}
+async function loadBlock(path,source,start,signal,id){
+  const end=Math.min(source.size,start+blockSize(source))-1;
+  const generation=cacheEpoch();
+  let bytes;
+  if(source.disk&&source.mode!=='stream'&&source.stored.has(start)){
+    try{bytes=await diskRead(source.disk,start,end-start+1);}
+    catch{source.disk='';source.stored.clear();}
+    if(!bytes)source.stored.delete(start);
+  }
+  signal.throwIfAborted();
+  if(!bytes){
+    const before=performance.now();
+    bytes=await source.read(start,end,signal);
+    signal.throwIfAborted();
+    if(bytes.length!==end-start+1)throw Error('Incomplete media range. Reconnect the source.');
+    if(source.drive){
+      const rate=bytes.length*1000/Math.max(1,performance.now()-before);
+      source.throughput=source.throughput?source.throughput*.7+rate*.3:rate;
+      await persist(source,start,bytes,generation);
+    }
+  }
+  signal.throwIfAborted();
+  if(sources.get(path)!==source)throw new DOMException('Disconnected','AbortError');
+  if(generation===cacheEpoch())remember(id,bytes);
+  return bytes;
+}
+// A seek, a thumbnail and an audio reader can share a block. Cancel the
+// underlying request only when the final consumer goes away.
+async function getBlock(path,source,start,signal){
+  signal?.throwIfAborted();
   if(source.drive&&!source.guest&&!driveReady())throw Error('Reconnect Google Drive in Media Pool.');
+  if(source.checkAccess)await source.checkAccess();
+  signal?.throwIfAborted();
+  if(sources.get(path)!==source)throw new DOMException('Disconnected','AbortError');
   if(pinned?.path===path&&pinned.blocks.has(start))return pinned.blocks.get(start);
   const id=path+':'+start;
   if(blocks.has(id)){
     const b=blocks.get(id);blocks.delete(id);blocks.set(id,b);return b;
   }
-  if(pending.has(id))return pending.get(id);
-  const end=Math.min(source.size,start+blockSize(source))-1;
-  const work=source.read(start,end).then(bytes=>{
-    if(bytes.length!==end-start+1)throw Error('Incomplete media range. Reconnect the source.');
-    if(sources.get(path)===source){
-      while(used+bytes.length>capacity){
-        const first=blocks.keys().next().value;
-        used-=blocks.get(first).length;blocks.delete(first);
-      }
-      blocks.set(id,bytes);used+=bytes.length;
-    }
-    return bytes;
-  }).finally(()=>pending.delete(id));
-  pending.set(id,work);return work;
-}
-// Overlap Drive round trips only once the player asks for a stream.
-// Do not prefetch when reconnecting the pool, probing metadata or reading
-// a small bounded range. Demand reads can always jump ahead on seek.
-function readAhead(path,source,offset,end){
-  if(!source.drive||pinned?.path===path)return;
-  const size=blockSize(source);
-  const depth=source.guest?1:2;
-  for(let i=1;i<=depth&&source.ahead<depth;i++){
-    const next=offset+i*size,id=path+':'+next;
-    if(next>end||next>=source.size||blocks.has(id)||pending.has(id))continue;
-    source.ahead++;
-    // A speculative error must not disconnect the currently playing asset.
-    getBlock(path,source,next).catch(()=>{}).finally(()=>source.ahead--);
+  let job=pending.get(id);
+  if(!job||job.controller.signal.aborted){
+    job={controller:new AbortController(),users:0};
+    pending.set(id,job);
+    job.work=loadBlock(path,source,start,job.controller.signal,id).finally(()=>{
+      if(pending.get(id)===job)pending.delete(id);
+    });
   }
+  job.users++;
+  let released=false;
+  const release=()=>{
+    if(released)return;
+    released=true;
+    if(!--job.users&&pending.get(id)===job)job.controller.abort();
+  };
+  signal?.addEventListener('abort',release,{once:true});
+  try{return await job.work;}
+  finally{signal?.removeEventListener('abort',release);release();}
+}
+
+export function driveCacheState(path){
+  const s=sources.get(path);
+  if(!s?.drive)return;
+  if(pinned?.path===path)return pinned.complete?'Ready':Math.floor(100*pinned.loaded/pinned.size)+'%';
+  if(s.size<=(s.disk?diskLimit:clipLimit))return 'Cache entire video';
+}
+export async function bufferDriveClip(path){
+  const s=sources.get(path);
+  if(pinned?.path===path){releasePin();return;}
+  if(!s?.drive||s.size>(s.disk?diskLimit:clipLimit))throw Error('Not enough browser storage for this clip.');
+  writesPaused=false;
+  releasePin();setDriveMode(path,'smart');
+  const job=pinned={path,size:s.size,loaded:0,blocks:new Map(),stop:new AbortController()};
+  const generation=cacheEpoch();
+  try{
+    if(s.size>clipLimit){
+      const estimate=await navigator.storage?.estimate?.();
+      const available=(estimate?.quota??Infinity)-(estimate?.usage||0);
+      if(available<s.size-s.stored.size*blockSize(s))throw Error('Insufficient browser space. Clear playback cache and try again.');
+    }
+    for(let start=0;start<s.size;start+=blockSize(s)){
+      const bytes=await getBlock(path,s,start,job.stop.signal);
+      if(pinned!==job)return;
+      if(s.disk&&!s.stored.has(start))await persist(s,start,bytes,generation);
+      if(s.size<=clipLimit)job.blocks.set(start,bytes);
+      else if(!s.disk)throw Error('Browser storage full. Smart cache will continue in memory.');
+      job.loaded+=bytes.length;
+    }
+    if(s.size>clipLimit&&(await diskContents(s.disk)).size!==Math.ceil(s.size/blockSize(s)))throw Error('Video cache was evicted. Check available storage.');
+    if(pinned===job)job.complete=true;
+  }catch(error){
+    if(pinned!==job)return;
+    releasePin();throw error;
+  }
+}
+
+// Only the foreground source player schedules background work. Bound the
+// window by both playback time and bytes, and keep one speculative read.
+function readAhead(path,s,offset,end){
+  if(writesPaused||!s.drive||!s.playing||s.mode==='stream'||pinned?.path===path)return;
+  const size=blockSize(s);
+  if(end<offset+size)return;
+  if(s.warm&&!s.warm.signal.aborted&&offset>=s.anchor&&offset<=s.anchor+size){
+    s.anchor=offset;return;
+  }
+  s.warm?.abort();
+  const warm=s.warm=new AbortController();
+  s.anchor=offset;
+  const fill=async()=>{
+    for(let next=offset+size;next<s.size&&!warm.signal.aborted;next+=size){
+      const seconds=s.throughput>2*s.size/s.duration?60:30;
+      if(next>s.anchor+size*lookAheadBlocks(s.size,s.duration,size,seconds))break;
+      if(next<=s.anchor||blocks.has(path+':'+next)||s.stored.has(next))continue;
+      await getBlock(path,s,next,warm.signal);
+    }
+  };
+  fill().catch(()=>{}).finally(()=>{if(s.warm===warm)s.warm=null;});
 }
 async function answer(event){
   const {path,start,end}=event.data;
   const port=event.ports[0],source=sources.get(path);
   if(!source)return port.postMessage({error:'Unknown media session'});
   if(start===undefined)return port.postMessage({size:source.size,mime:source.mime});
+  const reader=new AbortController();
+  port.onmessage=event=>{if(event.data?.cancel)reader.abort();};
   try{
     const size=blockSize(source),offset=Math.floor(start/size)*size;
-    const current=getBlock(path,source,offset);
+    const current=getBlock(path,source,offset,reader.signal);
     readAhead(path,source,offset,end);
     const block=await current;
+    if(reader.signal.aborted)return;
     const bytes=block.slice(start-offset,end-offset+1);
     port.postMessage({bytes},[bytes.buffer]);
   }catch(e){
-    port.postMessage({error:'Media unavailable'});source.fail?.(e.message);
-  }
+    if(reader.signal.aborted)return;
+    port.postMessage({error:'Media unavailable'});
+    // Only the active HTML media element can declare a Drive stream lost.
+    // An old seek, abandoned stream or thumbnail request cannot detach it.
+    if(source.drive)source.error=e;
+    else if(e.name!=='AbortError')source.fail?.(e.message);
+  }finally{port.close();}
 }
 if(navigator.serviceWorker)navigator.serviceWorker.addEventListener('message',event=>{
   if(event.data?.type==='tx-range'&&event.ports[0]&&event.source===navigator.serviceWorker.controller)void answer(event);
@@ -126,15 +233,17 @@ async function cached(source){
   try{await getBlock(path,source,0);}catch(error){forgetSource(path);throw error;}
   return path;
 }
-async function readRange(url,start,end,headers={}){
-  const read=()=>fetchRange(url,start,end,headers);
-  return headers['X-Goog-Api-Key']?guestRead(read):read();
+async function readRange(url,start,end,headers={},signal){
+  const drive=!!(headers['X-Goog-Api-Key']||headers.Authorization);
+  const read=()=>{signal?.throwIfAborted();return fetchRange(url,start,end,headers,signal,drive);};
+  return drive?guestRead(read):read();
 }
-async function fetchRange(url,start,end,headers){
+async function fetchRange(url,start,end,headers,signal,drive){
+  const timeout=AbortSignal.timeout(drive?12000:30000);
   const response=await fetch(url,{headers:{...headers,Range:'bytes='+start+'-'+end},cache:'no-store',
     // A website-restricted Google key needs the origin, never a project URL.
     ...(headers['X-Goog-Api-Key']?{credentials:'omit',referrerPolicy:'strict-origin',redirect:'error'}:{credentials:'same-origin'}),
-    signal:AbortSignal.timeout(headers['X-Goog-Api-Key']?12000:30000)});
+    signal:signal?AbortSignal.any([signal,timeout]):timeout});
   if(response.status!==206){
     await response.body?.cancel();
     throw Object.assign(Error('Playback requires byte ranges (HTTP '+response.status+').'),{status:response.status});
@@ -151,7 +260,7 @@ async function fetchRange(url,start,end,headers){
     if(pos+value.length>bytes.length){await reader.cancel();throw Error('Unexpected range size.');}
     bytes.set(value,pos);pos+=value.length;
   }
-  if(pos!==bytes.length)throw Error('Incomplete media range.');
+  if(pos!==bytes.length)throw new TypeError('Incomplete media range.');
   return bytes;
 }
 export async function iconikSource(asset,fail){
@@ -403,42 +512,65 @@ export async function driveSource(id,fail,publicRef=null){
   if(!validDriveId(id))throw Error('Invalid Google Drive file.');
   const base='https://www.googleapis.com/drive/v3/files/'+id+'?supportsAllDrives=true';
   const account=grant;
-  let info,headers;
+  let headers,key;
   if(publicRef){
     if(publicRef.id!==id)throw Error('Invalid guest file.');
-    const key=publicKey(await driveSettings());
+    key=publicKey(await driveSettings());
     headers=guestHeaders(publicRef,key);
-    info=await guestMetadata(publicRef,key);
-  }else{
+  }
+  async function metadata(){
+    if(publicRef)return guestMetadata(publicRef,key);
+    if(account!==grant)throw Error('Reconnect Google Drive.');
     const res=await fetch(base+'&fields=id,name,mimeType,size,version,capabilities(canDownload)',{
       headers:authorization(),cache:'no-store',signal:AbortSignal.timeout(15000)});
     if(account!==grant)throw Error('Drive account changed. Choose the file again.');
     if(res.status===401)grant=null;
-    if(!res.ok)throw Error(res.status===429?'Drive is busy. Retry later.':'Select the same file in Google Drive and check your access.');
-    info=await res.json();
+    if(!res.ok)throw Object.assign(Error(res.status===429?'Drive is busy. Retry later.':'Select the same file in Google Drive and check your access.'),{status:res.status});
+    const info=await res.json();
     if(account!==grant)throw Error('Drive account changed. Choose the file again.');
+    return info;
   }
+  const info=await guestRead(metadata);
+  if(info.id!==id)throw Error('Drive returned a different file.');
   if(!info.capabilities?.canDownload)throw Error('The Drive owner must allow downloads for this file.');
   let mime=String(info.mimeType||'').split(';')[0].toLowerCase();
   if(mime==='application/octet-stream'&&/\.mov$/i.test(info.name))mime='video/quicktime';
   if(!driveTypes.includes(mime))throw Error('Select a MOV, MP4, WebM or supported audio file.');
   info.mimeType=['video/mov','video/x-quicktime'].includes(mime)?'video/quicktime':mime;
-  const url=await cached({drive:true,guest:!!publicRef,revision:info.version||"",ahead:0,size:Number(info.size),mime:info.mimeType,fail,read:async(a,b)=>{
+  let mode='smart',disk='',stored=new Set();
+  try{if(localStorage.getItem('tx.driveMode')==='stream')mode='stream';}catch{}
+  try{
+    disk=await cacheIdentity(id,info,!!publicRef);
+    if(disk)stored=await diskContents(disk);
+  }catch{disk='';}
+  let validated=Date.now(),validation;
+  const checkAccess=()=>{
+    if(!publicRef&&account!==grant)throw Error('Reconnect Google Drive.');
+    if(Date.now()-validated<300000)return;
+    return validation??=guestRead(metadata).then(next=>{
+      if(!next.capabilities?.canDownload||next.id!==id||next.version!==info.version||next.size!==info.size)
+        throw Object.assign(Error('File or access changed. Reconnect in Media Pool.'),{status:403});
+      validated=Date.now();
+    }).finally(()=>{validation=null;});
+  };
+  const url=await cached({drive:true,guest:!!publicRef,mode,disk,stored,checkAccess,revision:info.version||'',size:Number(info.size),mime:info.mimeType,fail,read:async(a,b,signal)=>{
     if(!publicRef&&account!==grant)throw Error('Reconnect to Google Drive.');
     try{
-      const bytes=await readRange(base+'&alt=media',a,b,headers||authorization());
+      const bytes=await readRange(base+'&alt=media',a,b,headers||authorization(),signal);
       if(!publicRef&&account!==grant)throw Error('Google account changed.');
       return bytes;
     }
     catch(e){
+      if(signal.aborted)throw signal.reason;
       if(!publicRef&&e.status===401&&account===grant)grant=null;
+      const retryable=e instanceof TypeError||e.name==='TimeoutError'||[500,502,503,504].includes(e.status);
       if(publicRef){
         const message=e.status===403?'Google declined direct playback (403).':
           e.status===429?'Drive is busy (429). Try again later.':'The public Drive stream was interrupted.';
-        throw Object.assign(Error(message),{publicMedia:true});
+        throw Object.assign(Error(message),{publicMedia:true,status:e.status,retryable});
       }
       if(e.status===403||e.status===429)throw Error('Check Drive access and quota. Retry later.');
-      throw Error('Drive playback interrupted. Reconnect in Media Pool.');
+      throw Object.assign(Error('Drive playback interrupted. Reconnect in Media Pool.'),{retryable});
     }
   }});
   return {url,id,name:info.name,mimeType:info.mimeType};

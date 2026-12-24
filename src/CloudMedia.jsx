@@ -3,7 +3,7 @@ import {iconikRequest} from './IconikImport.jsx';
 import {driveViewURL} from './drive-sharing.js';
 import DriveLibrary from './DriveLibrary.jsx';
 import DriveSetup from './DriveSetup.jsx';
-import {driveCacheState,bufferDriveClip} from './cloud-media.js';
+import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveError} from './cloud-media.js';
 import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,signInDrive,sourceSize} from './cloud-media.js';
 
 export function DrivePlayback({videoRef,url}){
@@ -11,8 +11,14 @@ export function DrivePlayback({videoRef,url}){
   const [stats,setStats]=useState({});
   const [issue,setIssue]=useState('');
   const cache=driveCacheState(url);
+  const policy=drivePolicy(url);
+  const [,redraw]=useState(0);
   useEffect(()=>{
     const el=videoRef.current;
+    const activity=event=>driveActivity(url,el,event?.type);
+    const changes=['play','pause','seeking','seeked','loadedmetadata','ended'];
+    activity();
+    changes.forEach(event=>el.addEventListener(event,activity));
     let stalls=0,waitingSince=null,waitMs=0;
     const resume=()=>{if(waitingSince!==null){waitMs+=performance.now()-waitingSince;waitingSince=null;}};
     const wait=()=>{if(!el.seeking&&!el.paused&&el.currentTime>0&&waitingSince===null){stalls++;waitingSince=performance.now();}};
@@ -37,7 +43,7 @@ export function DrivePlayback({videoRef,url}){
     };
     sample();
     const timer=setInterval(sample,750);
-    return ()=>{clearInterval(timer);el.removeEventListener('waiting',wait);events.forEach(event=>el.removeEventListener(event,resume));};
+    return ()=>{changes.forEach(event=>el.removeEventListener(event,activity));driveActivity(url,null);clearInterval(timer);el.removeEventListener('waiting',wait);events.forEach(event=>el.removeEventListener(event,resume));};
   },[url,videoRef]);
   const silent=stats.audio==='No audio decoded';
   return <div className="drive-playback">
@@ -51,10 +57,19 @@ export function DrivePlayback({videoRef,url}){
         <div>Stalls · {stats.stalls} ({stats.seconds} s)</div>
         <div>Dropped frames · {stats.frames}</div>
         <div>Audio · {stats.audio}{stats.muted?' (muted)':''}</div>
+        <label className="cache-choice">Playback
+          <select aria-label="Drive playback mode" value={policy.mode} onChange={e=>{
+            setDriveMode(url,e.target.value);setIssue('');redraw(n=>n+1);
+          }}>
+            <option value="smart">Smart cache</option><option value="stream">Stream</option>
+          </select>
+        </label>
+        <div>{policy.mode==='stream'?'Memory only':policy.disk?'Saved on this browser':'Memory only · browser storage unavailable'}</div>
         {cache&&<button type="button" style={{marginTop:5,background:'#2458ad'}} onClick={async()=>{
           setIssue('');
           try{await bufferDriveClip(url);}catch(e){setIssue(e.message);}
         }}>{cache==='Ready'?'Fully buffered · Release':cache.endsWith('%')?'Buffering '+cache+' · Cancel':cache+' ('+Math.ceil(sourceSize(url)/1048576)+' MiB)'}</button>}
+        {!cache&&<div>Use a smaller file for full caching.</div>}
         {issue&&<div>{issue}</div>}
         {silent?'Check for an audio track or try an MP4 with AAC audio.':stats.waiting?'Try a smaller playback proxy.':null}
       </>}
@@ -134,7 +149,8 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
     const entry=entries.current.get(key);
     if(!entry||entry.url!==url)return;
     // A decoder failure doesn't invalidate the Drive grant or the demuxer's byte source.
-    if(entry.kind==='drive'&&(code===3||code===4)){
+    const issue=driveError(url);
+    if(entry.kind==='drive'&&!issue&&(code===3||code===4)){
       show(key,{kind:'drive',audioOnly:true,label:'Drive · audio only'});
       return;
     }
@@ -142,7 +158,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
     if(entry.kind==='iconik'&&canDrive(history.current.media[key]))return void connect(key,{driveFirst:true});
     forgetSource(url);entry.url=null;
     patchAsset(key,{url:null,offline:true});
-    show(key,{label:'Reconnect',preview:!!entry.guest,error:'Playback failed. Reconnect or select a compatible MP4.'});
+    show(key,{label:'Reconnect',preview:!!entry.guest,error:issue?.message||'Playback failed. Reconnect or select a compatible MP4.'});
     notify('Playback failed. Open Media Pool to reconnect.');
   }
   useEffect(()=>{
