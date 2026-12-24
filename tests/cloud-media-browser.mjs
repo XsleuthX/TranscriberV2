@@ -19,6 +19,7 @@ const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
+let ownerUrl,blockedSeeks=0;
 let refusedLarge=0,smallRecovery=0;
 let driveVersion='1',firstRangeBytes=0;
 let guestFailure='',pickerOrigins=[],previewRequests=0;
@@ -78,6 +79,11 @@ try{
       if(needsPicker||(!anonymous&&!owner)||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
       if(anonymous&&req.url.includes('alt=media')){
         guestBytes++;
+        if(guestFailure==='seek403'&&Number(req.headers.range.slice(6).split('-')[0])>video.length*.6){
+          blockedSeeks++;
+          res.removeHeader('Access-Control-Allow-Origin');
+          return res.writeHead(403).end();
+        }
         if(guestFailure==='large'){
           const [a,b]=req.headers.range.slice(6).split('-').map(Number);
           if(b-a+1>1048576){
@@ -224,6 +230,7 @@ try{
     const document={media,rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
     const res=await fetch(origin+'/api/collaboration/projects',{method:'POST',body:JSON.stringify({document})});
     const room=await res.json();assert.equal(res.status,201,room.error);
+    ownerUrl=origin+'/#project='+room.id+'&key='+room.ownerKey;
     viewerUrl=origin+'/#project='+room.id+'&key='+room.viewerKey;
     return origin+'/#project='+room.id+'&key='+room[role+'Key'];
   };
@@ -338,6 +345,58 @@ try{
         seekP95:p95(results.flatMap(r=>r.seeks)),minSeconds:Math.min(...results.map(r=>r.elapsed)),
         stalled:results.reduce((s,r)=>s+r.stalled,0),dropped:results.reduce((s,r)=>s+r.dropped,0),frames:results.reduce((s,r)=>s+r.frames,0)}));
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
+  }
+  if(process.env.DRIVE_PAIR==='1'){
+    const original=video;
+    generate(ffmpeg,['-loglevel','error','-stream_loop','103','-i','test.mp4','-t','2486','-c','copy','-movflags','+faststart','pair.mp4']);
+    video=readFileSync(path.join(dir,'pair.mp4'));
+    guest=true;metrics=fresh();
+    const editorURL=await project('drive','editor',true);
+    const owner=await pageFor(ownerUrl,8),editor=await pageFor(editorURL,9);
+    await Promise.all([ready(owner),ready(editor)]);
+    for(const p of [owner,editor]){
+      await p.locator('.vtabs .vtab').filter({hasText:'Subtitle'}).click();
+      await ready(p);
+    }
+    await owner.evaluate(()=>{document.querySelector('.viewer video').currentTime=29;});
+    await owner.waitForFunction(()=>{const v=document.querySelector('.viewer video');return !v.seeking&&v.readyState>=2&&v.currentTime>=29;});
+    await owner.locator('.viewer button[title="Play"]').first().click();
+    await owner.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>29.3);
+    await editor.getByLabel('Drive playback details').click();
+    await expect(editor.locator('.drive-playback')).toContainText('Public Drive');
+    await expect(editor.locator('.drive-playback')).toContainText('Media requests');
+    const seekBar=editor.locator('.viewer .vscrub');
+    const box=await seekBar.boundingBox();
+    const y=box.y+box.height/2;
+    const x=fraction=>box.x+box.width*fraction;
+    guestFailure='seek403';
+    await editor.mouse.move(x(.2),y);
+    await editor.mouse.down();
+    for(const frac of [.66,.28,.85,.48,1850/2486])await editor.mouse.move(x(frac),y,{steps:9});
+    const during=blockedSeeks;
+    await editor.mouse.up();
+    const retry=editor.getByRole('button',{name:/Retry at/});
+    await expect(retry).toBeVisible({timeout:26000});
+    const retained=await retry.innerText();
+    console.log('Two public Drive users',JSON.stringify({during,blockedSeeks,retained}));
+    assert.equal(during,0,'Drag should update the local timecode only');
+    assert.match(retained,/00:30:|00:31:/);
+    await expect(editor.locator('.drive-playback')).toContainText('network or CORS');
+    await expect(editor.locator('.drive-playback').getByRole('button',{name:'Connect Google Drive'})).toBeVisible();
+    await editor.waitForTimeout(2600);
+    assert.equal(blockedSeeks,2,'No automatic reload loop after an unreadable 403');
+    const continued=await owner.locator('.viewer video').evaluate(v=>!v.paused&&!v.error&&v.currentTime>31);
+    assert.ok(continued,'An independent public viewer should keep playing');
+    guestFailure='';
+    await retry.click();
+    await editor.waitForFunction(()=>{
+      const v=document.querySelector('.viewer video');
+      return v&&!v.seeking&&v.readyState>=2&&Math.abs(v.currentTime-1850)<15;
+    });
+    assert.equal(metrics.appMedia,0);assert.equal(metrics.serverReads,0);
+    await Promise.all([editor.context().close(),owner.context().close()]);
+    console.log('Two-user seek isolation and manual recovery passed.');
+    guest=false;video=original;
   }
   if(process.env.DRIVE_LONG==='1'){
     // Match the duration of the long guest project without using its footage.
@@ -511,7 +570,7 @@ try{
     const firstBlocked=guestBytes;
     const blocked=await pageFor(viewerUrl,6);
     await expect(blocked.locator('.shared-playback')).toContainText('network or CORS',{timeout:18000});
-    assert.equal(guestBytes-firstBlocked,3,'Persistent CORS failure needs a bounded retry count');
+    assert.equal(guestBytes-firstBlocked,2,'Persistent CORS failure needs a bounded retry count');
     await expect(btn(blocked,'Drive preview')).toBeVisible();
     assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
     await blocked.context().close();

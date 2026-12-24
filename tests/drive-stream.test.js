@@ -24,10 +24,12 @@ test('a cancelled range returning 503 cannot disconnect a newer seek',async t=>{
   const self={clients:{get:async()=>client},location:{origin:'https://test.invalid'},addEventListener:(k,fn)=>{if(k==='fetch')onRequest=fn;}};
   runInNewContext(readFileSync('public/cloud-media-sw.js','utf8'),{self,URL,Request,Response,MessageChannel,ReadableStream,Number,Promise,setTimeout,clearTimeout});
   const parts=[];
+  let deniedReads=0,refuse=true;
   globalThis.fetch=async(url,opts)=>{
    if(url==='/api/drive/config')return Response.json({apiKey:'test'});
    if(!url.includes('alt=media'))return Response.json({id:'fixture',size:N,name:'sample.mp4',mimeType:'video/mp4',capabilities:{canDownload:true}});
    const [a,b]=opts.headers.Range.slice(6).split('-').map(Number);
+   if(a>=8*B&&a<10*B&&refuse){deniedReads++;throw TypeError('Failed to fetch');}
    if(a>=4*B&&a<5*B){
      parts.push([a-4*B,b-a+1]);
      if(parts.length===1||parts.length===3)throw TypeError('Blocked response');
@@ -78,5 +80,19 @@ test('a cancelled range returning 503 cannot disconnect a newer seek',async t=>{
   assert.equal(m.drivePolicy(url).held,false);
   m.driveFeedback(url,3,1,false);
   assert.equal(m.drivePolicy(url).held,true);
+  await t.test('two unreadable public responses stop parallel retries and keep cached blocks',async()=>{
+    const count=m.driveReads(url).minute;
+    const first=await range(8*B),second=await range(9*B);
+    await Promise.all([assert.rejects(first.arrayBuffer()),assert.rejects(second.arrayBuffer())]);
+    assert.equal(deniedReads,2);
+    assert.equal(m.driveReads(url).minute,count+2);
+    assert.equal(m.driveError(url).manual,true);
+    assert.equal((await (await range(0)).arrayBuffer()).byteLength,101);
+    assert.equal(m.driveReads(url).minute,count+2);
+    refuse=false;
+    m.clearDriveError(url,true);
+    assert.equal((await (await range(8*B)).arrayBuffer()).byteLength,101);
+    assert.equal(m.driveReads(url).minute,count+3);
+  });
   m.forgetSource(url);
 });

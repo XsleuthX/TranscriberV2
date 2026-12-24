@@ -60,7 +60,7 @@ import ProgramMonitor from './ProgramMonitor.jsx';
 import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
 import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
-import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError,clearDriveError} from './cloud-media.js';
+import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError,clearDriveError,drivePolicy} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
 import IconikImport from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
@@ -4612,7 +4612,7 @@ export default function Transcriber() {
     setDrivePreview({source:videoUrl,url});
     return ()=>{URL.revokeObjectURL(url);setDrivePreview(null);};
   },[fallbackSamples,videoUrl]);
-  const player = (<Viewer audioOnly={audioOnly} onCloudError={code=>cloud.failed(activeAsset,videoUrl,code)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
+  const player = (<Viewer audioOnly={audioOnly} openDrive={()=>setModal({kind:'pool',source:'drive',reconnect:activeAsset})} onCloudError={code=>cloud.failed(activeAsset,videoUrl,code)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
                 mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
                 videoRef={videoRef} videoUrl={audioOnly?(drivePreview?.source===videoUrl?drivePreview.url:null):videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
@@ -7337,7 +7337,7 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
 function Viewer({
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
-  formatTime, tcDur, stage, poolOpen, assetCount, audioOnly, onCloudError, mediaInfo = {}, youtubeId, setPlaying, notify,
+  formatTime, tcDur, stage, poolOpen, assetCount, audioOnly, onCloudError, openDrive, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
@@ -7351,7 +7351,7 @@ function Viewer({
     recovering.current={at,resume};
     setDriveFailure(null);
     setPlaying(false);setTime(at);
-    clearDriveError(videoUrl);
+    clearDriveError(videoUrl,true);
     notify('Reconnecting Drive at the current timecode…');
     el.load();
   };
@@ -7363,7 +7363,7 @@ function Viewer({
     const code=el.error.code,issue=driveError(videoUrl);
     const at=recovering.current?.at??(el.currentTime||time);
     if(!audioOnly&&isDriveSource(videoUrl)&&(issue?.retryable||(!issue&&code===2))){
-      if(!recovering.current&&Date.now()-lastRecovery.current>60000){
+      if(!issue?.manual&&!recovering.current&&Date.now()-lastRecovery.current>60000){
         retryDrive(el,at,playing);
         return;
       }
@@ -7482,16 +7482,19 @@ function Viewer({
         )}
         {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>{audioOnly?'Audio preview · Video unavailable':'Audio'}</span></div>}
         {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
-        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback videoRef={videoRef} url={videoUrl} asset={mediaInfo} failure={driveFailure} retry={()=>retryDrive(videoRef.current,time,false)} position={formatTime(time)}/>}
+        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback openDrive={openDrive} videoRef={videoRef} url={videoUrl} asset={mediaInfo} failure={driveFailure} retry={()=>retryDrive(videoRef.current,time,false)} position={formatTime(time)}/>}
       </div>}
 
-      <ViewerTransport {...{videoRef,playing,time,duration,seek,formatTime,tcDur}} toggle={driveFailure?()=>retryDrive(videoRef.current,time,true):toggle} native={!stage&&!!videoUrl&&!youtubeId}/>
+      <ViewerTransport deferScrub={!preview&&!stage&&drivePolicy(videoUrl).guest} {...{videoRef,playing,time,duration,seek,formatTime,tcDur}} toggle={driveFailure?()=>retryDrive(videoRef.current,time,true):toggle} native={!stage&&!!videoUrl&&!youtubeId}/>
       <ViewerOptions {...{vol,muted,setVol,setMuted,volOpen,setVolOpen,rate,setRate,cc,setCc,follow,setFollow,stage,youtubeId}}/>
     </>
   );
 }
 
-function ViewerTransport({videoRef,native,playing,toggle,time,duration,seek,formatTime,tcDur}){
+function ViewerTransport({videoRef,native,playing,toggle,time,duration,seek,formatTime,tcDur,deferScrub}){
+  const [scrub,setScrub]=useState(null);
+  const dragCleanup=useRef(null);
+  useEffect(()=>()=>dragCleanup.current?.(),[]);
   const [frameTime,setFrameTime]=useState(null);
   useEffect(()=>{
     const el=videoRef.current;
@@ -7505,7 +7508,7 @@ function ViewerTransport({videoRef,native,playing,toggle,time,duration,seek,form
     tick();
     return ()=>video?el.cancelVideoFrameCallback(handle):cancelAnimationFrame(handle);
   },[playing,native,videoRef]);
-  const at=playing&&native&&frameTime!==null?frameTime:time;
+  const at=scrub??(playing&&native&&frameTime!==null?frameTime:time);
   const pct = duration > 0 ? Math.min(100,(at / duration) * 100) : 0;
   return <>
       <div className="vbar">
@@ -7514,13 +7517,27 @@ function ViewerTransport({videoRef,native,playing,toggle,time,duration,seek,form
         </button>
         <div className="vscrub" onMouseDown={(e) => {
           const el = e.currentTarget;
-          const go = (cx) => seek((localX(el, cx) / el.offsetWidth) * duration);
-          go(e.clientX);
-          const move = (m) => go(m.clientX);
-          const up = () => {
-            window.removeEventListener("mousemove", move);
-            window.removeEventListener("mouseup", up);
+          if(e.button!==0)return;
+          e.preventDefault();
+          dragCleanup.current?.();
+          const position=cx=>Math.max(0,Math.min(1,localX(el,cx)/el.offsetWidth))*duration;
+          // Public Drive: preview time locally during a drag, ask for video
+          // only when the user commits the new position.
+          const move=m=>(deferScrub?setScrub:seek)(position(m.clientX));
+          const cleanup=()=>{
+            window.removeEventListener('mousemove',move);
+            window.removeEventListener('mouseup',up);
+            window.removeEventListener('blur',cancel);
+            dragCleanup.current=null;
           };
+          const cancel=()=>{cleanup();setScrub(null);};
+          const up=m=>{
+            cleanup();
+            if(deferScrub){setScrub(null);seek(position(m.clientX));}
+          };
+          dragCleanup.current=cleanup;
+          move(e);
+          window.addEventListener('blur',cancel);
           window.addEventListener("mousemove", move);
           window.addEventListener("mouseup", up);
         }}>

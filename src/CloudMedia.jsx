@@ -3,15 +3,16 @@ import {iconikRequest} from './IconikImport.jsx';
 import {driveViewURL} from './drive-sharing.js';
 import DriveLibrary from './DriveLibrary.jsx';
 import DriveSetup from './DriveSetup.jsx';
-import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveFeedback,driveError} from './cloud-media.js';
+import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveFeedback,driveReads,driveError} from './cloud-media.js';
 import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,signInDrive,sourceSize} from './cloud-media.js';
 
-export function DrivePlayback({videoRef,url,failure,retry,position,asset}){
+export function DrivePlayback({videoRef,url,failure,retry,position,asset,openDrive}){
   const [open,setOpen]=useState(false);
   const [stats,setStats]=useState({});
   const [issue,setIssue]=useState('');
   const cache=driveCacheState(url);
   const policy=drivePolicy(url);
+  const reads=driveReads(url);
   const [,redraw]=useState(0);
   useEffect(()=>{
     const el=videoRef.current;
@@ -62,7 +63,10 @@ export function DrivePlayback({videoRef,url,failure,retry,position,asset}){
     {failure&&<div role="alert">
       <div>{failure.message}</div>
       <button type="button" onClick={retry}>Retry at {position}</button>
-      {policy.guest&&asset?.drive?.guest&&<GuestActions asset={asset} canPreview/>}
+      {policy.guest&&asset?.drive?.guest&&<>
+        <button type="button" onClick={openDrive}>Connect Google Drive</button>
+        <GuestActions asset={asset} canPreview/>
+      </>}
     </div>}
     <button type="button" aria-label="Drive playback details" aria-expanded={open} onClick={()=>setOpen(!open)}>
       {open?'Close ×':stats.waiting?'Buffering…':silent?stats.audio:'Drive ⓘ'}
@@ -70,6 +74,7 @@ export function DrivePlayback({videoRef,url,failure,retry,position,asset}){
     {open&&<div role="status">
       {!stats.audio?'Reading media…':<>
         <div>{policy.guest?'Public Drive':'Signed-in Drive'} · {policy.retries} retries</div>
+        <div title="Video requests from this tab for this file, including retries. Cached reads are excluded.">Media requests · {reads.burst} in 10s · {reads.minute} in 60s</div>
         <div>File average · {stats.rate} Mbps</div>
         <div>Buffered · {stats.ahead} s ahead</div>
         <div>Stalls · {stats.stalls} ({stats.seconds} s)</div>

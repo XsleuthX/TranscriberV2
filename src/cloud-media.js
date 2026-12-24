@@ -11,10 +11,21 @@ export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.as
 export function bindFailures(path,handler){const source=sources.get(path);if(source)source.fail=handler;}
 export const sourceSize=path=>sources.get(path)?.size;
 export const isDriveSource=path=>!!sources.get(path)?.drive;
-export const driveError=path=>sources.get(path)?.error;
-export function clearDriveError(path){
+export const driveError=path=>sources.get(path)?.blocked||sources.get(path)?.error;
+export function clearDriveError(path,retry=false){
   const source=sources.get(path);
-  if(source?.drive)source.error=null;
+  if(!source?.drive)return;
+  source.error=null;
+  if(retry){source.blocked=null;source.misses=0;}
+}
+// Local diagnostics count attempted provider media reads, including
+// retries. Exclude metadata, cache hits, credentials and project activity.
+export function driveReads(path){
+  const s=sources.get(path);
+  if(!s?.reads)return {minute:0,burst:0};
+  const now=performance.now();
+  s.reads=s.reads.filter(t=>now-t<60000);
+  return {minute:s.reads.length,burst:s.reads.filter(t=>now-t<10000).length};
 }
 export function drivePolicy(path){
   const s=sources.get(path);
@@ -31,6 +42,10 @@ export function driveActivity(path,el,event){
   const s=sources.get(path);
   if(!s?.drive)return;
   if(event==='play')writesPaused=false;
+  if(event==='seeking'&&s.guest){
+    s.settleAt=performance.now()+140;
+    s.noPrefetchUntil=performance.now()+3000;
+  }
   s.playing=!!el&&!el.paused&&!el.ended&&!el.seeking;
   if(event==='waiting')s.waiting=true;
   if(!s.playing||event==='playing')s.waiting=false;
@@ -207,6 +222,7 @@ export async function bufferDriveClip(path){
 // Count the browser's own buffer toward a 12-second target. Never run a
 // second chain while one is in flight or keep advancing its original limit.
 function readAhead(path,s,offset,end){
+  if(s.guest&&(s.blocked||s.noPrefetchUntil>performance.now()||s.reading))return;
   if(writesPaused||!s.drive||!s.playing||s.mode==='stream'||pinned?.path===path||
      pressured(s)||s.warm||s.aheadSeconds>=12)return;
   const size=blockSize(s);
@@ -275,6 +291,50 @@ async function cached(source){
   try{await getBlock(path,source,0);}catch(error){forgetSource(path);throw error;}
   return path;
 }
+// Chrome exposes some provider errors only as TypeError. Serialize public
+// media reads per file so simultaneous seek, preview and cache requests
+// cannot each start their own retry sequence. Cache hits never wait here.
+async function publicRange(source,signal,read){
+  signal.throwIfAborted();
+  while(source.reading){
+    await source.reading;
+    signal.throwIfAborted();
+  }
+  if(source.blocked){
+    if(performance.now()<source.blocked.until)throw source.blocked;
+    source.blocked=null;
+  }
+  let release;
+  source.reading=new Promise(resolve=>{release=()=>{
+    signal.removeEventListener('abort',release);
+    source.reading=null;
+    resolve();
+  };});
+  signal.addEventListener('abort',release,{once:true});
+  try{return await read();}
+  finally{if(!signal.aborted)release();}
+}
+async function readDrivePart(source,read,signal){
+  if(!source?.guest)return read();
+  try{
+    const bytes=await read();
+    signal.throwIfAborted();
+    source.misses=0;
+    return bytes;
+  }catch(e){
+    signal.throwIfAborted();
+    if(!(e instanceof TypeError))throw e;
+    source.misses=(source.misses||0)+1;
+    if(source.misses<2)throw e;
+    // This could be a masked 403 or a transport failure. Do not report
+    // an HTTP status that the browser did not actually expose.
+    const blocked=Object.assign(Error('Public Drive read failed twice (network or CORS). Wait before retrying or connect Drive.'),{
+      publicMedia:true,manual:true,retryable:true,until:performance.now()+30000
+    });
+    source.blocked=blocked;
+    throw blocked;
+  }
+}
 async function readRange(url,start,end,headers={},signal,source){
   const drive=!!(headers['X-Goog-Api-Key']||headers.Authorization);
   if(!drive)return fetchRange(url,start,end,headers,signal,false);
@@ -290,7 +350,14 @@ async function readRange(url,start,end,headers={},signal,source){
     while(offset<=end){
       stop.throwIfAborted();
       const last=Math.min(end,offset+chunk-1);
-      const bytes=await fetchRange(url,offset,last,headers,stop,true,source?.size);
+      const bytes=await readDrivePart(source,()=>{
+        if(source){
+          const now=performance.now();
+          source.reads=source.reads.filter(t=>now-t<60000);
+          source.reads.push(now);
+        }
+        return fetchRange(url,offset,last,headers,stop,true,source?.size);
+      },stop);
       if(offset===start&&last===end)return bytes;
       result??=new Uint8Array(end-start+1);
       result.set(bytes,offset-start);
@@ -606,15 +673,22 @@ export async function driveSource(id,fail,publicRef=null){
       validated=Date.now();
     }).finally(()=>{validation=null;});
   };
-  const source={drive:true,guest:!!publicRef,mode,disk,stored,checkAccess,retries:0,revision:info.version||'',size:Number(info.size),mime:info.mimeType,fail,read:async(a,b,signal)=>{
+  const source={drive:true,guest:!!publicRef,mode,disk,stored,checkAccess,reads:[],retries:0,revision:info.version||'',size:Number(info.size),mime:info.mimeType,fail,read:async(a,b,signal)=>{
     if(!publicRef&&account!==grant)throw Error('Reconnect to Google Drive.');
     try{
-      const bytes=await readRange(base+'&alt=media',a,b,headers||authorization(),signal,source);
+      const read=()=>readRange(base+'&alt=media',a,b,headers||authorization(),signal,source);
+      if(publicRef&&source.settleAt>performance.now()){
+        // Give rapid cue clicks time to cancel superseded, uncached ranges.
+        await new Promise(resolve=>setTimeout(resolve,source.settleAt-performance.now()));
+        signal.throwIfAborted();
+      }
+      const bytes=await (publicRef?publicRange(source,signal,read):read());
       if(!publicRef&&account!==grant)throw Error('Google account changed.');
       return bytes;
     }
     catch(e){
       if(signal.aborted)throw signal.reason;
+      if(e.manual)throw e;
       if(!publicRef&&e.status===401&&account===grant)grant=null;
       const retryable=e instanceof TypeError||e.name==='TimeoutError'||[500,502,503,504].includes(e.status);
       const reason=e.name==='TimeoutError'?'Drive read timed out.':

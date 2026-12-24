@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.4.8
+# Direct media playback in Transcriber v10.4.9
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -140,9 +140,13 @@ The project ID and invitation key stay in the URL fragment. Changing the
 invitation does not change the app origin. Register only trusted websites,
 never the project URL. The workspace password still applies to viewers.
 
-A signed-in editor uses their own file grant first. For guests, anonymous
+Project roles and Drive access are independent. A signed-in editor uses their own file grant first. For guests, anonymous
 metadata can succeed even when Google rejects a media range. The app retries
-temporary transfer errors up to twice. If the file was confirmed public and
+readable transient server errors up to twice. Two consecutive unreadable
+public media responses pause new network reads for that source for 30
+seconds, unless you explicitly retry. The player retains the position
+and does not start a second automatic reload cycle. Choose **Connect
+Google Drive** to use your own grant if you have access to the file. If the file was confirmed public and
 direct playback fails, choose **Drive preview** for Google's own player.
 Google controls availability. The preview is independent of transcript and
 timeline controls. Use **Retry guest playback** to restore synchronized
@@ -218,6 +222,11 @@ to the player before background saves. It pauses speculative work when
 the player waits or drops frames. The browser may still request its own
 buffer. Normal playback can skip saving blocks under pressure. Choose
 **Cache entire video** to request a complete copy explicitly.
+
+For public Drive video, dragging the transport previews the time locally.
+Release to seek once. Rapid cue clicks have a short settling interval
+before uncached reads. A public source uses one media request at a time
+and pauses speculative reads for three seconds after a seek.
 
 When Drive cannot deliver a range, Transcriber can retry in 1 MiB and
 512 KiB pieces. Access denials and quota responses stop the attempt.
@@ -325,7 +334,11 @@ Play the source for a few seconds, then open **Drive ⓘ** over the picture.
 The panel gives the file's average data rate, seconds buffered ahead of the
 playhead, stall count, waiting time, seek duration, retries and dropped
 frames. It distinguishes public from signed-in connections. Seeking is
-tracked separately from playback stalls. A zero buffer at the end
+tracked separately from playback stalls. **Media requests** counts outgoing
+media GET attempts for this source in the current tab over the last 10 and
+60 seconds. This includes retries and requests later cancelled. Cache hits,
+metadata and browser preflight requests do not count. Reconnecting starts
+new counters. These numbers are local diagnostics, not Google's quota usage. A zero buffer at the end
 of playback is expected. Repeated buffering near zero during playback suggests slow
 delivery. If the buffer stays full while frames drop, try a smaller picture
 size and check decoding performance.
@@ -343,7 +356,9 @@ confirms decoding only. Check the source, tab mute, volume and output device
 if it still sounds silent. **Unknown** means the browser does not expose this
 counter. Try a fast-start MP4 proxy using H.264 and AAC stereo.
 
-See the [v10.4.8 playback checks](PERFORMANCE-v10.4.8.md), the
+Set `DRIVE_PAIR=1` in the cloud media suite to test two public users.
+See the [v10.4.9 seek checks](PERFORMANCE-v10.4.9.md) and
+[v10.4.8 playback checks](PERFORMANCE-v10.4.8.md), the
 [v10.4.7 playback results](PERFORMANCE-v10.4.7.md) and the
 [earlier audio and playback checks](PERFORMANCE-v10.4.3.md).
 See the [v10.3.3 results](PERFORMANCE-v10.3.3.md) for high-bitrate playback
