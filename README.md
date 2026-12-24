@@ -1,4 +1,4 @@
-# Transcriber v10.5.0
+# Transcriber v10.5.1
 
 Drive playback defaults to **Smart cache**. Open **Drive ⓘ** in the viewer
 to select memory-only **Stream** or **Cache entire video**. Cached sections
@@ -7,7 +7,7 @@ cache** before leaving a shared computer. See [Direct media playback](CLOUD-MEDI
 
 The Drive panel reports request counts over 10 and 60 seconds, retries and
 seek time. Drag the public Drive player's scrubber to preview the time and
-release to seek. In a shared project, a public video can switch to **Drive
+release to seek. In saved and shared projects, a public video can switch to **Drive
 preview** in the same panel after an interruption. You can also select
 **Drive ⓘ → Use Drive preview**. Click a word or subtitle, then press
 Play in Google’s player. **Retry direct playback** returns to the selected

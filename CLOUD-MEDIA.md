@@ -147,7 +147,7 @@ public media responses pause new network reads for that source for 30
 seconds, unless you explicitly retry. The player retains the position
 and does not start a second automatic reload cycle.
 
-For a confirmed public video in a shared project, the source panel switches
+For a confirmed public video in a saved or shared project, the source panel switches
 to **Drive preview** if direct reads fail after recovery or Google declines
 the video request. This only affects the current viewer. To switch manually,
 choose **Drive ⓘ → Use Drive preview**. Google serves the embedded player

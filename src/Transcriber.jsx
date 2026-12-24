@@ -57,7 +57,7 @@ import './editor-layout.css';
 import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
 import { defaultTracks, newMediaTrack, gapAt, rippleGap, adjacentCut, snapEdit, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
-import {useCloudMedia,DriveImport,DrivePlayback,DriveGuestViewer,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
+import {useCloudMedia,DriveImport,DrivePlayback,DriveGuestViewer,SharedPlayback,ProjectAccess,publicDriveVideo,failedPublicVideo} from './CloudMedia.jsx';
 import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
 import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError,clearDriveError,drivePolicy} from './cloud-media.js';
@@ -1381,12 +1381,10 @@ export default function Transcriber() {
   const [guestRoute,setGuestRoute]=useState(null);
   const [guestRequest,setGuestRequest]=useState(0);
   const guestStatus=cloud.status[activeAsset];
-  const publicVideo=!!(collaboration.target&&collaboration.ready&&cur.drive?.guest&&!cur.sharedFile&&
-    !youtubeId&&cur.mediaKind!=='audio'&&!cur.mimeType?.startsWith('audio/'));
-  const guestStream=publicVideo&&!!videoUrl&&drivePolicy(videoUrl).guest;
-  const embedded=ws!=='multi'&&publicVideo&&(videoUrl?guestStream&&guestRoute?.url===videoUrl:
-    !!guestStatus?.preview&&guestStatus.identity===cloudIdentity(cur));
-  useEffect(()=>{setGuestRoute(null);},[activeAsset,videoUrl,publicVideo]);
+  const guestStream=publicDriveVideo(cur)&&!!videoUrl&&drivePolicy(videoUrl).guest;
+  const embedded=ws!=='multi'&&(videoUrl?guestStream&&guestRoute?.url===videoUrl:
+    failedPublicVideo(cur,guestStatus));
+  useEffect(()=>{setGuestRoute(null);},[activeAsset,videoUrl,guestStream]);
   useEffect(()=>{
     if(embedded){setPlaying(false);setPlayQ(null);}
   },[embedded]);
@@ -4874,6 +4872,7 @@ export default function Transcriber() {
 
       <CollaborationWorkspace collaboration={collaboration} document={documentState} context={teamContext} onNavigate={navigateTeam} />
       {collaboration.target&&collaboration.ready&&<SharedPlayback media={media} cloud={cloud} activeAsset={activeAsset} previewing={embedded}
+        showSource={key=>{if(ws==='multi')setWs('transcript');openSource(key);}}
         open={(source,reconnect)=>{setPlaying(false);if(ws!=='multi'&&media[activeAsset]?.url==null)setActiveAsset(reconnect);setModal({kind:'pool',source,reconnect});}}/>}
       <div className="body">
         {/* viewer — resizable, only where the work surface is text */}

@@ -6,6 +6,16 @@ import DriveSetup from './DriveSetup.jsx';
 import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveFeedback,driveReads,driveError} from './cloud-media.js';
 import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,signInDrive,sourceSize} from './cloud-media.js';
 
+// A saved project can reconnect a public stream without a live room.
+// Eligibility still requires a guest stream or a matching, verified media failure.
+export function publicDriveVideo(asset){
+  return asset?.drive?.guest===true&&!asset.sharedFile&&!asset.youtubeId&&asset.type!=='youtube'&&
+    asset.mediaKind!=='audio'&&!asset.mimeType?.startsWith('audio/');
+}
+export function failedPublicVideo(asset,status){
+  return publicDriveVideo(asset)&&!!status?.preview&&status.identity===cloudIdentity(asset);
+}
+
 // Navigation is one-way. Google owns playback inside the cross-origin frame.
 // Batch rapid clicks and remount even when the same word is selected again.
 export function DriveGuestViewer({drive,time,request,position,reason,retry,openDrive,name,stageRef,width,height}){
@@ -91,7 +101,7 @@ export function DrivePlayback({videoRef,url,failure,retry,position,asset,openDri
       <button type="button" onClick={retry}>Retry at {position}</button>
       {policy.guest&&asset?.drive?.guest&&<>
         <button type="button" onClick={openDrive}>Connect Google Drive</button>
-        <GuestActions asset={asset} canPreview/>
+        {onPreview&&<button type="button" onClick={onPreview}>Use Drive preview</button>}
       </>}
     </div>}
     <button type="button" aria-label="Drive playback details" aria-expanded={open} onClick={()=>setOpen(!open)}>
@@ -101,7 +111,7 @@ export function DrivePlayback({videoRef,url,failure,retry,position,asset,openDri
       {!stats.audio?'Reading media…':<>
         <div>{policy.guest?'Public Drive':'Signed-in Drive'} · {policy.retries} retries</div>
         <div title="Video requests from this tab for this file, including retries. Cached reads are excluded.">Media requests · {reads.burst} in 10s · {reads.minute} in 60s</div>
-        {onPreview&&<button type="button" onClick={onPreview}>Use Drive preview</button>}
+        {onPreview&&!failure&&<button type="button" onClick={onPreview}>Use Drive preview</button>}
         <div>File average · {stats.rate} Mbps</div>
         <div>Buffered · {stats.ahead} s ahead</div>
         <div>Stalls · {stats.stalls} ({stats.seconds} s)</div>
@@ -266,30 +276,7 @@ function projectSources(media){
   return Object.entries(media).filter(([,m])=>cloudIdentity(m)&&!m.sharedFile);
 }
 
-function GuestActions({asset,canPreview,retry}){
-  const [viewing,setViewing]=useState(false);
-  const dialog=useRef(null);
-  useEffect(()=>{
-    if(viewing)dialog.current?.showModal();
-  },[viewing]);
-  return <>
-    {retry&&<button className="btn sm" title={asset.name} onClick={retry}>Retry guest playback</button>}
-    {canPreview&&<>
-      <button className="btn sm" title={asset.name} onClick={()=>setViewing(true)}>Drive preview</button>
-      {viewing&&<dialog className="guest-preview" aria-label="Google Drive preview" ref={dialog}
-        onKeyDown={e=>e.stopPropagation()} onClose={()=>setViewing(false)}>
-        <header><strong>{asset.name}</strong><button className="btn sm" onClick={()=>dialog.current.close()}>Close preview</button></header>
-        <iframe title="Google Drive video" src={driveViewURL(asset.drive,true)}
-          referrerPolicy="no-referrer" allowFullScreen/>
-        <footer>Google controls this preview. It won’t follow transcript edits or timeline seeks.
-          <a target="_blank" rel="noreferrer" href={driveViewURL(asset.drive)}>Open in Drive ↗</a>
-        </footer>
-      </dialog>}
-    </>}
-  </>;
-}
-
-export function SharedPlayback({media,cloud,activeAsset,open,previewing}){
+export function SharedPlayback({media,cloud,activeAsset,open,previewing,showSource}){
   const missing=projectSources(media).filter(([key,m])=>!(previewing&&key===activeAsset)&&!m.url&&cloud.status[key]?.label!=='Connecting…');
   if(!missing.length)return null;
   const guest=missing.find(([key,m])=>key===activeAsset&&m.drive?.guest)||missing.find(([,m])=>m.drive?.guest);
@@ -297,8 +284,10 @@ export function SharedPlayback({media,cloud,activeAsset,open,previewing}){
   return <div className="shared-playback">
     <strong>{missing.length} offline {missing.length===1?'source':'sources'}</strong>
     <span>{guest?(status?.error||'Public Drive video unavailable.'): 'Connect your own account to play shared media.'}</span>
-    {guest&&<GuestActions key={guest[0]+cloudIdentity(guest[1])} asset={guest[1]} canPreview={status?.preview}
-      retry={()=>cloud.connect(guest[0],{driveFirst:true})}/>}
+    {guest&&<button className="btn sm" title={guest[1].name}
+      onClick={()=>cloud.connect(guest[0],{driveFirst:true})}>Retry guest playback</button>}
+    {guest&&failedPublicVideo(guest[1],status)&&<button className="btn sm" title={guest[1].name}
+      onClick={()=>showSource(guest[0])}>Use Drive preview</button>}
     {['iconik','drive'].map(provider=>{
       const list=missing.filter(([,m])=>m[provider]);
       if(!list.length)return null;

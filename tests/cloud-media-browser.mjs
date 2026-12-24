@@ -79,7 +79,7 @@ try{
       if(needsPicker||(!anonymous&&!owner)||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
       if(anonymous&&req.url.includes('alt=media')){
         guestBytes++;
-        if(guestFailure==='seek403'&&Number(req.headers.range.slice(6).split('-')[0])>video.length*.6){
+        if(guestFailure==='saved403'||(guestFailure==='seek403'&&Number(req.headers.range.slice(6).split('-')[0])>video.length*.6)){
           blockedSeeks++;
           res.removeHeader('Access-Control-Allow-Origin');
           return res.writeHead(403).end();
@@ -421,6 +421,49 @@ try{
     assert.equal(metrics.appMedia,0);assert.equal(metrics.serverReads,0);
     await Promise.all([editor.context().close(),owner.context().close()]);
     console.log('Two-user seek isolation and manual recovery passed.');
+
+    // The same public link can also be in the browser's current project,
+    // with no collaboration target or invitation hash.
+    const saved=await pageFor(origin+'/healthz',10);
+    await saved.evaluate(id=>new Promise((resolve,reject)=>{
+      const req=indexedDB.open('transcriber',1);
+      req.onupgradeneeded=()=>req.result.createObjectStore('projects');
+      req.onerror=()=>reject(req.error);
+      req.onsuccess=()=>{
+        const db=req.result,tx=db.transaction('projects','readwrite');
+        const words=[96.35,760.6].map((s,i)=>({s,e:s+1,i,t:'Saved'+i,sp:'S1'}));
+        const one={name:'Public interview',type:'drive',drive:{id,guest:true,resourceKey:'test_key'},
+          mediaKind:'video',duration:2486,words,cues:words.map(({s,e,i,t})=>({id:'c'+i,ws:i,we:i,startOverride:s,endOverride:e,textOverride:t})),cuesB:[],clips:[]};
+        tx.objectStore('projects').put({media:{one},activeAsset:'one',ui:{ws:'transcript'}},'current');
+        tx.oncomplete=()=>{db.close();resolve();};
+        tx.onabort=()=>reject(tx.error);
+      };
+    }),id);
+    await saved.goto(origin);
+    await ready(saved);
+    guestFailure='saved403';
+    await saved.locator('[data-word-index="1"]').first().click();
+    const inline=saved.locator('.source-viewer .vstage iframe.drive-inline');
+    await expect(inline).toHaveAttribute('src',/resourcekey=test_key&t=760s$/,{timeout:16000});
+    await expect(saved.locator('.source-viewer video,dialog.guest-preview')).toHaveCount(0);
+    await saved.locator('[data-word-index="0"]').first().click();
+    await expect(inline).toHaveAttribute('src',/t=96s$/);
+    guestFailure='';
+    await btn(saved,'Retry direct playback').click();
+    await saved.waitForFunction(()=>{const v=document.querySelector('.source-viewer video');return v&&v.readyState>=2&&Math.abs(v.currentTime-96.35)<.2;});
+    await saved.getByLabel('Drive playback details').click();
+    await btn(saved,'Use Drive preview').click();
+    await expect(inline).toHaveAttribute('src',/t=96s$/);
+    await expect(saved.locator('dialog.guest-preview')).toHaveCount(0);
+    const loads=previewRequests;
+    guest=false;
+    await saved.reload();
+    await expect(saved.locator('.source-viewer .vnone')).toContainText('SOURCE OFFLINE');
+    await saved.waitForTimeout(1200);
+    await expect(inline).toHaveCount(0);
+    assert.equal(previewRequests,loads,'Failed public verification must not open a preview');
+    await saved.context().close();
+    console.log('Saved public Drive project at 12:40, inline cue jumps, retry and manual preview passed.');
     guest=false;video=original;
   }
   if(process.env.DRIVE_LONG==='1'){
