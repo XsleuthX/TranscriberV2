@@ -330,14 +330,35 @@ a shared proxy. These optional uploads use server storage and playback bandwidth
 
 ### Smooth preview
 
-When a source video drops frames, select **Smooth preview** above the picture.
-This reads the complete video and creates a temporary, lower-resolution H.264
-copy in the browser with a long edge up to 640 pixels. It can take time and uses provider bandwidth for online
-sources. The original stays linked for editing, transcription and export.
-Select **Use original** to switch back. Switching sources or closing the page
-releases the temporary copy. This option applies to source playback only and
-requires a supported browser encoder, readable video and a duration up to
-15 minutes. For longer footage, use a smaller editing proxy from the provider.
+Select **Smooth preview** while direct access works. Each viewer's browser
+reads the full source, reusing available media blocks, and creates a 640 × 360
+H.264 MP4 with AAC audio when the source has audio. Other aspect ratios fit
+inside that frame. Keep the source open until conversion finishes. Switching
+sources, opening the Timeline program monitor or closing the tab cancels a build.
+The button shows progress, estimated remaining time and a cancel action.
+
+**Cached · 360p** indicates a reusable preview. **Use original** switches back
+at the selected time. **Use cached preview** switches without converting again.
+Playback uses the same clock for transcript words, subtitles, clips and Story.
+The Timeline monitor also uses enabled proxies. Transcription, exports and project
+links keep the original references. Drive and Iconik media comes directly
+from the provider. A project upload already hosted by Render still reads
+from Render. The proxy itself is never uploaded or shared.
+
+The browser needs a readable source, supported codecs and storage. A Drive
+iframe or a storage provider that blocks browser reads cannot supply a proxy.
+Drive requires Smart cache for generation. Before reusing a cloud preview,
+the app verifies provider metadata and checks file identity, revision and size.
+Guest and signed-in Drive previews have separate keys. Signed-in viewers may
+need to reconnect. Relink a local original before reuse. The local key uses
+file metadata and samples from the beginning, middle and end. Sources without
+a stable revision use a session copy. When private browser storage is
+unavailable only short temporary previews (up to 15 minutes) are supported.
+
+The preview cache has a separate 2 GiB budget and a seven-day reuse window.
+Old previews are pruned when new ones are built. Browser quotas can be lower.
+Unencrypted copies can remain on this device after sign-out. **Media Pool →
+Clear playback cache** removes both previews and cached Drive media blocks.
 
 ### Diagnosing a Drive clip
 

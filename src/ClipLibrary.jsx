@@ -4,6 +4,7 @@ import {shotRanges,scanVideo,cachedScan} from './shot-detection.js';
 import React,{useState,useMemo,useEffect,useRef} from 'react';
 import {Star,Play,Clapperboard,X,Search,Plus,ChevronLeft,ChevronRight,Scissors,Sparkles,GripVertical} from 'lucide-react';
 import {shotLabels} from './story-cards.js';
+import {parseStoryTimecode} from './story-range.js';
 import {dragType,entryKey,excerpt,sourceIndex,storyTargets,shotOf,tagsOf,validRange,searchable,windows,visualMatches} from './clip-library.js';
 import {displayFrame,searchFrames} from './clip-frames.js';
 import './clip-library.css';
@@ -44,6 +45,54 @@ export function Destination({rows,value,onChange}){
   </select>;
 }
 
+function ClipTimecode({name,value,display,offset,min,max,change}){
+  const [typed,type]=useState(null);
+  const drag=useRef(null);
+  const fps=25;
+  const frames=t=>Math.floor(t*fps+1e-6);
+  function step(frame){
+    const time=Math.max(Math.ceil(min*fps-1e-6),Math.min(frames(max),frame))/fps;
+    type(null);
+    change(time);
+  }
+  return <input type="text" aria-label={name+' timecode'} spellCheck={false}
+    title="Drag left or right by frame · Shift for seconds · Click to type HH:MM:SS:FF"
+    placeholder="HH:MM:SS:FF" value={typed??display}
+    onPointerDown={e=>{
+      if(e.button!==0||!e.isPrimary)return;
+      e.preventDefault();
+      e.currentTarget.setPointerCapture(e.pointerId);
+      drag.current={x:e.clientX,frame:frames(value),moved:false};
+    }}
+    onPointerMove={e=>{
+      const d=drag.current;
+      if(!d||!e.currentTarget.hasPointerCapture(e.pointerId))return;
+      const dx=e.clientX-d.x;
+      if(!d.moved&&Math.abs(dx)<3)return;
+      if(!d.moved){e.currentTarget.blur();window.getSelection()?.removeAllRanges();d.moved=true;}
+      const next=d.frame+Math.round(dx/3)*(e.shiftKey?fps:1);
+      if(next!==d.last){d.last=next;step(next);}
+    }}
+    onPointerUp={e=>{
+      if(drag.current&&!drag.current.moved){e.currentTarget.focus();e.currentTarget.select();}
+      drag.current=null;
+    }}
+    onLostPointerCapture={()=>{drag.current=null;}}
+    onChange={e=>{
+      type(e.target.value);
+      const seconds=parseStoryTimecode(e.target.value,offset,fps);
+      change(seconds==null?'':Math.round(seconds*fps)/fps);
+    }}
+    onBlur={()=>type(null)}
+    onKeyDown={e=>{
+      if(e.key==='Enter'){e.preventDefault();e.currentTarget.blur();}
+      if(e.key==='ArrowUp'||e.key==='ArrowDown'){
+        e.preventDefault();
+        step(frames(value)+(e.key==='ArrowUp'?1:-1)*(e.shiftKey?fps:1));
+      }
+    }}/>;
+}
+
 export function ClipEditor({entry,format,onClose,onSave,submit='Save changes',pause}){
   const {asset,clip,index}=entry;
   const [draft,set]=useState(()=>({...clip,shotSize:framing(clip)||(profile(asset)!=='Archive'?framing(asset):'')})),[issue,warn]=useState('');
@@ -71,12 +120,13 @@ export function ClipEditor({entry,format,onClose,onSave,submit='Save changes',pa
     };
     v.play().then(tick).catch(e=>{if(e.name!=='AbortError')warn('Unable to play this source. Relink it in Media Pool.');});
   }
+  const offset=parseStoryTimecode(format(asset,0))??0;
   const edge=(field,name)=><div className="cl-edge">
-    <label>{name} (s)<input type="number" step=".04" min="0" max={index.duration} aria-label={name+' seconds'} value={draft[field]}
-      onChange={e=>{const n=e.target.value;patch({[field]:n===''?'':+n});jump(+n);}}/></label>
-    <input type="range" aria-label={'Trim '+name} min="0" max={index.duration} step=".04" value={draft[field]||0}
-      onChange={e=>{patch({[field]:+e.target.value});jump(+e.target.value);}}/>
-    <button className="btn sm" disabled={!asset.url} onClick={()=>{const v=monitor.current;if(v){v.pause();patch({[field]:+v.currentTime.toFixed(3)});}}}>Set {name}</button>
+    <label>{name}<ClipTimecode name={name} value={draft[field]} display={draft[field]===''?'':format(asset,draft[field])} offset={offset}
+      min={field==='out'&&Number.isFinite(draft.in)?draft.in+.04:0}
+      max={field==='in'&&Number.isFinite(draft.out)?draft.out-.04:index.duration}
+      change={time=>{patch({[field]:time});if(Number.isFinite(time)&&time>=0&&time<=index.duration)jump(time);}}/></label>
+    <button className="btn sm" disabled={!asset.url} onClick={()=>{const v=monitor.current;if(v){v.pause();patch({[field]:Math.floor(v.currentTime*25+1e-6)/25});}}}>Set {name}</button>
   </div>;
   return <dialog className="cl-dialog cl-ui" ref={dialog} onCancel={onClose} onKeyDown={e=>e.stopPropagation()}>
     <header><strong>Review clip</strong><span className="cl-fade">{asset.name}</span><button className="btn" aria-label="Close review" onClick={onClose}><X size={15}/></button></header>
@@ -88,7 +138,8 @@ export function ClipEditor({entry,format,onClose,onSave,submit='Save changes',pa
         <div className="cl-actions"><button className="btn sm" disabled={!asset.url||!valid} onClick={play}><Play size={12}/> Play range</button>
           {valid?<span className="cl-time">{format(asset,draft.in)} → {format(asset,draft.out)} · {(draft.out-draft.in).toFixed(2)}s</span>:
           <span role="alert">Set In before Out within {index.duration.toFixed(2)}s.</span>}</div>
-        {edge('in','In')}{edge('out','Out')}
+        <div className="cl-trims">{edge('in','In')}{edge('out','Out')}</div>
+        <small className="cl-fade">Drag by frame · Shift-drag by second · Click to type HH:MM:SS:FF</small>
         {asset.url&&asset.mediaKind!=='audio'&&asset.mediaKind!=='image'&&clip.shot!=='Interview'&&
           <div className="cl-actions">
             <button className="btn sm" disabled={!valid} onClick={()=>{
@@ -224,7 +275,7 @@ function Visuals({lib,asset,index,inspect,save}){
     <div key={mode+current+level+step+!!matches} className="cl-grid cl-shots">{visible.map(clip=><article key={clip.id} data-picked={picks.has(clip.id)&&!saved(clip)}>
       <div className="cl-controls">{saved(clip)?<span className="cl-saved">Saved</span>:
         <input type="checkbox" aria-label={'Select '+clip.label} checked={picks.has(clip.id)} onChange={e=>choose([clip],e.target.checked)}/>}</div>
-      <button className="cl-open" title="Preview and trim" onClick={()=>inspect({asset,index,key,clip})}><Thumb {...{asset,clip}}/>
+      <button className="cl-open" title="Locate on timeline" onClick={()=>lib.select({key,clip},true)}><Thumb {...{asset,clip}}/>
         <strong>{clip.label}</strong><small className="cl-time">{format(asset,clip.in)} → {format(asset,clip.out)}</small></button>
       <div className="cl-row">
         <button className="btn sm" onClick={()=>inspect({asset,index,key,clip})}><Play size={12}/> Review</button>
@@ -337,9 +388,11 @@ export default function ClipLibrary({lib,children,expanded,expand,pool=false,mov
       <strong>Clip library</strong>
       {!pool&&!picker&&<nav>{['Library','Collections','Transcript','Visuals','Export order'].map(name=>
         <button key={name} aria-pressed={name===tab} onClick={()=>navigate(name)}>{name}</button>)}</nav>}
-      {!pool&&!picker&&<button className="btn sm pri" disabled={lib.readOnly} onClick={()=>log({})}><Clapperboard size={13}/> Log footage</button>}
+      {!picker&&<div className="cl-tools">
+      {!pool&&<button className="btn sm pri" disabled={lib.readOnly} onClick={()=>log({})}><Clapperboard size={13}/> Log footage</button>}
       {!picker&&tab==='Library'&&lib.openBuilder&&<button className="btn sm" disabled={lib.readOnly||lib.builderBusy}
         onClick={()=>lib.openBuilder(picked.map(e=>e.uid))}><Sparkles size={13}/> Story Builder</button>}
+      </div>}
       {(!pool||moveHandle) && (picker||moveHandle?<button className="btn sm" aria-label="Close clip library" onClick={close}><X size={15}/></button>:
         <button className="btn sm" aria-pressed={expanded} onClick={()=>expand(!expanded)}>{expanded?"Show timeline":"Expand library"}</button>)}
     </header>
@@ -395,7 +448,8 @@ export default function ClipLibrary({lib,children,expanded,expand,pool=false,mov
                 <input type="checkbox" aria-label={'Select '+clip.label} checked={selected.has(uid)} onChange={()=>toggle(uid)}/>
                 {!transcript&&<button aria-label={'Favorite '+clip.label} aria-pressed={!!clip.favorite} onClick={()=>change(entry,{favorite:!clip.favorite})}><Star size={15} fill={clip.favorite?'#ffce50':'none'}/></button>}
               </div>
-              <button className="cl-open" onClick={()=>inspect(entry)} title="Preview and trim">
+              <button className="cl-open" onClick={()=>pool||picker?inspect(entry):select(entry,transcript)}
+                title={pool||picker?'Preview and trim':'Locate on timeline'}>
                 {!transcript&&<Thumb {...{asset,clip}}/>}
                 <strong>{transcript?text:clip.label}</strong>
                 <small title={asset.name}>{!asset.url?'Offline · ':''}{asset.name}</small>
@@ -407,7 +461,7 @@ export default function ClipLibrary({lib,children,expanded,expand,pool=false,mov
               <div className="cl-row">
                 <button className="btn sm" onClick={()=>inspect(entry)}><Scissors size={12}/>Review</button>
                 {transcript?<button className="btn sm" onClick={()=>save([entry])}>+ Save</button>:
-                  !pool&&!picker&&<button className="btn sm" onClick={()=>{expand(false);select(entry);}}>Locate</button>}
+                  !pool&&!picker&&<button className="btn sm" onClick={()=>select(entry)}>Locate</button>}
                 {!transcript&&<button className="btn sm" onClick={()=>send([entry],destination)}>+ Story</button>}
               </div>
             </article>;

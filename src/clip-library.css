@@ -70,7 +70,9 @@
 .cl-editor{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(200px,1fr);gap:22px;padding:16px}
 .cl-editor video,.cl-offline{width:100%;background:#182333;max-height:34vh;aspect-ratio:16/9;color:#d8e0ed;border-radius:8px}
 .cl-editor .cl-actions{margin:8px 0}
-.cl-edge label{display:flex;align-items:center;gap:4px;width:140px;white-space:nowrap;justify-content:space-between}
+.cl-tools,.cl-trims{display:flex;gap:8px;align-items:center;flex-wrap:wrap}
+.cl-trims{justify-content:space-between;margin:8px 0 4px}
+.cl-edge label{display:flex;align-items:center;gap:6px;white-space:nowrap}
 .cl-edge button.btn{min-width:62px}
 .tx .cl-ui .cl-time{letter-spacing:0}
 .tx .cl-lib .clipbar{flex-wrap:wrap}
@@ -88,9 +90,8 @@
  .tx .modal.cl-find .findrow button{grid-column:2;justify-self:start}
 }
 .tx .modal.cl-find select{max-width:170px;border:1px solid #d5dde6;border-radius:7px;padding:6px;background:white}
-.cl-edge input[type=number]{width:84px}
-.cl-edge input[type=range]{flex:1;min-width:48px;accent-color:#3866db}
-.cl-edge{margin:6px 0}
+.tx .cl-ui .cl-edge input[type=text]{font:13px var(--mono);width:115px;text-align:center;cursor:ew-resize;touch-action:none;background:#f6f8fc}
+.tx .cl-ui .cl-edge input[type=text]:focus{cursor:text;background:white}
 .cl-fields{display:flex;flex-direction:column;gap:13px}
 .cl-fields label:not(.cl-check){display:grid;gap:4px}
 .cl-excerpt{white-space:pre-wrap;padding:10px;border-radius:7px;max-height:15vh;overflow:auto;background:#f3f6fa;line-height:1.55;overflow-wrap:anywhere}

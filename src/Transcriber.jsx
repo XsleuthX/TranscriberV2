@@ -62,6 +62,8 @@ import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
 import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError,clearDriveError,drivePolicy} from './cloud-media.js';
 import {makePreview} from './playback-preview.js';
+import {cloudPreviewKey} from './cloud-media.js';
+import {proxyFor,enableProxy,playbackURL,localPreviewKey,restoreProxy,discardProxy,releaseProxy,subscribeProxies,proxyVersion} from './preview-cache.js';
 import IconikImport from './IconikImport.jsx';
 import { resolveTimeline, moveClips, trimClips, razorClips, deleteClips, expandedSelection, lockedSelection, hasCollisions } from './timeline.js';
 import React, { useState, useMemo, useRef, useEffect, useCallback, createContext, useContext } from "react";
@@ -1114,6 +1116,16 @@ export default function Transcriber() {
   const cur = media[activeAsset] || { words: [], cues: [], cuesB: [], clips: [] };
   const words = cur.words, clips = cur.clips;
   const videoUrl = cur.url;
+  const proxyRevision=React.useSyncExternalStore(subscribeProxies,proxyVersion);
+  const playbackMedia=useMemo(()=>{
+    const view={...media};
+    for(const [key,item] of Object.entries(media)){
+      const url=playbackURL(item.url);
+      if(url!==item.url)view[key]={...item,url};
+    }
+    return view;
+  },[media,proxyRevision]);
+  const proxy=proxyFor(videoUrl);
   const youtubeId = ws !== 'multi' && cur.type==='youtube' && typeof cur.youtubeId==='string' && /^[a-zA-Z0-9_-]{11}$/.test(cur.youtubeId) ? cur.youtubeId : null;
   const playbackSource = youtubeId || videoUrl;
 
@@ -1335,6 +1347,12 @@ export default function Transcriber() {
   // File objects cannot be serialised or persisted; they live only for the
   // session and are keyed by asset so Transcribe can upload the real bytes.
   const fileStore = useRef(new Map());
+  const previousFiles=useRef([]);
+  useEffect(()=>{
+    const paths=Object.values(media).map(m=>m.url).filter(url=>url?.startsWith('blob:'));
+    for(const path of previousFiles.current)if(!paths.includes(path))releaseProxy(path);
+    previousFiles.current=paths;
+  },[media]);
   // assetKey → Float32Array of 16 kHz mono samples, decoded once at import.
   const pcmStore = useRef(new Map());
   const collaboration = useCollaboration({ ready: restored, history,
@@ -1382,7 +1400,7 @@ export default function Transcriber() {
   const [guestRequest,setGuestRequest]=useState(0);
   const guestStatus=cloud.status[activeAsset];
   const guestStream=publicDriveVideo(cur)&&!!videoUrl&&drivePolicy(videoUrl).guest;
-  const embedded=ws!=='multi'&&(videoUrl?guestStream&&guestRoute?.url===videoUrl:
+  const embedded=ws!=='multi'&&!proxy?.enabled&&(videoUrl?guestStream&&guestRoute?.url===videoUrl:
     failedPublicVideo(cur,guestStatus));
   useEffect(()=>{setGuestRoute(null);},[activeAsset,videoUrl,guestStream]);
   useEffect(()=>{
@@ -3555,10 +3573,14 @@ export default function Transcriber() {
   };
   const libraryProps={useVisionModel:()=>{setAiProvider('openai');setModelChoices(prev=>({...prev,openai:'gpt-4.1-mini'}));},
     openBuilder,builderBusy:ai.busy,activate:key=>openSource(key),askForQuotes,quoteModel:aiModel,hasQuoteKey:!!(envKeys[aiKeyName]||keys[aiKeyName]||!TRANSCRIBE_URL),
-    setupQuoteKey:()=>setKeyModal({provider:aiKeyName}),keyDialog:!!keyModal,fileFor:key=>fileStore.current.get(key),classify:classifySources,updateLogs,readOnly:sharedReadOnly,media,activeAsset,track:editTrack,text:cueText,time:cueTime,format:formatClipTime,rows,
+    setupQuoteKey:()=>setKeyModal({provider:aiKeyName}),keyDialog:!!keyModal,fileFor:key=>fileStore.current.get(key),classify:classifySources,updateLogs,readOnly:sharedReadOnly,media:playbackMedia,activeAsset,track:editTrack,text:cueText,time:cueTime,format:formatClipTime,rows,
     send:sendToStory,save:saveToLibrary,change:changeLibrary,selClip,pause:pauseSource,tlSel,
     file:fileStore.current.get(activeAsset),apiKey:keys.openai,hasKey:!!(keys.openai||envKeys.openai),setup:()=>setKeyModal({provider:'openai'}),
-    select:({key,clip})=>{setSel(null);setSelCue(null);setTlSel(null);storySeek(clip.in,key);setSelClip(clip.id);}
+    select:({key,clip},sample=false)=>{
+      setSel(null);setSelCue(null);
+      if(!sample||key!==activeAsset)setTlSel(null);
+      storySeek(clip.in,key);setSelClip(sample?null:clip.id);
+    }
   };
   const addFoundClips = (alsoStory) => {
     if(clipFind.source!==activeAsset||clipFind.track!==editTrack||
@@ -4631,6 +4653,7 @@ export default function Transcriber() {
   },[fallbackSamples,videoUrl]);
   const player = (<Viewer audioOnly={audioOnly} openDrive={()=>setModal({kind:'pool',source:'drive',reconnect:activeAsset})} onCloudError={code=>cloud.failed(activeAsset,videoUrl,code)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
                 mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
+                proxy={proxy} localFile={videoUrl?.startsWith('blob:')?fileStore.current.get(activeAsset):null}
                 previewGuest={guestStream?(at,reason)=>{
                   videoRef.current?.pause();setTime(at);setPlaying(false);setPlayQ(null);
                   setGuestRoute({url:videoUrl,reason});
@@ -4642,19 +4665,19 @@ export default function Transcriber() {
                 }}:null}
                 videoRef={videoRef} videoUrl={audioOnly?(drivePreview?.source===videoUrl?drivePreview.url:null):videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
-                stage={ws === 'multi' ? <ProgramMonitor openPool={() => setModal({kind:'pool'})} doc={programDoc} media={media} time={time} playing={playing}
+                stage={ws === 'multi' ? <ProgramMonitor openPool={() => setModal({kind:'pool'})} doc={programDoc} media={playbackMedia} time={time} playing={playing}
                   rate={rate} volume={vol} muted={muted} cc={cc} duration={mtlDur} onTime={setTime} onStop={() => setPlaying(false)}
-                  onMetadata={(key, d) => { if (Number.isFinite(d) && d > 0 && media[key]?.duration !== d) patchAsset(key, { duration: d }); }} /> : null}
+                  onMetadata={(key, d) => { if (playbackMedia[key]===media[key]&&Number.isFinite(d) && d > 0 && media[key]?.duration !== d) patchAsset(key, { duration: d }); }} /> : null}
                 caption={captionText}
                 vol={vol} setVol={setVol} muted={muted} setMuted={setMuted}
                 rate={rate} setRate={setRate} cc={cc} setCc={setCc}
                 follow={follow} setFollow={setFollow} name={ws === "multi" ? "PROGRAM · " + projectName : cur.name}
                 formatTime={ws === "multi" ? tc : Tapp}
                 tcDur={tc(ws === "multi" ? mtlDur : duration)}
-                onMeta={(d, metadata = {}) => {
+                onMeta={(d, metadata = {},fromProxy=false) => {
                   if (isFinite(d) && d > 0) {
                     setMediaDur(d);
-                    if (cur.duration !== d || Object.keys(metadata).some(k => cur[k] !== metadata[k])) patchAsset(activeAsset, { duration: d, ...metadata });
+                    if (!fromProxy&&(cur.duration !== d || Object.keys(metadata).some(k => cur[k] !== metadata[k]))) patchAsset(activeAsset, { duration: d, ...metadata });
                     const pending = pendingStorySeek.current;
                     pendingStorySeek.current = null;
                     if (pending?.key === activeAsset && videoRef.current) {
@@ -6368,7 +6391,7 @@ export default function Transcriber() {
       )}
 
       {modal?.kind === "preview" && (
-        <ClipPreview clip={modal.clip} videoUrl={videoUrl} cues={cues} words={words}
+        <ClipPreview clip={modal.clip} videoUrl={playbackURL(videoUrl)} cues={cues} words={words}
           onClose={() => setModal(null)} />
       )}
     </div>
@@ -7362,14 +7385,14 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
  * they are never covered.
  */
 function Viewer({
-  guestEmbed, previewGuest,
+  guestEmbed, previewGuest, proxy, localFile,
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
   formatTime, tcDur, stage, poolOpen, assetCount, audioOnly, onCloudError, openDrive, mediaInfo = {}, youtubeId, setPlaying, notify,
 }) {
   const [volOpen, setVolOpen] = useState(false);
   const stageRef = useRef(null);
-  const [preview,setPreview]=useState('');
+  const preview=!stage&&proxy?.enabled?proxy.url:'';
   const [progress,setProgress]=useState(null);
   const conversion=useRef(null),restorePosition=useRef(null);
   const lastRecovery=useRef(0),recovering=useRef(null);
@@ -7386,10 +7409,18 @@ function Viewer({
   const mediaError=event=>{
     const el=event.currentTarget;
     if(el!==videoRef.current||!el.error)return;
-    if(preview){switchPreview('');notify('Preview unavailable. Restored original video.');return;}
+    if(preview){
+      switchPreview(false,time);
+      void discardProxy(videoUrl,localKey.current||cloudPreviewKey(videoUrl));
+      notify('Cached preview unavailable. Restored original video.');return;
+    }
     if(!cloudIdentity(mediaInfo))return;
     const code=el.error.code,issue=driveError(videoUrl);
     const at=recovering.current?.at??(el.currentTime||time);
+    if(proxy&&code!==1&&(!issue||issue.publicMedia||issue.retryable)){
+      switchPreview(true,at);
+      notify('Direct playback interrupted. Using the cached preview.');return;
+    }
     if(!audioOnly&&isDriveSource(videoUrl)&&(issue?.retryable||(!issue&&code===2))){
       if(!issue?.manual&&!recovering.current&&Date.now()-lastRecovery.current>60000){
         retryDrive(el,at,playing);
@@ -7411,31 +7442,49 @@ function Viewer({
     setPlaying(false);
     if(!audioOnly)onCloudError?.(code);
   };
-  useEffect(()=>()=>{conversion.current?.abort();},[]);
-  useEffect(()=>()=>{if(preview)URL.revokeObjectURL(preview);},[preview]);
-  const switchPreview=next=>{
+  const localKey=useRef('');
+  useEffect(()=>{
+    let current=true;
+    if(!stage&&localFile&&videoUrl&&!proxyFor(videoUrl)){
+      localPreviewKey(localFile).then(key=>{
+        if(!current)return;
+        localKey.current=key;
+        return restoreProxy(videoUrl,key,()=>current&&!conversion.current);
+      }).catch(()=>{});
+    }
+    return ()=>{current=false;conversion.current?.abort();};
+  },[videoUrl,localFile,!!stage]);
+  const switchPreview=(enabled,at)=>{
     const el=videoRef.current;
     if(!el)return;
-    restorePosition.current=el.currentTime;
-    el.pause();setPlaying(false);setTime(el.currentTime);setPreview(next);
+    restorePosition.current=at??el.currentTime;
+    recovering.current=null;setDriveFailure(null);
+    el.pause();setPlaying(false);setTime(restorePosition.current);
+    if(!enabled)clearDriveError(videoUrl,true);
+    enableProxy(videoUrl,enabled);
   };
   const preparePreview=async()=>{
     if(conversion.current){conversion.current.abort();return;}
-    if(preview){switchPreview('');return;}
+    if(proxy){switchPreview(!preview);return;}
     const v=videoRef.current;
     if(!v||!Number.isFinite(v.duration)){notify('Wait for the video to load.');return;}
-    if(v.duration>900){notify('For footage over 15 minutes, use a smaller editing proxy.');return;}
     v.pause();setPlaying(false);setTime(v.currentTime);
     const job=conversion.current=new AbortController();
-    setProgress(0);
+    const start=performance.now();
+    setProgress('0%');
     try{
-      const data=await makePreview(videoUrl,job.signal,setProgress);
+      await makePreview(videoUrl,localFile,v.duration,job,percent=>{
+        const seconds=Math.ceil((performance.now()-start)/1000*(100-percent)/percent);
+        setProgress(percent+'%'+(percent>=3&&seconds>0?' · ~'+clock(seconds)+' left':''));
+      });
       if(!job.signal.aborted){
-        switchPreview(URL.createObjectURL(data));
-        notify('Smooth preview ready. The original stays in the project.');
+        setPlaying(false);setDriveFailure(null);
+        notify(proxyFor(videoUrl)?.persisted?'640 × 360 preview saved in this browser.':'Preview ready for this session.');
       }
-    }catch{
-      if(!job.signal.aborted)notify('Preview unavailable for this browser or source. Try a smaller H.264 proxy.');
+    }catch(error){
+      if(!job.signal.aborted)notify(error.name==='QuotaExceededError'?'Browser storage is full. Clear playback cache and retry.':
+        /storage|preview limit|Smart cache|Another tab|Another preview|cannot encode|cache is full|Preview verification/.test(error.message)?error.message:
+        'Could not finish the preview. Check source access and browser encoding support.');
     }finally{
       if(conversion.current===job){conversion.current=null;setProgress(null);}
     }
@@ -7481,16 +7530,18 @@ function Viewer({
     if(recovering.current?.resume){
       el.play().then(()=>{if(videoRef.current===el&&!el.paused)setPlaying(true);}).catch(()=>{});
     }
-    if(!preview)onMeta(el.duration, audioOnly||(!width&&isDriveSource(videoUrl))?{}:{ width, height, mediaKind: audio ? 'audio' : 'video' });
+    if(preview)onMeta(mediaInfo.duration||el.duration,{},true);
+    else onMeta(el.duration, audioOnly||(!width&&isDriveSource(videoUrl))?{}:{ width, height, mediaKind: audio ? 'audio' : 'video' });
   };
 
   return (
     <>
       <div className="vhead">
         {videoUrl&&!stage&&!youtubeId&&!format.audio&&<button className="preview-mode" type="button" onClick={preparePreview}
-          title={preview?'Return to original video':progress!==null?'Cancel conversion':'Create a temporary lower-resolution copy in this tab. Reads the whole clip, up to 15 minutes.'}>
-          {preview?'Use original':progress!==null?'Cancel · '+progress+'%':'Smooth preview'}
+          title={progress!==null?'Cancel conversion':proxy?'640 × 360 · '+(proxy.size/1048576).toFixed(1)+' MiB · '+(proxy.persisted?'Saved in this browser':'This session'):'Read the full video and save a 640 × 360 copy in this browser. Uses provider bandwidth. Keep this source open.'}>
+          {progress!==null?'Cancel · '+progress:preview?'Use original':proxy?'Use cached preview':'Smooth preview'}
         </button>}
+        {preview&&<span style={{float:'right',fontSize:11}}>{proxy.persisted?'Cached':'Preview'} · 360p</span>}
         {youtubeId && <a className="yt-external" href={'https://www.youtube.com/watch?v='+youtubeId} target="_blank" rel="noreferrer">YouTube ↗</a>}
         <span>{name}</span>
       </div>
@@ -7503,7 +7554,7 @@ function Viewer({
             onCanPlay={e=>{
               const v=e.currentTarget;
               if(!v.seeking&&recovering.current&&Math.abs(v.currentTime-recovering.current.at)<1)recovering.current=null;
-              if(isDriveSource(videoUrl)&&!v.error)clearDriveError(videoUrl);
+              if(!preview&&isDriveSource(videoUrl)&&!v.error)clearDriveError(videoUrl);
             }}
             onTimeUpdate={(e) => {
               const v=e.currentTarget;
@@ -7850,6 +7901,13 @@ function TimelineMode({
   const [picked, setPicked] = useState(() => new Set());
 
   const [expanded,expand]=useState(false);
+  const [located,setLocated]=useState(null);
+  const locate=(entry,sample=false)=>{
+    expand(false);
+    libraryProps.select(entry,sample);
+    // A repeated click should recenter even after the user scrolled away.
+    setLocated({clip:entry.clip});
+  };
   const [destination,setDestination]=useState('new');
   useEffect(()=>setPicked(new Set()),[libraryProps.activeAsset]);
   /** Bring a clip into view in the (often very wide) timeline. */
@@ -7875,6 +7933,11 @@ function TimelineMode({
     const id = requestAnimationFrame(() => revealClip(c));
     return () => cancelAnimationFrame(id);
   }, [selClip, clips, pxPerSec]);
+  useEffect(()=>{
+    if(!located)return;
+    const id=requestAnimationFrame(()=>revealClip(located.clip));
+    return ()=>cancelAnimationFrame(id);
+  },[located]);
 
 
   // getBoundingClientRect is already scroll-adjusted — adding scrollLeft here
@@ -8053,7 +8116,7 @@ function TimelineMode({
         </div>
       </div>
 
-      <ClipLibrary lib={libraryProps} expanded={expanded} expand={expand}>
+      <ClipLibrary lib={{...libraryProps,select:locate}} expanded={expanded} expand={expand}>
       <div className="cliplist">
         <div className="cl-tip" style={{paddingTop:8}}>Export order for {libraryProps.media[libraryProps.activeAsset]?.name}. Use arrows to reorder and the eye to exclude clips.</div>
         {clips.length > 0 && (

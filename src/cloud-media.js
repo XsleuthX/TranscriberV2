@@ -1,5 +1,6 @@
 import {guestRead,guestHeaders,guestMetadata,reviewFile,enableFile,validFileId} from './drive-sharing.js';
 import {MiB,diskLimit,cacheIdentity,diskRead,diskWrite,diskContents,clearDisk,cacheEpoch,lookAheadBlocks} from './drive-cache.js';
+import {cancelProxy,clearProxies,previewKey,proxyFor,releaseProxy,restoreProxy} from './preview-cache.js';
 
 const capacity=32*MiB;
 const blockSize=source=>source.drive?(source.size>capacity?3:1)*MiB:512*1024;
@@ -10,6 +11,7 @@ let used=0,worker,google,config,grant;
 export const cloudIdentity=m=>(m?.iconik||m?.drive)?JSON.stringify([m.iconik?.assetId,m.iconik?.proxyId,m.drive?.id,m.drive?.guest,m.drive?.resourceKey]):'';
 export function bindFailures(path,handler){const source=sources.get(path);if(source)source.fail=handler;}
 export const sourceSize=path=>sources.get(path)?.size;
+export const cloudPreviewKey=path=>sources.get(path)?.previewKey||'';
 export const isDriveSource=path=>!!sources.get(path)?.drive;
 export const driveError=path=>sources.get(path)?.blocked||sources.get(path)?.error;
 export function clearDriveError(path,retry=false){
@@ -36,7 +38,10 @@ export function setDriveMode(path,mode){
   if(!s?.drive)return;
   for(const item of sources.values())if(item.drive){item.warm?.abort();item.mode=mode;}
   try{localStorage.setItem('tx.driveMode',mode);}catch{}
-  if(mode==='stream'){saves.clear();releasePin();}
+  if(mode==='stream'){
+    saves.clear();releasePin();
+    for(const [key,item] of sources)if(item.drive){cancelProxy(key);releaseProxy(key);}
+  }
 }
 export function driveActivity(path,el,event){
   const s=sources.get(path);
@@ -63,10 +68,12 @@ export async function clearMediaCache(){
   writesPaused=true;saves.clear();
   releasePin();blocks.clear();used=0;
   for(const s of sources.values()){s.warm?.abort();s.stored?.clear();}
-  await clearDisk();
+  await Promise.all([clearDisk(),clearProxies()]);
 }
 export function forgetSource(path){
   if(!path)return;
+  cancelProxy(path);releaseProxy(path);
+  clearInterval(sources.get(path)?.proxyTimer);
   if(pinned?.path===path)releasePin();
   sources.get(path)?.warm?.abort();
   sources.delete(path);
@@ -288,6 +295,22 @@ async function cached(source){
   await (worker??=enableWorker().catch(e=>{worker=null;throw e;}));
   const path='/__tx_media/'+crypto.randomUUID();
   sources.set(path,source);
+  // The provider has already verified the file and version. Avoid even the
+  // initial media GET if the complete proxy is available in this browser.
+  if(source.drive){
+    source.proxyTimer=setInterval(async()=>{
+      if(!proxyFor(path)||sources.get(path)!==source)return;
+      try{await source.checkAccess();}
+      catch(error){
+        if(sources.get(path)!==source)return;
+        if([401,403,404].includes(error.status)||!source.guest&&!driveReady()){
+          releaseProxy(path);source.fail?.('Drive access or file version changed. Reconnect the file.');
+        }
+      }
+    },60000);
+    source.proxyTimer.unref?.();
+  }
+  if(source.mode!=='stream'&&await restoreProxy(path,source.previewKey,()=>sources.get(path)===source))return path;
   try{await getBlock(path,source,0);}catch(error){forgetSource(path);throw error;}
   return path;
 }
@@ -402,7 +425,9 @@ export async function iconikSource(asset,fail){
   const mime={mp4:'video/mp4',webm:'video/webm',mp3:'audio/mpeg',m4a:'audio/mp4',wav:'audio/wav'}[ext];
   if(!mime)return url;
   try{
-    return await cached({size:asset.size,revision:asset.revision,mime,fail,read:async(a,b)=>{
+    const key=asset.revision&&asset.assetId&&asset.proxyId?
+      await previewKey(['iconik',asset.assetId,asset.proxyId,asset.revision,asset.size]):'';
+    return await cached({size:asset.size,revision:asset.revision,previewKey:key,mime,fail,read:async(a,b)=>{
       try{return await readRange(url,a,b);}
       catch{return readRange(url+(url.includes('?')?'&':'?')+'fresh=1',a,b);}
     }});
@@ -411,7 +436,7 @@ export async function iconikSource(asset,fail){
 
 // Give the demuxer bounded reads through the same cache as the player.
 // A range error here must never disconnect an otherwise playable source.
-export function audioRanges(path){
+export function audioRanges(path,signal){
   const source=sources.get(path);
   if(!source)return null;
   return {revision:source.revision||'',size:source.size,getSize:()=>source.size,
@@ -420,7 +445,7 @@ export function audioRanges(path){
       for(let offset=start;offset<end;){
         if(sources.get(path)!==source)throw Error('Source disconnected.');
         const base=Math.floor(offset/size)*size;
-        const block=await getBlock(path,source,base);
+        const block=await getBlock(path,source,base,signal);
         const count=Math.min(end-offset,block.length-(offset-base));
         result.set(block.subarray(offset-base,offset-base+count),offset-start);
         offset+=count;
@@ -673,7 +698,7 @@ export async function driveSource(id,fail,publicRef=null){
       validated=Date.now();
     }).finally(()=>{validation=null;});
   };
-  const source={drive:true,guest:!!publicRef,mode,disk,stored,checkAccess,reads:[],retries:0,revision:info.version||'',size:Number(info.size),mime:info.mimeType,fail,read:async(a,b,signal)=>{
+  const source={drive:true,guest:!!publicRef,mode,disk,previewKey:disk,stored,checkAccess,reads:[],retries:0,revision:info.version||'',size:Number(info.size),mime:info.mimeType,fail,read:async(a,b,signal)=>{
     if(!publicRef&&account!==grant)throw Error('Reconnect to Google Drive.');
     try{
       const read=()=>readRange(base+'&alt=media',a,b,headers||authorization(),signal,source);

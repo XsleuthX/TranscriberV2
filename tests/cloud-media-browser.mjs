@@ -120,7 +120,7 @@ try{
   const env={COLLAB_DATA_DIR:dir,ICONIK_AUTH_TOKEN:'mock',GOOGLE_DRIVE_PROJECT_NUMBER:'1234',GOOGLE_DRIVE_CLIENT_ID:'mock',GOOGLE_DRIVE_PICKER_KEY:'test'};
   server=createAppServer(env,{
     iconik:{fetch:async url=>url.endsWith('/oauth/token/')?Response.json({access_token:'viewer',expires_in:3600,scope:'assets:read'}):
-      url.includes('/assets/v1/assets/?')?Response.json({objects:[]}):Response.json(url.includes('/proxies/')?{objects:[{id:proxyId,url:'https://storage.test/proxy.mp4?signature=test',size:video.length,filename:'proxy.mp4',status:'CLOSED'},...(offerAudio?[track]:[])]}:{title:'Iconik interview'},{status:deny?403:200}),
+      url.includes('/assets/v1/assets/?')?Response.json({objects:[]}):Response.json(url.includes('/proxies/')?{objects:[{id:proxyId,url:'https://storage.test/proxy.mp4?signature=test',size:video.length,filename:'proxy.mp4',status:'CLOSED',date_modified:process.env.PROXY_CACHE?'fixture-v1':undefined},...(offerAudio?[track]:[])]}:{title:'Iconik interview'},{status:deny?403:200}),
       openMedia:url=>{
         if(!allowAudio)throw Error('Unexpected server relay');
         metrics.serverReads++;
@@ -351,6 +351,131 @@ try{
         stalled:results.reduce((s,r)=>s+r.stalled,0),dropped:results.reduce((s,r)=>s+r.dropped,0),frames:results.reduce((s,r)=>s+r.frames,0)}));
     }finally{await Promise.all(pages.map(p=>p.context().close()));}
   }
+  if(process.env.PROXY_CACHE){
+    const long=['long','full'].includes(process.env.PROXY_CACHE);
+    if(long){
+      const rate=process.env.PROXY_CACHE==='full'?25:2;
+      generate(ffmpeg,['-loglevel','error','-i','test.mp4','-vf','fps='+rate+',scale=1280:720','-c:v','libx264','-preset','veryfast','-g',String(rate),'-bf','0','-b:v','880k','-c:a','copy','seed.mp4']);
+      generate(ffmpeg,['-loglevel','error','-stream_loop','105','-i','seed.mp4','-t','2486','-c','copy','-movflags','+faststart','full.mp4']);
+      video=readFileSync(path.join(dir,'full.mp4'));
+    }
+    guest=true;
+    const p=await pageFor(await project('drive','viewer',true),0);
+    const media=p.locator('.source-viewer video');
+    const proxyFiles=()=>p.evaluate(async()=>{
+      const root=await navigator.storage.getDirectory();
+      const dir=await root.getDirectoryHandle('transcriber-previews-v1',{create:true});
+      const files=[];
+      for await(const h of dir.values())files.push((await h.getFile()).size);
+      return files;
+    });
+    await ready(p);
+    const original=await media.getAttribute('src');
+    const originalDuration=await media.evaluate(v=>v.duration);
+    console.log('Source duration',originalDuration);
+    await btn(p,'Smooth preview').click();
+    await p.locator('.preview-mode').filter({hasText:'Cancel'}).click({timeout:8000});
+    await expect(btn(p,'Smooth preview')).toBeVisible();
+    assert.deepEqual(await proxyFiles(),[]);
+    const start=Date.now();
+    await media.evaluate(v=>{v.currentTime=3;});
+    await p.waitForFunction(()=>!document.querySelector('.viewer video').seeking);
+    await btn(p,'Smooth preview').click();
+    const timer=setInterval(async()=>console.log('Proxy',await p.locator('.preview-mode').innerText({timeout:1000}).catch(()=>'')),20000);
+    try{
+      await p.waitForFunction(()=>!document.querySelector('.preview-mode')?.textContent.includes('Cancel'),null,{timeout:900000});
+      if(!await btn(p,'Use original').count()){
+        console.log('Proxy issue',await p.locator('.toast').allTextContents(),errors);
+        throw Error('Proxy did not finish.');
+      }
+    }finally{clearInterval(timer);}
+    await ready(p);
+    const previewInfo=await media.evaluate(v=>({w:v.videoWidth,h:v.videoHeight,d:v.duration,at:v.currentTime,blob:v.src.startsWith('blob:')}));
+    const files=await proxyFiles();
+    console.log('Full preview',JSON.stringify({elapsed:(Date.now()-start)/1000,originalBytes:video.length,files,...previewInfo,...metrics}));
+    assert.equal(files.length,1);assert.ok(files[0]>10000);
+    assert.ok(previewInfo.blob&&previewInfo.w===640&&previewInfo.h===360&&Math.abs(previewInfo.at-3)<.25);
+    assert.ok(Math.abs(originalDuration-(long?2486:24))<1);
+    assert.ok(Math.abs(previewInfo.d-originalDuration)<.25);
+    await btn(p,'Use original').click();await ready(p);
+    assert.equal(await media.getAttribute('src'),original);
+    await media.evaluate(v=>{
+      Object.defineProperty(v,'error',{configurable:true,value:{code:2}});
+      v.dispatchEvent(new Event('error'));delete v.error;
+    });
+    await expect(btn(p,'Use original')).toBeVisible();
+    await expect(media).toHaveAttribute('src',/^blob:/);
+    await expect(p.locator('iframe.drive-inline')).toHaveCount(0);
+    await btn(p,'Use original').click();await ready(p);
+    await btn(p,'Use cached preview').click();await ready(p);
+    guestFailure='forbidden';
+    const reads=guestBytes;
+    await p.reload();await ready(p);
+    await expect(btn(p,'Use original')).toBeVisible();
+    await expect(media).toHaveAttribute('src',/^blob:/);
+    if(long){
+      await p.locator('[data-word-index="2"]').first().click();
+      await p.waitForFunction(()=>Math.abs(document.querySelector('.viewer video').currentTime-1850.25)<.2);
+    }
+    const playback=await media.evaluate(async v=>{
+      v.currentTime=v.duration-4;
+      await v.play();await new Promise(r=>setTimeout(r,1600));v.pause();
+      return {at:v.currentTime,audio:v.webkitAudioDecodedByteCount,remaining:v.duration-v.currentTime};
+    });
+    console.log('Blocked Drive playback',playback);
+    assert.ok(playback.remaining<3.5&&playback.audio>0);
+    assert.equal(guestBytes,reads,'Saved preview should need metadata only');
+    assert.equal(metrics.appMedia,0);assert.equal(metrics.serverReads,0);
+    guest=false;
+    await p.reload();
+    await expect(btn(p,'Connect Google Drive')).toBeVisible({timeout:15000});
+    await expect(media).toHaveCount(0);
+    guest=true;guestFailure='';driveVersion='updated';
+    await p.reload();await ready(p);
+    await expect(btn(p,'Smooth preview')).toBeVisible();
+    assert.ok(guestBytes>reads);
+    await p.getByTitle('Open Media Pool',{exact:true}).first().click();
+    await btn(p,'Clear playback cache').click();
+    await expect(btn(p,'Cache cleared')).toBeVisible();
+    assert.deepEqual(await proxyFiles(),[]);
+    await p.context().close();
+    assert.deepEqual(errors,[]);
+    console.log('Proxy reuse, cancellation, full duration, revision, revocation and clear passed.');
+    if(!long){
+      for(const kind of ['iconik','local']){
+        const page=await pageFor(kind==='local'?origin:await project('iconik'),1);
+        const pool=()=>page.getByTitle('Open Media Pool',{exact:true}).first().click();
+        if(kind==='local'){
+          await pool();await btn(page,'Local').click();
+          await page.locator('.mpmodal input[type="file"][accept="video/*,audio/*"]').first().setInputFiles(path.join(dir,'test.mp4'));
+          await btn(page,'Done').click();
+        }
+        await ready(page);
+        await btn(page,'Smooth preview').click();
+        await expect(btn(page,'Use original')).toBeVisible({timeout:40000});
+        await ready(page);
+        await page.waitForTimeout(1400);
+        await page.reload();
+        if(kind==='local'){
+          await pool();
+          await page.locator('.mpcard.on input[type=file]').first().setInputFiles(path.join(dir,'test.mp4'));
+          await btn(page,'Done').click();
+        }
+        await ready(page);
+        await expect(btn(page,'Use original')).toBeVisible();
+        await expect(page.locator('.viewer .vhead')).toContainText('Cached');
+        await pool();await btn(page,'Clear playback cache').click();
+        await expect(btn(page,'Cache cleared')).toBeVisible();
+        await btn(page,'Done').click();
+        await expect(btn(page,'Smooth preview')).toBeVisible();
+        await ready(page);
+        await page.context().close();
+        console.log('Reload and active preview removal passed',kind);
+      }
+      assert.deepEqual(errors,[]);
+    }
+  }else await normalChecks();
+  async function normalChecks(){
   if(process.env.DRIVE_PAIR==='1'){
     const original=video;
     generate(ffmpeg,['-loglevel','error','-stream_loop','103','-i','test.mp4','-t','2486','-c','copy','-movflags','+faststart','pair.mp4']);
@@ -897,6 +1022,7 @@ try{
   }
   assert.deepEqual(errors,[]);
   console.log('Iconik import, Drive Picker backup, access loss, reconnect and native video redirect passed.');
+  }
 }finally{
   await browser?.close();
   for(const s of [server,cdn])if(s?.listening){s.closeAllConnections();await new Promise(resolve=>s.close(resolve));}

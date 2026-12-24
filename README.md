@@ -1,4 +1,15 @@
-# Transcriber v10.5.1
+# Transcriber v10.5.2
+
+Select **Smooth preview** above a readable video to build a full-length
+640 × 360 playback proxy. Keep the source open until **Cached · 360p**
+appears. **Use original** and **Use cached preview** switch at the current
+timecode. Each viewer prepares their own copy. See [Smooth preview](CLOUD-MEDIA.md#smooth-preview)
+for storage, access and compatibility details.
+
+In **Clips**, click a library card to seek to its In point and center the
+clip in the timeline. **Review** opens the trim editor. Drag an In or Out
+timecode horizontally by frame, hold Shift to drag by second, or click to
+type HH:MM:SS:FF. **Story Builder** sits beside **Log footage**.
 
 Drive playback defaults to **Smart cache**. Open **Drive ⓘ** in the viewer
 to select memory-only **Stream** or **Cache entire video**. Cached sections
