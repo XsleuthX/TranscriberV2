@@ -16,6 +16,7 @@ function fixture(t,options={}){
     }
     if(request.headers.Authorization)return Response.json(info);
     assert.equal(request.credentials,'omit');
+    assert.equal(request.referrerPolicy,'strict-origin');
     assert.deepEqual(request.headers,{'X-Goog-Api-Key':'browser','X-Goog-Drive-Resource-Keys':'clip/resource_1'});
     return Response.json(options.public?info:{error:options.error},{status:options.status||(options.public?200:404)});
   });

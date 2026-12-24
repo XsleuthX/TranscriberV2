@@ -127,7 +127,9 @@ async function cached(source){
 }
 async function readRange(url,start,end,headers={}){
   const response=await fetch(url,{headers:{...headers,Range:'bytes='+start+'-'+end},cache:'no-store',
-    credentials:'same-origin',signal:AbortSignal.timeout(30000)});
+    // A website-restricted Google key needs the origin, never a project URL.
+    ...(headers['X-Goog-Api-Key']?{credentials:'omit',referrerPolicy:'strict-origin',redirect:'error'}:{credentials:'same-origin'}),
+    signal:AbortSignal.timeout(30000)});
   if(response.status!==206){
     await response.body?.cancel();
     throw Object.assign(Error('Playback requires byte ranges (HTTP '+response.status+').'),{status:response.status});

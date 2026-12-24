@@ -164,7 +164,9 @@ including the scheme and port. For example, the Windows launcher uses
 `http://127.0.0.1:3420`. Add the HTTPS staging origin separately. Create
 a browser API key restricted to your app's allowed origins and Google Picker API.
 For guest playback, also authorize Google Drive API on this key or provide a
-separate website-restricted Drive API key below. A blocked key prevents guest
+separate website-restricted Drive API key below. Allow the app origin, e.g.
+`https://transcriberv2.onrender.com/*`. Guest requests send only the site
+origin as their referrer. A blocked key prevents guest
 access. Signed-in playback continues to use OAuth.
 
 Populate these settings in the host environment or a private `app/.env`

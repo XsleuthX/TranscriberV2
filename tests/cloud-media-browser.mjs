@@ -53,6 +53,7 @@ try{
     if(drive){
       const owner=req.headers.authorization==='Bearer fixture';
       const anonymous=req.headers['x-goog-api-key']==='test'&&!req.headers.authorization&&!req.headers.cookie;
+      if(anonymous&&req.headers.referer!==origin+'/')return res.writeHead(403).end('{"error":{"details":[{"reason":"API_KEY_HTTP_REFERRER_BLOCKED"}]}}');
       if(owner&&req.url.startsWith('/drive/v3/files?')){
         const query=new URL(req.url,'https://www.googleapis.com').searchParams;
         const clip={id,thumbnailLink:'https://lh3.googleusercontent.com/fixture',name:'Drive interview',mimeType:'video/mp4',size:String(video.length),videoMediaMetadata:{durationMillis:'24000'},capabilities:{canDownload:true}};
@@ -154,6 +155,7 @@ try{
       "window.google={accounts:{oauth2:{initTokenClient:opts=>({requestAccessToken:params=>{if(opts.scope!=='https://www.googleapis.com/auth/drive.file'||opts.include_granted_scopes!==false||params.prompt!=='select_account')throw Error('Unexpected Google grant');opts.callback({access_token:'fixture',scope:opts.scope,expires_in:3600})}})}}}"}));
     await context.route('https://apis.google.com/js/api.js',r=>r.fulfill({contentType:'text/javascript',body:
       "window.gapi={load:(api,opts)=>{google.picker={Action:{PICKED:'picked'},ViewId:{DOCS:'docs'},DocsView:class{setIncludeFolders(){return this} setMimeTypes(){return this}},PickerBuilder:class{setAppId(){return this}setDeveloperKey(){return this}setOAuthToken(){return this}setOrigin(){return this}addView(){return this}setCallback(fn){this.fn=fn;return this}build(){return this}setVisible(){this.fn({action:'picked',docs:[{id:'fixtureDriveFile'}]})}}};opts.callback()}}"}));
+    await context.route('https://lh3.googleusercontent.com/**',route=>route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization'},body:readFileSync(path.join(dir,'thumb.png'))}));
     const page=await context.newPage();
     page.on('pageerror',e=>errors.push(e.message));
     if(i===0)page.on('console',m=>{if(m.type()==='error'&&!noCors&&!deny)console.log('Browser',m.text().slice(0,170));});
@@ -300,7 +302,6 @@ try{
   if(!heavy&&!delay){
     const ownerPage=await pageFor(await project('drive','owner'),2);
     await expect(ownerPage.locator('.docname')).toHaveValue('Media test');
-    await ownerPage.route('https://lh3.googleusercontent.com/**',route=>route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization'},body:readFileSync(path.join(dir,'thumb.png'))}));
     await driveLogin(ownerPage);
     const lib=ownerPage.locator('.drive-library');
     await btn(ownerPage,'Recent assets').click();

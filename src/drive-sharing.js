@@ -26,7 +26,7 @@ const base=id=>'https://www.googleapis.com/drive/v3/files/'+id;
 export async function guestMetadata(drive,key){
   const headers=guestHeaders(drive,key);
   const response=await fetch(base(drive.id)+'?supportsAllDrives=true&fields=id,name,mimeType,size,version,capabilities(canDownload)',{
-    headers,credentials:'omit',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});
+    headers,credentials:'omit',referrerPolicy:'strict-origin',cache:'no-store',redirect:'error',signal:AbortSignal.timeout(15000)});
   if(!response.ok){
     const info=await response.json().catch(()=>({}));
     const reason=info.error?.details?.find(d=>d.reason)?.reason||'';
