@@ -75,9 +75,6 @@ async function reserve(dir,required){
     await dir.removeEntry(file.name);total-=file.size;
   }
   if(total+required>limit)throw Error('Preview cache is full. Clear playback cache or close other projects.');
-  const info=await navigator.storage.estimate?.();
-  if(info?.quota&&info.quota-(info.usage||0)<required)
-    throw Error('Not enough browser storage. Clear playback cache or free space and retry.');
   return limit-total;
 }
 
@@ -161,18 +158,21 @@ export async function buildProxy({path,key,duration,controller,encode,onTemporar
   };
   if(jobs.size)throw Error('Another preview is being prepared. Wait for it to finish.');
   jobs.set(path,controller);
-  const temporary=async reason=>{
+  const used=[...entries.values()].reduce((sum,item)=>sum+(item.temporary?item.size:0),0);
+  const remaining=temporaryLimit-used;
+  const useTemporary=async movie=>{
     check();
-    const used=[...entries.values()].reduce((sum,item)=>sum+(item.temporary?item.size:0),0);
-    const remaining=temporaryLimit-used;
-    if(estimate>remaining)throw Error('Temporary preview limit is 512 MiB per tab. Clear playback cache or allow site storage for longer videos.');
-    onTemporary?.(reason);
-    const sink=temporaryMovie(remaining);
-    await encode(sink,remaining);
-    check();
-    const file=sink.finish();
+    const file=movie.finish();
     await verify(file,duration,signal);
     check();install(path,file,false,true);
+  };
+  const temporary=async reason=>{
+    check();
+    if(estimate>remaining)throw Error('The saved cache is unavailable and this preview exceeds the remaining temporary preview limit (512 MiB per tab). Free space or close other previews.');
+    onTemporary?.(reason);
+    const movie=temporaryMovie(remaining);
+    await encode(movie);
+    await useTemporary(movie);
   };
   const run=async lock=>{
     if(!lock)throw Error('Another tab is preparing a preview. Try again after it finishes.');
@@ -185,6 +185,10 @@ export async function buildProxy({path,key,duration,controller,encode,onTemporar
       dir=await directory(true);
       check();
       if(key&&await restoreProxy(path,key,()=>!signal.aborted&&generation===epoch))return;
+      // Check before pruning the cache. Zero is also a valid reported quota.
+      const info=await navigator.storage.estimate?.();
+      if(Number.isFinite(info?.quota)&&info.quota-(info.usage||0)<estimate)
+        return temporary('Insufficient quota');
       available=await reserve(dir,estimate);
       check();
       name=crypto.randomUUID()+'.tmp';
@@ -192,15 +196,37 @@ export async function buildProxy({path,key,duration,controller,encode,onTemporar
       sink=await fileHandle.createWritable();
     }catch(error){
       if(fileHandle)await dir.removeEntry(name).catch(()=>{});
-      // Only fall back before reading video. Never restart a failed transfer.
-      if(error.name==='QuotaExceededError'||/cache is full|Not enough browser storage/.test(error.message))throw error;
       return temporary(error.name);
     }
-    let complete=false;
+    // Drive and the proxy share site storage. Keep bounded MP4 pages so a
+    // failed write or commit doesn't require a second read of the source.
+    // Larger jobs stream to disk only.
+    let backup=estimate<=remaining?temporaryMovie(remaining):null;
+    const output={async write(chunk){
+      check();
+      const end=chunk.position+chunk.data.byteLength;
+      if(sink&&end>remaining)backup=null;
+      backup?.write(chunk);
+      if(!sink)return;
+      try{
+        if(end>available)throw new DOMException('Preview cache is full','QuotaExceededError');
+        await sink.write(chunk);
+      }catch(error){
+        check();
+        if(!backup)throw error;
+        await sink.abort().catch(()=>{});
+        sink=null;
+        check();
+        onTemporary?.(error.name);
+      }
+    }};
+    let complete=false,encoded=false;
     try{
       check();
-      await encode(sink,available);
+      await encode(output);
       check();
+      if(!sink)return await useTemporary(backup);
+      encoded=true;
       await sink.close();sink=null;
       let file=await fileHandle.getFile();
       check();
@@ -223,6 +249,13 @@ export async function buildProxy({path,key,duration,controller,encode,onTemporar
       install(path,file,!!key);
       if(!key)entries.get(path).cleanup=()=>dir.removeEntry(name).catch(()=>{});
       complete=true;
+    }catch(error){
+      check();
+      if(backup&&encoded&&error.name==='QuotaExceededError'){
+        onTemporary?.(error.name);
+        return await useTemporary(backup);
+      }
+      throw error;
     }finally{
       if(sink)await sink.abort().catch(()=>{});
       if(!complete)await dir.removeEntry(name).catch(()=>{});

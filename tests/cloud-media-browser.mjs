@@ -354,8 +354,9 @@ try{
   if(process.env.PROXY_CACHE)await previewChecks();
   else await normalChecks();
   async function previewChecks(){
-    const temporary=process.env.PROXY_CACHE==='temporary';
-    const long=temporary||['long','full'].includes(process.env.PROXY_CACHE);
+    const mode=process.env.PROXY_CACHE;
+    const temporary=mode==='temporary'||mode.startsWith('quota-');
+    const long=['temporary','quota-write','long','full'].includes(mode);
     if(long){
       const rate=process.env.PROXY_CACHE==='long'?2:25;
       generate(ffmpeg,['-loglevel','error','-i','test.mp4','-vf','fps='+rate+',scale=1280:720','-c:v','libx264','-preset','veryfast','-g',String(rate),'-bf','0','-b:v','880k','-c:a','copy','seed.mp4']);
@@ -365,9 +366,26 @@ try{
     guest=true;
     const p=await pageFor(await project('drive','viewer',true),0);
     const media=p.locator('.source-viewer video');
-    if(temporary)await p.evaluate(()=>{
-      navigator.storage.getDirectory=async()=>{throw new DOMException('Private storage unavailable','SecurityError');};
-    });
+    if(temporary)await p.evaluate(mode=>{
+      const fail=()=>{window.quotaHits++;throw new DOMException('Test quota exhausted','QuotaExceededError');};
+      window.quotaHits=0;
+      if(mode==='temporary')navigator.storage.getDirectory=async()=>{throw new DOMException('Private storage unavailable','SecurityError');};
+      if(mode==='quota-open')navigator.storage.getDirectory=async()=>fail();
+      if(mode==='quota-estimate')navigator.storage.estimate=async()=>{window.quotaHits++;return {quota:0,usage:0};};
+      if(mode==='quota-write'||mode==='quota-close'){
+        const create=FileSystemFileHandle.prototype.createWritable;
+        FileSystemFileHandle.prototype.createWritable=async function(...args){
+          const stream=await create.apply(this,args);
+          if(!this.name.endsWith('.tmp'))return stream;
+          if(mode==='quota-close')stream.close=async()=>fail();
+          else{
+            const write=stream.write.bind(stream);
+            stream.write=async chunk=>chunk.position>=100*1024**2?fail():write(chunk);
+          }
+          return stream;
+        };
+      }
+    },mode);
     const proxyFiles=()=>p.evaluate(async()=>{
       const root=await StorageManager.prototype.getDirectory.call(navigator.storage);
       const dir=await root.getDirectoryHandle('transcriber-previews-v1',{create:true});
@@ -401,6 +419,10 @@ try{
     console.log('Full preview',JSON.stringify({elapsed:(Date.now()-start)/1000,originalBytes:video.length,files,...previewInfo,...metrics}));
     if(temporary){
       assert.deepEqual(files,[]);
+      if(mode.startsWith('quota-')){
+        assert.ok(await p.evaluate(()=>window.quotaHits>0),'Quota fault must be exercised');
+        assert.equal(metrics.providerBytes,video.length,'Quota fallback should use one full source read');
+      }
       await expect(p.locator('.viewer .vhead')).toContainText('Temporary · 360p');
       const size=await media.evaluate(async v=>Number((await fetch(v.src)).headers.get('Content-Length')));
       console.log('Temporary preview size',size);
@@ -444,7 +466,7 @@ try{
       await expect(btn(p,'Smooth preview')).toBeVisible();
       await p.context().close();
       assert.deepEqual(errors,[]);
-      console.log('Temporary playback with storage denied, cancellation, seek, audio and reload passed.');
+      console.log('Temporary playback, cancellation, seek, audio and reload passed',mode);
       return;
     }
     guest=false;

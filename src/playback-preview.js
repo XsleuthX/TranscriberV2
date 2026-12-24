@@ -8,7 +8,7 @@ export async function makePreview(path,file,duration,controller,progress,onTempo
     throw Error('Select Smart cache under Drive ⓘ before saving a preview.');
   const key=file?await localPreviewKey(file):cloudPreviewKey(path);
   signal.throwIfAborted();
-  await buildProxy({path,key,duration,controller,onTemporary,encode:async(sink,available)=>{
+  await buildProxy({path,key,duration,controller,onTemporary,encode:async sink=>{
     const {Input,BlobSource,UrlSource,CustomSource,ALL_FORMATS,Output,Mp4OutputFormat,
       StreamTarget,Conversion}=await import('mediabunny');
     signal.throwIfAborted();
@@ -30,8 +30,6 @@ export async function makePreview(path,file,duration,controller,progress,onTempo
       const target=new StreamTarget(new WritableStream({
         write(chunk){
           signal.throwIfAborted();
-          if(sink.close&&chunk.position+chunk.data.byteLength>available)
-            throw Error('Preview cache is full. Clear playback cache and try again.');
           return sink.write(chunk);
         }
       }),{chunked:true,chunkSize:1024*1024});

@@ -7480,15 +7480,15 @@ function Viewer({
       },reason=>{
         temporary=true;
         console.info('Smooth preview using temporary storage',reason);
-        setProgress('Temporary · 0%');
-        notify('Browser cache unavailable. Preparing a temporary preview for this tab.');
+        setProgress(previous=>'Temporary · '+(previous||'0%'));
+        notify('Using a temporary preview. Keep this tab open.');
       });
       if(!job.signal.aborted){
         setPlaying(false);setDriveFailure(null);
-        notify(proxyFor(videoUrl)?.persisted?'640 × 360 preview saved in this browser.':'Preview ready for this session.');
+        notify(proxyFor(videoUrl)?.persisted?'640 × 360 preview saved in this browser.':'Temporary preview ready. Reloading or closing this tab removes it.');
       }
     }catch(error){
-      if(!job.signal.aborted)notify(error.name==='QuotaExceededError'?'Browser storage is full. Clear playback cache and retry.':
+      if(!job.signal.aborted)notify(error.name==='QuotaExceededError'?'Browser resource limit reached while preparing the preview. Close unused tabs or free space and retry.':
         /storage|preview limit|Smart cache|Another tab|Another preview|cannot encode|cache is full|Preview verification/.test(error.message)?error.message:
         'Could not finish the preview. Check source access and browser encoding support.');
     }finally{

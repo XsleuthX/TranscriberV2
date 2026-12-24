@@ -50,3 +50,26 @@ test('Rejected storage locks allow temporary previews but never repeat an interr
   await assert.rejects(buildProxy({...opts,duration:7200}),/512 MiB/);
   assert.equal(attempts,1);
 });
+
+test('Low storage skips disk work and an interrupted temporary conversion is never retried',async t=>{
+  const original=Object.getOwnPropertyDescriptor(globalThis,'navigator');
+  let scanned=false,attempts=0;
+  const storage={
+    getDirectory:async()=>({getDirectoryHandle:async()=>({entries(){scanned=true;throw Error('Unexpected cache scan');}})}),
+    estimate:async()=>({quota:100*MiB,usage:90*MiB})
+  };
+  Object.defineProperty(globalThis,'navigator',{configurable:true,value:{storage}});
+  t.after(()=>{if(original)Object.defineProperty(globalThis,'navigator',original);else delete globalThis.navigator;});
+  const controller=new AbortController();
+  let reason;
+  await assert.rejects(buildProxy({path:'low',duration:2486,controller,onTemporary:e=>{reason=e;},
+    encode:async sink=>{
+      attempts++;
+      await sink.write({position:0,data:Uint8Array.of(1)});
+      controller.abort();
+    }}),{name:'AbortError'});
+  assert.equal(reason,'Insufficient quota');
+  assert.equal(scanned,false);
+  assert.equal(attempts,1);
+  assert.equal(proxyFor('low'),undefined);
+});

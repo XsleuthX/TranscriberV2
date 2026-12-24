@@ -355,14 +355,17 @@ file metadata and samples from the beginning, middle and end. Sources without
 a stable revision use a session copy.
 
 **Temporary · 360p** means the preview lasts only in the current tab.
-If the browser cannot open private file storage, conversion automatically
-uses temporary chunks with a combined 512 MiB limit per tab. The app checks
-estimated size before reading video, then enforces the actual byte limit as
-it writes. The previous 15-minute cutoff is gone. Keep the tab open and
-avoid reloading. Temporary copies are released when you clear playback
-cache or remove the source. If the cache is full or disk space runs out
-during a conversion, the app reports the problem without downloading the
-source again. Free space or clear the playback cache before retrying.
+If the browser cannot open its private file storage or reports insufficient
+quota, Smooth preview automatically uses temporary storage when the estimated
+output fits the remaining 512 MiB per-tab budget. During eligible conversions,
+the browser also keeps temporary chunks until the saved copy is complete.
+If the quota runs out during a write or the final save, the app can finish
+from those chunks without downloading the video again.
+
+Keep the tab open and avoid reloading. Temporary copies are released when
+you clear playback cache or remove the source. Previews larger than the
+remaining temporary budget require writable browser storage. The app
+enforces the actual byte limit while writing.
 
 The preview cache has a separate 2 GiB budget and a seven-day reuse window.
 Old previews are pruned when new ones are built. Browser quotas can be lower.
