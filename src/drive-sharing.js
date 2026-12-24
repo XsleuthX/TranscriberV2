@@ -22,6 +22,27 @@ export function guestHeaders(drive,key){
   return headers;
 }
 
+// Bound retries to transient transport failures. A visible access denial
+// is final. Three 12-second attempts fit the worker's 45-second deadline.
+export async function guestRead(read,wait=ms=>new Promise(resolve=>setTimeout(resolve,ms))){
+  for(let attempt=0; ; attempt++){
+    try{return await read();}
+    catch(error){
+      const transient=error instanceof TypeError||error.name==='TimeoutError'||[502,503,504].includes(error.status);
+      if(!transient||attempt>=2)throw error;
+      await wait(600*2**attempt);
+    }
+  }
+}
+
+export function driveViewURL(drive,embed=false){
+  const ref=sharedDriveReference(drive);
+  if(!ref.guest)throw Error('A public Drive link is required.');
+  const url=new URL('https://drive.google.com/file/d/'+ref.id+(embed?'/preview':'/view'));
+  if(ref.resourceKey)url.searchParams.set('resourcekey',ref.resourceKey);
+  return url.href;
+}
+
 const base=id=>'https://www.googleapis.com/drive/v3/files/'+id;
 export async function guestMetadata(drive,key){
   const headers=guestHeaders(drive,key);
@@ -83,14 +104,23 @@ export async function enableFile(review,auth,key,verifyRange){
     if(!res.ok)throw Error(res.status>=500?'Sharing status unknown. Check Google Drive before retrying.':'Google declined link sharing. Check the file owner and workspace policy.');
   }
   for(let attempt=0;attempt<3;attempt++){
+    let checked;
     try{
-      const checked=attempt===0&&current.already?current:await reviewFile(id,auth,key);
-      if(!checked.already)throw Error('Pending permission');
-      await verifyRange(base(id)+'?supportsAllDrives=true&alt=media',0,0,guestHeaders(checked.ref,key));
-      return checked.ref;
-    }catch{
-      if(attempt<2)await new Promise(resolve=>setTimeout(resolve,800*(attempt+1)));
+      checked=current.already?current:await reviewFile(id,auth,key);
+    }catch(error){
+      if(error.invalid||error.status===403||error.status===401)break;
     }
+    if(checked?.already){
+      try{
+        await verifyRange(base(id)+'?supportsAllDrives=true&alt=media',0,0,guestHeaders(checked.ref,key));
+      }catch{
+        // The owner has explicitly approved this link and Drive confirms
+        // public metadata. Offer Google's player without claiming a stream.
+        return {ref:checked.ref,verified:false};
+      }
+      return {ref:checked.ref,verified:true};
+    }
+    if(attempt<2)await new Promise(resolve=>setTimeout(resolve,800*(attempt+1)));
   }
-  throw Error('The Drive link is public, but guest playback could not be verified. Check downloads, or set General access back to Restricted in Drive.');
+  throw Error('Could not verify public access. Check sharing and downloads in Drive. Set General access to Restricted there to revoke link access.');
 }

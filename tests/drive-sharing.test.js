@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {reviewFile,enableFile,guestHeaders,sharedDriveReference} from '../src/drive-sharing.js';
+import {guestRead,driveViewURL,reviewFile,enableFile,guestHeaders,sharedDriveReference} from '../src/drive-sharing.js';
 import {driveLibraryQuery,thumbnailUrl} from '../src/cloud-media.js';
 
 const auth=()=>({Authorization:'Bearer mock'});
@@ -36,13 +36,13 @@ test('Existing public link is checked for range playback without changing any pe
   const pending=await review();
   assert.equal(pending.already,true);
   let checked=false;
-  const ref=await enableFile(pending,auth,'browser',async(url,start,end,headers)=>{
+  const {ref,verified}=await enableFile(pending,auth,'browser',async(url,start,end,headers)=>{
     assert.match(url,/alt=media/);
     assert.deepEqual([start,end],[0,0]);
     assert.equal(headers.Authorization,undefined);
     checked=true;
   });
-  assert.ok(checked);
+  assert.ok(checked&&verified);
   assert.deepEqual(ref,{id:'clip',resourceKey:'resource_1',guest:true});
   assert.deepEqual(writes,[]);
 });
@@ -70,6 +70,28 @@ test('Policy denial leaves project private and never retries a write',async t=>{
   assert.deepEqual(writes,[]);
   await assert.rejects(enableFile(pending,auth,'browser'),/declined/);
   assert.deepEqual(writes,[{type:'anyone',role:'reader',allowFileDiscovery:false}]);
+});
+test('Public metadata and a failed range are reported as unverified playback',async t=>{
+  const {review,writes}=fixture(t,{public:true});
+  const result=await enableFile(await review(),auth,'browser',async()=>{throw Error('Blocked range');});
+  assert.equal(result.verified,false);
+  assert.equal(driveViewURL(result.ref,true),'https://drive.google.com/file/d/clip/preview?resourcekey=resource_1');
+  assert.equal(driveViewURL({id:'clip',guest:true}),'https://drive.google.com/file/d/clip/view');
+  assert.throws(()=>driveViewURL({id:'clip'}));
+  assert.throws(()=>driveViewURL({id:'../x',guest:true}));
+  assert.deepEqual(writes,[]);
+});
+test('Guest reads recover from temporary network failures and never loop on a denial',async()=>{
+  let attempts=0;
+  const delays=[];
+  const result=await guestRead(async()=>{if(++attempts<3)throw TypeError('Network');return true;},ms=>delays.push(ms));
+  assert.equal(result,true);
+  assert.deepEqual(delays,[600,1200]);
+  for(const status of [401,403,404,429,503]){
+    attempts=0;
+    await assert.rejects(guestRead(async()=>{attempts++;throw Object.assign(Error('Rejected'),{status});},()=>{}),/Rejected/);
+    assert.equal(attempts,status===503?3:1);
+  }
 });
 test('Drive searches escape names and only accept trusted thumbnail origins',()=>{
   const params=driveLibraryQuery({folder:'folder_1',folders:true,query:"Editor's",token:'page2'});

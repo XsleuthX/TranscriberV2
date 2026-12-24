@@ -130,7 +130,7 @@ export default function DriveLibrary({media,selected,readOnly,onSelect,onDisconn
     <div className={'ik-results '+(grid?'ik-grid':'ik-rows')} key={section+folder?.id+page+query}>
       {!result?<p role="status">Loading Drive…</p>:result.error?<p role="alert">{result.error}</p>:!result.files.length?
         <div className="drive-empty"><Cloud size={33}/><strong>{query?'No matches':project?'No linked Drive files':folders&&!folder?'No connected folders':'No connected media here'}</strong>
-          <span>{query?'Try a different name or browse Google Drive.':folders&&!folder?'Choose a folder to browse files you’ve authorized.':'Choose from Google Drive to grant access to a file.'}</span></div>:
+          <span>{query?'Try a different name or browse Google Drive.':folders&&!folder?'Choose a folder in Google Drive. Only files already selected for Transcriber will appear.':folder?'Use Choose from Google Drive to select media inside this folder. Folder access alone doesn’t include its files.':'Choose from Google Drive to grant access to a file.'}</span></div>:
       result.files.map(file=>{
         const directory=file.mimeType===driveFolder;
         const existing=known.has(file.id);

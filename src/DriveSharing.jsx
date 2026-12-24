@@ -37,9 +37,10 @@ export default function DriveSharing({media,onChange,openDrive,busy,setBusy}){
           <label><input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)}/> I understand who can access this file.</label>
           <div className="collab-actions"><button onClick={()=>{setChoice(null);setAccepted(false);}}>Cancel</button>
           <button className="collab-primary" disabled={!accepted||busy} onClick={()=>run(async()=>{
-            const ref=await review.enable();
+            const {ref,verified}=await review.enable();
             onChange(key,ref);
-            setNotice('Guest playback verified. The Drive file is accessible outside the project.');
+            setNotice(verified?'Guest playback verified on this device. The Drive file is accessible outside the project.':
+              'Public link saved. Direct playback failed verification. Guests can try Drive preview. The file is also accessible outside this project.');
           })}>{review.already?'Use existing link':'Share as viewer'}</button></div>
         </div>}
         {drive.guest&&<button disabled={busy} onClick={()=>run(async()=>{

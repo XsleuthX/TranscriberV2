@@ -30,6 +30,14 @@ body:has(.tx .collab-shade,.tx .ovl) .team-overlay{display:none}
   padding:7px 16px;font-size:12px;line-height:1.5
 }
 .tx .shared-playback{display:flex;align-items:center;justify-content:center;gap:10px;flex-wrap:wrap}
+.tx .guest-preview{width:min(940px,94vw);max-height:92vh;padding:16px;border:0;border-radius:14px;color:#233954;background:white}
+.tx .guest-preview::backdrop{background:#0a152f88}
+.tx .guest-preview iframe{display:block;width:100%;aspect-ratio:16/9;max-height:68vh;border:0;background:#111}
+.tx .guest-preview header,.tx .guest-preview footer{display:flex;align-items:center;gap:16px;justify-content:space-between}
+.tx .guest-preview header{margin-bottom:12px;font-size:15px}
+.tx .guest-preview strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.tx .guest-preview footer{margin-top:12px;color:#465873}
+.tx .guest-preview a,.tx .guest-preview button{flex-shrink:0}
 .tx .project-access{max-height:24vh;overflow:auto;overflow-wrap:anywhere}
 .tx .project-access button{margin-top:5px}
 

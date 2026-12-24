@@ -83,8 +83,12 @@ export function createAppServer(env = {}, options = {}) {
         try { if (!(await stat(file)).isFile()) throw new Error(); }
         catch { if (path.extname(name)) return json(res, 404, { error: 'Not found.' }); file = path.join(dist, 'index.html'); }
         file = await realpath(file);
-        if (!file.startsWith((await realpath(dist)) + path.sep)) return json(res, 404, { error: 'Not found.' });
+        const root = await realpath(dist);
+        if (!file.startsWith(root + path.sep)) return json(res, 404, { error: 'Not found.' });
         const mime = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.json': 'application/json', '.svg': 'image/svg+xml', '.wasm': 'application/wasm', '.onnx': 'application/octet-stream', '.mp4': 'video/mp4', '.webm': 'video/webm', '.m4a': 'audio/mp4', '.png': 'image/png' }[path.extname(file)] || 'application/octet-stream';
+        // Picker's cross-origin iframe needs the allowed site as Referer.
+        // Never send a project path, query or invitation fragment to a provider.
+        if (file === path.join(root, 'index.html')) res.setHeader('Referrer-Policy', 'strict-origin');
         res.setHeader('Content-Type', mime); res.setHeader('Content-Length', (await stat(file)).size);
         if (file.includes(path.sep + 'assets' + path.sep)) res.setHeader('Cache-Control', 'private, max-age=31536000, immutable');
         if (req.method === 'HEAD') return res.end();

@@ -1,4 +1,4 @@
-import {guestHeaders,guestMetadata,reviewFile,enableFile,validFileId} from './drive-sharing.js';
+import {guestRead,guestHeaders,guestMetadata,reviewFile,enableFile,validFileId} from './drive-sharing.js';
 // Provider credentials and cached video remain in this tab. The player
 // consumes normal seekable URLs. The worker only transports byte ranges.
 const capacity=32*1024*1024;
@@ -76,7 +76,8 @@ async function getBlock(path,source,start){
 function readAhead(path,source,offset,end){
   if(!source.drive||pinned?.path===path)return;
   const size=blockSize(source);
-  for(let i=1;i<=2&&source.ahead<2;i++){
+  const depth=source.guest?1:2;
+  for(let i=1;i<=depth&&source.ahead<depth;i++){
     const next=offset+i*size,id=path+':'+next;
     if(next>end||next>=source.size||blocks.has(id)||pending.has(id))continue;
     source.ahead++;
@@ -126,10 +127,14 @@ async function cached(source){
   return path;
 }
 async function readRange(url,start,end,headers={}){
+  const read=()=>fetchRange(url,start,end,headers);
+  return headers['X-Goog-Api-Key']?guestRead(read):read();
+}
+async function fetchRange(url,start,end,headers){
   const response=await fetch(url,{headers:{...headers,Range:'bytes='+start+'-'+end},cache:'no-store',
     // A website-restricted Google key needs the origin, never a project URL.
     ...(headers['X-Goog-Api-Key']?{credentials:'omit',referrerPolicy:'strict-origin',redirect:'error'}:{credentials:'same-origin'}),
-    signal:AbortSignal.timeout(30000)});
+    signal:AbortSignal.timeout(headers['X-Goog-Api-Key']?12000:30000)});
   if(response.status!==206){
     await response.body?.cancel();
     throw Object.assign(Error('Playback requires byte ranges (HTTP '+response.status+').'),{status:response.status});
@@ -427,6 +432,11 @@ export async function driveSource(id,fail,publicRef=null){
     }
     catch(e){
       if(!publicRef&&e.status===401&&account===grant)grant=null;
+      if(publicRef){
+        const message=e.status===403?'Google declined direct playback (403).':
+          e.status===429?'Drive is busy (429). Try again later.':'The public Drive stream was interrupted.';
+        throw Object.assign(Error(message),{publicMedia:true});
+      }
       if(e.status===403||e.status===429)throw Error('Check Drive access and quota. Retry later.');
       throw Error('Drive playback interrupted. Reconnect in Media Pool.');
     }

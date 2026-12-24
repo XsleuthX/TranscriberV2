@@ -19,6 +19,7 @@ const delay=Number(process.env.DRIVE_DELAY_MS||0);
 const heavy=process.env.HIGH_BITRATE==='1';
 const errors=[];
 let browser,cdn,server,video,origin,noCors=false,deny=false;
+let guestFailure='',pickerOrigins=[],previewRequests=0;
 let metrics,needsPicker=false,guest=false,guestBytes=0,writes=0,viewerUrl;
 function fresh(){return {providerBytes:0,ranges:0,appMedia:0,appApi:0,redirects:0,serverReads:0,connections:0};}
 function generate(cmd,args){
@@ -73,7 +74,15 @@ try{
       }
       if(anonymous&&(!guest||req.headers['x-goog-drive-resource-keys']!==id+'/test_key'))return res.writeHead(404).end('{}');
       if(needsPicker||(!anonymous&&!owner)||!req.url.startsWith('/drive/v3/files/'+id+'?'))return res.writeHead(403).end();
-      if(anonymous&&req.url.includes('alt=media'))guestBytes++;
+      if(anonymous&&req.url.includes('alt=media')){
+        guestBytes++;
+        if(guestFailure==='once'){
+          guestFailure='';
+          res.removeHeader('Access-Control-Allow-Origin');
+          return res.writeHead(503).end();
+        }
+        if(guestFailure==='forbidden')return res.writeHead(403).end('{}');
+      }
       if(!req.url.includes('alt=media'))return res.end(JSON.stringify({ownedByMe:owner,resourceKey:'test_key',name:'Drive interview',id,mimeType:mov?'video/quicktime':'video/mp4',size:String(video.length),capabilities:{canDownload:true,canShare:owner}}));
     }else if(req.headers.authorization||req.headers.cookie||!req.url.startsWith('/proxy.mp4?signature=')){
       errors.push('Unexpected credential or provider target');return res.writeHead(403).end();
@@ -153,8 +162,18 @@ try{
     },i);
     await context.route('https://accounts.google.com/gsi/client',r=>r.fulfill({contentType:'text/javascript',body:
       "window.google={accounts:{oauth2:{initTokenClient:opts=>({requestAccessToken:params=>{if(opts.scope!=='https://www.googleapis.com/auth/drive.file'||opts.include_granted_scopes!==false||params.prompt!=='select_account')throw Error('Unexpected Google grant');opts.callback({access_token:'fixture',scope:opts.scope,expires_in:3600})}})}}}"}));
+    await context.route('https://docs.google.com/picker',r=>{
+      pickerOrigins.push(r.request().headers().referer);
+      return r.fulfill({contentType:'text/html',body:'Folder picker'});
+    });
+    await context.route('https://drive.google.com/file/**',r=>{
+      previewRequests++;
+      assert.equal(r.request().url(),'https://drive.google.com/file/d/'+id+'/preview?resourcekey=test_key');
+      assert.equal(r.request().headers().referer,undefined);
+      return r.fulfill({contentType:'text/html',body:'Drive preview fixture'});
+    });
     await context.route('https://apis.google.com/js/api.js',r=>r.fulfill({contentType:'text/javascript',body:
-      "window.gapi={load:(api,opts)=>{google.picker={Action:{PICKED:'picked'},ViewId:{DOCS:'docs'},DocsView:class{setIncludeFolders(){return this} setMimeTypes(){return this}},PickerBuilder:class{setAppId(){return this}setDeveloperKey(){return this}setOAuthToken(){return this}setOrigin(){return this}addView(){return this}setCallback(fn){this.fn=fn;return this}build(){return this}setVisible(){this.fn({action:'picked',docs:[{id:'fixtureDriveFile'}]})}}};opts.callback()}}"}));
+      "window.gapi={load:(api,opts)=>{google.picker={Action:{PICKED:'picked'},ViewId:{DOCS:'docs'},DocsView:class{setIncludeFolders(){return this} setMimeTypes(){return this}setParent(id){this.parent=id;return this}setSelectFolderEnabled(v){this.folder=v;return this}},PickerBuilder:class{setAppId(){return this}setDeveloperKey(){return this}setOAuthToken(){return this}setOrigin(v){if(v!==location.origin)throw Error('Unexpected Picker origin');return this}addView(v){this.view=v;return this}setCallback(fn){this.fn=fn;return this}build(){return this}setVisible(){const f=document.createElement('iframe');f.src='https://docs.google.com/picker';f.onload=()=>{f.remove();this.fn({action:'picked',docs:[this.view.folder?{id:'folder_1',name:'Interviews',mimeType:'application/vnd.google-apps.folder'}:{id:'fixtureDriveFile'}]})};document.body.append(f)}}};opts.callback()}}"}));
     await context.route('https://lh3.googleusercontent.com/**',route=>route.fulfill({contentType:'image/png',headers:{'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'Authorization'},body:readFileSync(path.join(dir,'thumb.png'))}));
     const page=await context.newPage();
     page.on('pageerror',e=>errors.push(e.message));
@@ -318,6 +337,10 @@ try{
     await lib.getByRole('searchbox').fill('missing');await lib.getByRole('searchbox').press('Enter');
     await expect(lib.getByText('No matches')).toBeVisible();
     await btn(ownerPage,'Folders').click();
+    await btn(ownerPage,'Choose folder').click();
+    await expect(lib.getByLabel('Drive path').getByRole('button',{name:'Interviews'})).toBeVisible();
+    assert.equal(pickerOrigins.at(-1),origin+'/');
+    await lib.getByLabel('Drive path').getByText('Folders').click();
     await btn(ownerPage,'Open Interviews').click();
     await expect(lib.locator('.ik-item')).toContainText('Drive interview');
     await lib.getByTitle('Thumbnail grid').click();
@@ -333,17 +356,41 @@ try{
     await expect(ownerPage.getByText(/Guest playback verified/)).toBeVisible({timeout:12000});
     assert.equal(writes,1);
     await expect(ownerPage.locator('.collab-panel')).toContainText('Shared revision 2',{timeout:18000});
+    guestFailure='once';
     const before=guestBytes;
     const guestPage=await pageFor(viewerUrl,3);
     await ready(guestPage);
     await guestPage.locator('.viewer button[title="Play"]').first().click();
     await guestPage.waitForFunction(()=>document.querySelector('.viewer video')?.currentTime>.3);
-    assert.ok(guestBytes>before);
+    assert.ok(guestBytes>=before+2);
+    assert.equal(guestFailure,'');
     await expect(guestPage.locator('.shared-playback')).toHaveCount(0);
     assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
-    await guestPage.context().close();guest=false;
+    await guestPage.context().close();
+    guestFailure='forbidden';
+    const startDenied=guestBytes;
+    const denied=await pageFor(viewerUrl,5);
+    await expect(btn(denied,'Drive preview')).toBeVisible({timeout:15000});
+    await expect(denied.locator('.shared-playback')).toContainText('403');
+    assert.equal(guestBytes,startDenied+1);
+    assert.equal(previewRequests,0);
+    await btn(denied,'Drive preview').click();
+    await expect(denied.frameLocator('.guest-preview iframe').getByText('Drive preview fixture')).toBeVisible();
+    await btn(denied,'Close preview').click();
+    assert.equal(previewRequests,1);
+    guestFailure='';
+    await btn(denied,'Retry guest playback').click();
+    await ready(denied);
+    await expect(denied.locator('.shared-playback')).toHaveCount(0);
+    assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
+    await denied.context().close();guest=false;
     const revoked=await pageFor(viewerUrl,4);
     await expect(btn(revoked,'Connect Google Drive')).toBeVisible({timeout:15000});
+    await expect(btn(revoked,'Drive preview')).toHaveCount(0);
+    await driveLogin(revoked);
+    await btn(revoked,'Choose from Google Drive').click();
+    await expect.poll(()=>pickerOrigins.length).toBeGreaterThanOrEqual(2);
+    assert.ok(pickerOrigins.every(ref=>ref===origin+'/'));
     await revoked.context().close();
     await ownerPage.context().close();
     console.log('Drive grid, folders, paging, search, owner confirmation, anonymous guest playback and revoked access passed.');

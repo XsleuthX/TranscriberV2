@@ -1,4 +1,4 @@
-# Direct media playback in Transcriber v10.4.5
+# Direct media playback in Transcriber v10.4.6
 
 Use **Media Pool → Iconik** for the primary source. **Google Drive** can hold
 a second copy or supply a separate video. The collaboration project stores
@@ -108,9 +108,9 @@ If the tab cannot reach the local server, restart the launcher and choose
 
 The shared hosted app accepts settings from the server environment only. The
 configuration form is disabled for hosted or password-protected workspaces.
-The Picker key is used in browsers, so restrict it to the Picker API and trusted
-website origins. Keep the OAuth client secret out of the app.
-See [Google Picker setup](https://developers.google.com/workspace/drive/picker/guides/sample).
+The Picker key is used in browsers. Allow your trusted app origins and
+`https://docs.google.com/*` for the Google-hosted picker. Keep the OAuth
+client secret out of the app. See [Google Picker setup](https://developers.google.com/workspace/drive/picker/guides/web-picker-sample).
 
 Use a browser-compatible MP4 with H.264 and AAC for the widest compatibility.
 Use **Google Drive → Sign in to Google Drive → Choose from Google Drive**.
@@ -131,6 +131,18 @@ existing sources. Thumbnails depend on Google making a preview available.
    metadata and a byte range directly from Google. The shared project stores
    the file ID, guest flag and optional Google resource key. No OAuth token
    travels with the project. Each viewer fetches media directly from Drive.
+
+The project ID and invitation key stay in the URL fragment. Changing the
+invitation does not change the app origin. Register only trusted websites,
+never the project URL. The workspace password still applies to viewers.
+
+A signed-in editor uses their own file grant first. For guests, anonymous
+metadata can succeed even when Google rejects a media range. The app retries
+temporary transfer errors up to twice. If the file was confirmed public and
+direct playback fails, choose **Drive preview** for Google's own player.
+Google controls availability. The preview is independent of transcript and
+timeline controls. Use **Retry guest playback** to restore synchronized
+playback or **Connect Google Drive** to use a personal account.
 
 Anyone who gets the Drive link can view and download the file outside this
 project. **Stop using link in project** only removes the project reference
@@ -162,12 +174,14 @@ Configure Google OAuth consent, including test users if needed. Create a Web
 application OAuth client and add the exact JavaScript origins you use,
 including the scheme and port. For example, the Windows launcher uses
 `http://127.0.0.1:3420`. Add the HTTPS staging origin separately. Create
-a browser API key restricted to your app's allowed origins and Google Picker API.
+a browser API key restricted to Google Picker API. Include the app and
+`https://docs.google.com/*` in its website restrictions.
 For guest playback, also authorize Google Drive API on this key or provide a
 separate website-restricted Drive API key below. Allow the app origin, e.g.
 `https://transcriberv2.onrender.com/*`. Guest requests send only the site
-origin as their referrer. A blocked key prevents guest
-access. Signed-in playback continues to use OAuth.
+origin as their referrer. If Picker reports an invalid developer key,
+check both allowed websites, the selected APIs and the Google Cloud project.
+A blocked Drive key prevents guest access. Signed-in playback continues to use OAuth.
 
 Populate these settings in the host environment or a private `app/.env`
 file and restart the app. These settings are visible to the browser.

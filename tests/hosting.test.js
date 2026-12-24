@@ -53,7 +53,10 @@ test('hosted app gates files and APIs, signs in, rejects foreign origins, then s
   assert.equal(login.status, 303); const cookie = login.headers.get('set-cookie').split(';')[0];
   assert.match(login.headers.get('set-cookie'), /HttpOnly/);
   assert.equal((await fetch(base + '/api/keys', { headers: { cookie } })).status, 200);
-  assert.match(await (await fetch(base, { headers: { cookie } })).text(), /<html/);
+  const shell=await fetch(base, { headers: { cookie } });
+  assert.equal(shell.headers.get('referrer-policy'),'strict-origin');
+  assert.match(await shell.text(), /<html/);
+  assert.equal((await fetch(base)).headers.get('referrer-policy'),'same-origin');
   assert.equal((await fetch(base + '/auth/logout', { method: 'POST', headers: { cookie }, redirect: 'manual' })).status, 303);
   assert.equal((await fetch(base + '/api/keys', { headers: { cookie } })).status, 401);
 });

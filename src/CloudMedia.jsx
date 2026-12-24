@@ -1,5 +1,6 @@
 import React,{useEffect,useRef,useState} from 'react';
 import {iconikRequest} from './IconikImport.jsx';
+import {driveViewURL} from './drive-sharing.js';
 import DriveLibrary from './DriveLibrary.jsx';
 import DriveSetup from './DriveSetup.jsx';
 import {driveCacheState,bufferDriveClip} from './cloud-media.js';
@@ -78,7 +79,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       if(entry.kind==='iconik'&&canDrive(asset))return void connect(key,{driveFirst:true});
       forgetSource(entry.url);entry.url=null;
       patchAsset(key,{url:null,offline:true});
-      show(key,{label:'Reconnect',error:message});
+      show(key,{label:'Reconnect',error:message,preview:!!entry.guest});
     };
     show(key,{label:'Connecting…'});
     let url;
@@ -97,12 +98,21 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       if(!url&&asset.drive){
         entry.kind='drive';
         if(prepared)url=prepared.url;
+        // Keep an authorized owner on their own stream. Only a browser
+        // without a usable grant takes the public path.
         else if(asset.drive.guest){
-          try{
-            url=(await driveSource(asset.drive.id,fail,asset.drive)).url;
-            entry.guest=true;
-          }catch(error){
-            if(!driveReady())throw error;
+          if(driveReady()){
+            try{url=(await driveSource(asset.drive.id,fail)).url;}
+            catch{if(!current())return;}
+          }
+          if(!url){
+            try{
+              url=(await driveSource(asset.drive.id,fail,asset.drive)).url;
+              entry.guest=true;
+            }catch(error){
+              entry.guest=!!error.publicMedia;
+              throw error;
+            }
           }
         }
         if(!url)url=(await driveSource(asset.drive.id,fail)).url;
@@ -132,7 +142,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
     if(entry.kind==='iconik'&&canDrive(history.current.media[key]))return void connect(key,{driveFirst:true});
     forgetSource(url);entry.url=null;
     patchAsset(key,{url:null,offline:true});
-    show(key,{label:'Reconnect',error:'Playback failed. Reconnect or select a compatible MP4.'});
+    show(key,{label:'Reconnect',preview:!!entry.guest,error:'Playback failed. Reconnect or select a compatible MP4.'});
     notify('Playback failed. Open Media Pool to reconnect.');
   }
   useEffect(()=>{
@@ -189,12 +199,39 @@ function projectSources(media){
   return Object.entries(media).filter(([,m])=>cloudIdentity(m)&&!m.sharedFile);
 }
 
+function GuestActions({asset,canPreview,retry}){
+  const [viewing,setViewing]=useState(false);
+  const dialog=useRef(null);
+  useEffect(()=>{
+    if(viewing)dialog.current?.showModal();
+  },[viewing]);
+  return <>
+    <button className="btn sm" title={asset.name} onClick={retry}>Retry guest playback</button>
+    {canPreview&&<>
+      <button className="btn sm" title={asset.name} onClick={()=>setViewing(true)}>Drive preview</button>
+      {viewing&&<dialog className="guest-preview" aria-label="Google Drive preview" ref={dialog}
+        onKeyDown={e=>e.stopPropagation()} onClose={()=>setViewing(false)}>
+        <header><strong>{asset.name}</strong><button className="btn sm" onClick={()=>dialog.current.close()}>Close preview</button></header>
+        <iframe title="Google Drive video" src={driveViewURL(asset.drive,true)}
+          referrerPolicy="no-referrer" allowFullScreen/>
+        <footer>Google controls this preview. It won’t follow transcript edits or timeline seeks.
+          <a target="_blank" rel="noreferrer" href={driveViewURL(asset.drive)}>Open in Drive ↗</a>
+        </footer>
+      </dialog>}
+    </>}
+  </>;
+}
+
 export function SharedPlayback({media,cloud,activeAsset,open}){
   const missing=projectSources(media).filter(([key,m])=>!m.url&&cloud.status[key]?.label!=='Connecting…');
   if(!missing.length)return null;
+  const guest=missing.find(([key,m])=>key===activeAsset&&m.drive?.guest)||missing.find(([,m])=>m.drive?.guest);
+  const status=guest&&cloud.status[guest[0]];
   return <div className="shared-playback">
     <strong>{missing.length} offline {missing.length===1?'source':'sources'}</strong>
-    <span>Connect your own account to play shared media.</span>
+    <span>{guest?(status?.error||'Public Drive video unavailable.'): 'Connect your own account to play shared media.'}</span>
+    {guest&&<GuestActions key={guest[0]+cloudIdentity(guest[1])} asset={guest[1]} canPreview={status?.preview}
+      retry={()=>cloud.connect(guest[0],{driveFirst:true})}/>}
     {['iconik','drive'].map(provider=>{
       const list=missing.filter(([,m])=>m[provider]);
       if(!list.length)return null;
@@ -211,7 +248,7 @@ export function ProjectAccess({media,cloud,source}){
   const pending=entries.filter(([,m])=>!m.url);
   return <div className="project-access" role="status">
     {!pending.length?'All linked sources are playable. Choose Done to return to the project.':<>
-      <strong>{source==='drive'?'Sign in, then choose any files still offline in Google Drive.':'Sign in to reconnect these Iconik assets.'}</strong>
+      <strong>{source==='drive'&&pending.some(([,m])=>m.drive.guest)?'Retry the public link or sign in for individual access.':source==='drive'?'Sign in, then choose any files still offline in Google Drive.':'Sign in to reconnect these Iconik assets.'}</strong>
       <div>If access is denied, ask the owner to share {source==='drive'?'the file with downloads enabled':'the asset and its proxy'} with your account.</div>
       {pending.map(([key,m])=><div key={key}><b>{m.name}</b> · {cloud.status[key]?.error||cloud.status[key]?.label||'Offline'}</div>)}
       <button className="btn sm" disabled={pending.some(([key])=>cloud.status[key]?.label==='Connecting…')}
