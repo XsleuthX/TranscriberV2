@@ -6,7 +6,33 @@ import DriveSetup from './DriveSetup.jsx';
 import {driveCacheState,bufferDriveClip,drivePolicy,setDriveMode,driveActivity,driveFeedback,driveReads,driveError} from './cloud-media.js';
 import {disconnectDrive,driveSettings,bindFailures,cloudIdentity,driveReady,driveSource,forgetSource,iconikSource,prepareDrive,signInDrive,sourceSize} from './cloud-media.js';
 
-export function DrivePlayback({videoRef,url,failure,retry,position,asset,openDrive}){
+// Navigation is one-way. Google owns playback inside the cross-origin frame.
+// Batch rapid clicks and remount even when the same word is selected again.
+export function DriveGuestViewer({drive,time,request,position,reason,retry,openDrive,name,stageRef,width,height}){
+  const [target,setTarget]=useState({time,request});
+  useEffect(()=>{
+    const timer=setTimeout(()=>setTarget({time,request}),280);
+    return ()=>clearTimeout(timer);
+  },[time,request]);
+  return <>
+    <div className="vhead"><strong>Drive preview</strong> · {name}</div>
+    <div className="vstage" aria-label="Source player" ref={stageRef} style={{width,height,alignSelf:'center'}}>
+      <iframe className="drive-inline" key={target.request} title="Google Drive video"
+        src={driveViewURL(drive,true,target.time)} referrerPolicy="no-referrer" allowFullScreen/>
+    </div>
+    <div className="vbar drive-cue">
+      <div role="status"><strong>Target {position}</strong> · Press Play in Drive after a jump.</div>
+      <div>Click a word or subtitle to jump. Highlighting stays on your selection.</div>
+      <div className="drive-cue-actions">
+        <button type="button" className="btn sm" title={reason||'Return to synchronized playback'} onClick={retry}>Retry direct playback</button>
+        <button type="button" className="btn sm" onClick={openDrive}>Connect Google Drive</button>
+        <a href={driveViewURL(drive,false,time)} rel="noreferrer" target="_blank">Open in Drive ↗</a>
+      </div>
+    </div>
+  </>;
+}
+
+export function DrivePlayback({videoRef,url,failure,retry,position,asset,openDrive,onPreview}){
   const [open,setOpen]=useState(false);
   const [stats,setStats]=useState({});
   const [issue,setIssue]=useState('');
@@ -75,6 +101,7 @@ export function DrivePlayback({videoRef,url,failure,retry,position,asset,openDri
       {!stats.audio?'Reading media…':<>
         <div>{policy.guest?'Public Drive':'Signed-in Drive'} · {policy.retries} retries</div>
         <div title="Video requests from this tab for this file, including retries. Cached reads are excluded.">Media requests · {reads.burst} in 10s · {reads.minute} in 60s</div>
+        {onPreview&&<button type="button" onClick={onPreview}>Use Drive preview</button>}
         <div>File average · {stats.rate} Mbps</div>
         <div>Buffered · {stats.ahead} s ahead</div>
         <div>Stalls · {stats.stalls} ({stats.seconds} s)</div>
@@ -118,7 +145,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
       if(entry.kind==='iconik'&&canDrive(asset))return void connect(key,{driveFirst:true});
       forgetSource(entry.url);entry.url=null;
       patchAsset(key,{url:null,offline:true});
-      show(key,{label:'Reconnect',error:message,preview:!!entry.guest});
+      show(key,{label:'Reconnect',error:message,preview:!!entry.guest,identity});
     };
     show(key,{label:'Connecting…'});
     let url;
@@ -182,7 +209,7 @@ export function useCloudMedia({media,history,patchAsset,ready,notify}){
     if(entry.kind==='iconik'&&canDrive(history.current.media[key]))return void connect(key,{driveFirst:true});
     forgetSource(url);entry.url=null;
     patchAsset(key,{url:null,offline:true});
-    show(key,{label:'Reconnect',preview:!!entry.guest,error:issue?.message||'Playback failed. Reconnect or select a compatible MP4.'});
+    show(key,{label:'Reconnect',identity:entry.identity,preview:!!issue?.publicMedia&&!!entry.guest,error:issue?.message||'Playback failed. Reconnect or select a compatible MP4.'});
     notify('Playback failed. Open Media Pool to reconnect.');
   }
   useEffect(()=>{
@@ -262,8 +289,8 @@ function GuestActions({asset,canPreview,retry}){
   </>;
 }
 
-export function SharedPlayback({media,cloud,activeAsset,open}){
-  const missing=projectSources(media).filter(([key,m])=>!m.url&&cloud.status[key]?.label!=='Connecting…');
+export function SharedPlayback({media,cloud,activeAsset,open,previewing}){
+  const missing=projectSources(media).filter(([key,m])=>!(previewing&&key===activeAsset)&&!m.url&&cloud.status[key]?.label!=='Connecting…');
   if(!missing.length)return null;
   const guest=missing.find(([key,m])=>key===activeAsset&&m.drive?.guest)||missing.find(([,m])=>m.drive?.guest);
   const status=guest&&cloud.status[guest[0]];

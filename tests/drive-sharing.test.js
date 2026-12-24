@@ -76,6 +76,9 @@ test('Public metadata and a failed range are reported as unverified playback',as
   const result=await enableFile(await review(),auth,'browser',async()=>{throw Error('Blocked range');});
   assert.equal(result.verified,false);
   assert.equal(driveViewURL(result.ref,true),'https://drive.google.com/file/d/clip/preview?resourcekey=resource_1');
+  assert.equal(driveViewURL(result.ref,true,1850.8),'https://drive.google.com/file/d/clip/preview?resourcekey=resource_1&t=1850s');
+  assert.equal(driveViewURL({id:'clip',guest:true},false,96.25),'https://drive.google.com/file/d/clip/view?t=96s');
+  for(const t of [0,-3,NaN,Infinity,'5&foo=1'])assert.equal(driveViewURL(result.ref,true,t),driveViewURL(result.ref,true));
   assert.equal(driveViewURL({id:'clip',guest:true}),'https://drive.google.com/file/d/clip/view');
   assert.throws(()=>driveViewURL({id:'clip'}));
   assert.throws(()=>driveViewURL({id:'../x',guest:true}));

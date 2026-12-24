@@ -38,6 +38,12 @@ body:has(.tx .collab-shade,.tx .ovl) .team-overlay{display:none}
 .tx .guest-preview strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
 .tx .guest-preview footer{margin-top:12px;color:#465873}
 .tx .guest-preview a,.tx .guest-preview button{flex-shrink:0}
+.tx .drive-inline{display:block;width:100%;height:100%;border:0}
+.tx .vbar.drive-cue{align-items:stretch;flex-direction:column;gap:4px;white-space:normal;font-size:11px;line-height:1.45;color:var(--ink-dim);border-radius:0 0 10px 10px}
+.tx .drive-cue strong{color:var(--ink);font-variant-numeric:tabular-nums}
+.tx .drive-cue-actions{display:flex;gap:5px;align-items:center;flex-wrap:wrap;margin-top:3px}
+.tx .drive-cue-actions a{color:#2458ad;padding:4px}
+.tx .drive-cue-actions .btn.sm{font-size:11px;padding:4px 6px}
 .tx .project-access{max-height:24vh;overflow:auto;overflow-wrap:anywhere}
 .tx .project-access button{margin-top:5px}
 

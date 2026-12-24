@@ -57,7 +57,7 @@ import './editor-layout.css';
 import { ProducerNoteEditor, CardShelf, CaptionEditor, Filmstrip, trackLabel, trackColor } from './TimelineTools.jsx';
 import { defaultTracks, newMediaTrack, gapAt, rippleGap, adjacentCut, snapEdit, mainCut, insertAtCut, reorderMain, storyDestination, sequenceShot, independentText } from './timeline.js';
 import ProgramMonitor from './ProgramMonitor.jsx';
-import {useCloudMedia,DriveImport,DrivePlayback,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
+import {useCloudMedia,DriveImport,DrivePlayback,DriveGuestViewer,SharedPlayback,ProjectAccess} from './CloudMedia.jsx';
 import BrowserAudioPanel from './BrowserAudioPanel.jsx';
 import {prepareCloudAudio,demuxLocal} from './browser-audio.js';
 import {cloudIdentity,driveSource,isDriveSource,clearMediaCache,driveError,clearDriveError,drivePolicy} from './cloud-media.js';
@@ -1377,6 +1377,19 @@ export default function Transcriber() {
   });
   const sharedReadOnly = !!collaboration.target && (!collaboration.ready || !canEdit(collaboration.role));
   const cloud=useCloudMedia({media,history,patchAsset,ready:restored&&(!collaboration.target||collaboration.ready),notify:setToast});
+  // This viewer's playback route and requests never enter the shared document.
+  const [guestRoute,setGuestRoute]=useState(null);
+  const [guestRequest,setGuestRequest]=useState(0);
+  const guestStatus=cloud.status[activeAsset];
+  const publicVideo=!!(collaboration.target&&collaboration.ready&&cur.drive?.guest&&!cur.sharedFile&&
+    !youtubeId&&cur.mediaKind!=='audio'&&!cur.mimeType?.startsWith('audio/'));
+  const guestStream=publicVideo&&!!videoUrl&&drivePolicy(videoUrl).guest;
+  const embedded=ws!=='multi'&&publicVideo&&(videoUrl?guestStream&&guestRoute?.url===videoUrl:
+    !!guestStatus?.preview&&guestStatus.identity===cloudIdentity(cur));
+  useEffect(()=>{setGuestRoute(null);},[activeAsset,videoUrl,publicVideo]);
+  useEffect(()=>{
+    if(embedded){setPlaying(false);setPlayQ(null);}
+  },[embedded]);
   const [proxyRequest,setProxyRequest]=useState(0);
   const onSharedUpload = (assetKey, sharedFile) => setMedia(current => {
     if (!current[assetKey]) return current;
@@ -1641,6 +1654,7 @@ export default function Transcriber() {
   playbackTime.current=time;
   useEffect(() => {
     if (!playing || ws === "multi") return;
+    if(embedded){setPlaying(false);setPlayQ(null);return;}
     let lastUpdate=0;
     lastRef.current = performance.now();
     const tick = (now) => {
@@ -1687,7 +1701,7 @@ export default function Transcriber() {
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [playing, playbackSource, duration, playQ, ws, mtlDur, rate]);
+  }, [playing, playbackSource, duration, playQ, ws, mtlDur, rate, embedded]);
 
   useEffect(() => {
     const v = videoRef.current;
@@ -1698,8 +1712,11 @@ export default function Transcriber() {
   }, [vol, muted, rate, playbackSource]);
 
   // Changing workspace stops playback and clears source-range preview queues.
+  const previousWorkspace=useRef(ws);
   useEffect(() => {
-    setPlaying(false); setPlayQ(null); setTime(0);
+    setPlaying(false); setPlayQ(null);
+    if(!embedded||previousWorkspace.current==='multi')setTime(0);
+    previousWorkspace.current=ws;
     videoRef.current?.pause();
     if (youtubeId && videoRef.current) videoRef.current.currentTime = 0;
   }, [ws]);
@@ -1712,9 +1729,11 @@ export default function Transcriber() {
     seekTick.current += 1;
     const c = Math.max(0, Math.min(t, ws === 'multi' ? mtlDur : duration));
     setTime(c);
+    if(embedded){setGuestRequest(n=>n+1);return;}
     if (ws !== 'multi' && videoRef.current && playbackSource) videoRef.current.currentTime = c;
-  }, [duration, playbackSource, ws, mtlDur]);
+  }, [duration, playbackSource, ws, mtlDur, embedded]);
   const toggle = useCallback(() => {
+    if(embedded){setToast('Use the Play button in Drive preview.');return;}
     if (youtubeId && !videoRef.current) {
       setToast('Wait for the YouTube player to connect, or use its Retry button.');
       return;
@@ -1734,7 +1753,7 @@ export default function Transcriber() {
       });
     }
     setPlaying(p => !p);
-  }, [playing, playbackSource, youtubeId, ws, mtlDur, duration, time, seek]);
+  }, [playing, playbackSource, youtubeId, ws, mtlDur, duration, time, seek, embedded]);
   useEffect(() => { toggleRef.current = toggle; }, [toggle]);
 
   const activeIn = useCallback(
@@ -4614,6 +4633,15 @@ export default function Transcriber() {
   },[fallbackSamples,videoUrl]);
   const player = (<Viewer audioOnly={audioOnly} openDrive={()=>setModal({kind:'pool',source:'drive',reconnect:activeAsset})} onCloudError={code=>cloud.failed(activeAsset,videoUrl,code)} poolOpen={poolOpenV} assetCount={assets.length} key={ws === 'multi' ? 'program' : activeAsset + ':' + videoUrl}
                 mediaInfo={cur} youtubeId={youtubeId} setPlaying={setPlaying} notify={setToast}
+                previewGuest={guestStream?(at,reason)=>{
+                  videoRef.current?.pause();setTime(at);setPlaying(false);setPlayQ(null);
+                  setGuestRoute({url:videoUrl,reason});
+                  if(reason)setToast('Direct playback interrupted. Switched to Drive preview.');
+                }:null}
+                guestEmbed={embedded?{request:guestRequest,reason:guestRoute?.reason||guestStatus?.error,retry:()=>{
+                  if(!videoUrl)return void cloud.connect(activeAsset,{driveFirst:true});
+                  clearDriveError(videoUrl,true);setGuestRoute(null);
+                }}:null}
                 videoRef={videoRef} videoUrl={audioOnly?(drivePreview?.source===videoUrl?drivePreview.url:null):videoUrl} playing={playing} toggle={toggle}
                 time={time} duration={ws === 'multi' ? mtlDur : duration} seek={seek} setTime={setTime}
                 stage={ws === 'multi' ? <ProgramMonitor openPool={() => setModal({kind:'pool'})} doc={programDoc} media={media} time={time} playing={playing}
@@ -4845,7 +4873,7 @@ export default function Transcriber() {
       </div>
 
       <CollaborationWorkspace collaboration={collaboration} document={documentState} context={teamContext} onNavigate={navigateTeam} />
-      {collaboration.target&&collaboration.ready&&<SharedPlayback media={media} cloud={cloud} activeAsset={activeAsset}
+      {collaboration.target&&collaboration.ready&&<SharedPlayback media={media} cloud={cloud} activeAsset={activeAsset} previewing={embedded}
         open={(source,reconnect)=>{setPlaying(false);if(ws!=='multi'&&media[activeAsset]?.url==null)setActiveAsset(reconnect);setModal({kind:'pool',source,reconnect});}}/>}
       <div className="body">
         {/* viewer — resizable, only where the work surface is text */}
@@ -7335,6 +7363,7 @@ function VirtualList({ count, estimate = 64, overscan = 6, always = [], scrollTo
  * they are never covered.
  */
 function Viewer({
+  guestEmbed, previewGuest,
   videoRef, videoUrl, playing, toggle, time, duration, seek, setTime, caption,
   vol, setVol, muted, setMuted, rate, setRate, cc, setCc, follow, setFollow, name, onMeta,
   formatTime, tcDur, stage, poolOpen, assetCount, audioOnly, onCloudError, openDrive, mediaInfo = {}, youtubeId, setPlaying, notify,
@@ -7369,9 +7398,14 @@ function Viewer({
       }
       // Retain the verified source and the requested position for manual retry.
       recovering.current=null;
+      if(previewGuest)return previewGuest(at,issue?.message||'Drive playback interrupted.');
       setPlaying(false);setTime(at);
       setDriveFailure({message:issue?.message||'Drive playback interrupted.'});
       return;
+    }
+    if(previewGuest&&issue?.publicMedia){
+      recovering.current=null;
+      return previewGuest(at,issue.message);
     }
     if(recovering.current)setTime(at);
     recovering.current=null;
@@ -7430,11 +7464,13 @@ function Viewer({
     window.addEventListener('resize',resize);
     resize();
     return () => { observer.disconnect(); window.removeEventListener('resize', resize); };
-  }, [stage,poolOpen,assetCount]);
-  const ratio = (youtubeId || format.audio) ? 16 / 9 : format.width / format.height;
+  }, [stage,poolOpen,assetCount,!!guestEmbed]);
+  const ratio = (youtubeId || format.audio || guestEmbed) ? 16 / 9 : format.width / format.height;
   const maxHeight=ratio<1&&poolOpen?Math.min(space.height,space.portraitCap??space.height):space.height;
   const stageWidth = Math.min(space.width, (youtubeId ? Math.max(200,maxHeight) : maxHeight) * ratio);
   const MediaTag = audioOnly||format.audio ? 'audio' : 'video';
+  if(guestEmbed)return <DriveGuestViewer {...guestEmbed} drive={mediaInfo.drive} name={name} time={time}
+    position={formatTime(time)} openDrive={openDrive} stageRef={stageRef} width={stageWidth} height={stageWidth/ratio}/>;
   const metadata = el => {
     const width = el.videoWidth || 0, height = el.videoHeight || 0;
     const audio = !width || !height;
@@ -7482,7 +7518,8 @@ function Viewer({
         )}
         {!youtubeId && format.audio && <div className="vnone" role="img" aria-label="Audio media"><Volume2 size={46} /><span>{audioOnly?'Audio preview · Video unavailable':'Audio'}</span></div>}
         {!youtubeId && cc && caption && <div className="vcc"><span>{caption}</span></div>}
-        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback openDrive={openDrive} videoRef={videoRef} url={videoUrl} asset={mediaInfo} failure={driveFailure} retry={()=>retryDrive(videoRef.current,time,false)} position={formatTime(time)}/>}
+        {!preview&&videoUrl&&isDriveSource(videoUrl)&&<DrivePlayback openDrive={openDrive} videoRef={videoRef} url={videoUrl} asset={mediaInfo} failure={driveFailure} retry={()=>retryDrive(videoRef.current,time,false)} position={formatTime(time)}
+          onPreview={previewGuest?()=>previewGuest(videoRef.current?.currentTime??time):null}/>}
       </div>}
 
       <ViewerTransport deferScrub={!preview&&!stage&&drivePolicy(videoUrl).guest} {...{videoRef,playing,time,duration,seek,formatTime,tcDur}} toggle={driveFailure?()=>retryDrive(videoRef.current,time,true):toggle} native={!stage&&!!videoUrl&&!youtubeId}/>

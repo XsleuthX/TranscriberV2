@@ -145,12 +145,23 @@ metadata can succeed even when Google rejects a media range. The app retries
 readable transient server errors up to twice. Two consecutive unreadable
 public media responses pause new network reads for that source for 30
 seconds, unless you explicitly retry. The player retains the position
-and does not start a second automatic reload cycle. Choose **Connect
-Google Drive** to use your own grant if you have access to the file. If the file was confirmed public and
-direct playback fails, choose **Drive preview** for Google's own player.
-Google controls availability. The preview is independent of transcript and
-timeline controls. Use **Retry guest playback** to restore synchronized
-playback or **Connect Google Drive** to use a personal account.
+and does not start a second automatic reload cycle.
+
+For a confirmed public video in a shared project, the source panel switches
+to **Drive preview** if direct reads fail after recovery or Google declines
+the video request. This only affects the current viewer. To switch manually,
+choose **Drive ⓘ → Use Drive preview**. Google serves the embedded player
+directly and controls availability. A failed public metadata check does
+not automatically load an embed.
+
+The preview requests the selected position rounded down to the whole second.
+Click a transcript word or subtitle to reload the preview at that point, then
+press Play in Drive. Rapid clicks settle on the last selection. Google may
+ignore a start position. The **Target** label shows the app selection.
+The embedded player does not report its clock to Transcriber, so playing or
+scrubbing inside it cannot advance transcript highlighting or drive a
+Timeline sequence. **Retry direct playback** restores the selected position
+when available. **Connect Google Drive** lets you use your own file grant.
 
 Anyone who gets the Drive link can view and download the file outside this
 project. **Stop using link in project** only removes the project reference
@@ -232,9 +243,9 @@ When Drive cannot deliver a range, Transcriber can retry in 1 MiB and
 512 KiB pieces. Access denials and quota responses stop the attempt.
 An unreadable cross-origin response can hide the server's status. The
 app reports a possible network or CORS problem in this case. After one
-automatic reconnect, a repeated interruption keeps the playhead and
-offers **Retry at** with its timecode. For guest media **Drive preview**
-opens a separate player without synchronized editing.
+automatic reconnect, a repeated interruption keeps the playhead.
+Signed-in viewers can choose **Retry at**. Public video guests can jump to
+the selected time in the inline preview as described under Guest playback.
 
 Smart cache uses up to 2 GiB of local IndexedDB storage across Drive files.
 Guest and signed-in entries are separate. Reopening requires online

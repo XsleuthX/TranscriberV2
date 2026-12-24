@@ -186,7 +186,10 @@ try{
     });
     await context.route('https://drive.google.com/file/**',r=>{
       previewRequests++;
-      assert.equal(r.request().url(),'https://drive.google.com/file/d/'+id+'/preview?resourcekey=test_key');
+      const url=new URL(r.request().url());
+      if(url.searchParams.has('t'))assert.match(url.searchParams.get('t'),/^\d+s$/);
+      url.searchParams.delete('t');
+      assert.equal(url.href,'https://drive.google.com/file/d/'+id+'/preview?resourcekey=test_key');
       assert.equal(r.request().headers().referer,undefined);
       return r.fulfill({contentType:'text/html',body:'Drive preview fixture'});
     });
@@ -225,6 +228,8 @@ try{
     if(long){
       media.offline={...asset,type:'local',drive:undefined,name:'Offline sample'};
       asset.duration=2486;asset.drive={id,guest:true,resourceKey:'test_key'};
+      asset.words=[96.35,480.75,1850.25].map((s,i)=>({s,e:s+1,i,t:'Word'+i,sp:'S1'}));
+      asset.cues=asset.words.map(({s,e,i,t})=>({id:'cue'+i,ws:i,we:i,startOverride:s,endOverride:e,textOverride:t}));
     }
     media.one=asset;
     const document={media,rows:[{id:'r',label:'Opening',cards:[]}],mtl:{tracks:[],clips:[],markers:[]},rules:{},reviews:[],settings:{projectName:'Media test',dictionary:{asr:[],tr:[]},priming:true}};
@@ -375,14 +380,34 @@ try{
     for(const frac of [.66,.28,.85,.48,1850/2486])await editor.mouse.move(x(frac),y,{steps:9});
     const during=blockedSeeks;
     await editor.mouse.up();
-    const retry=editor.getByRole('button',{name:/Retry at/});
+    const retry=editor.getByRole('button',{name:'Retry direct playback'});
     await expect(retry).toBeVisible({timeout:26000});
-    const retained=await retry.innerText();
+    const retained=await editor.locator('.drive-cue strong').innerText();
     console.log('Two public Drive users',JSON.stringify({during,blockedSeeks,retained}));
     assert.equal(during,0,'Drag should update the local timecode only');
     assert.match(retained,/00:30:|00:31:/);
-    await expect(editor.locator('.drive-playback')).toContainText('network or CORS');
-    await expect(editor.locator('.drive-playback').getByRole('button',{name:'Connect Google Drive'})).toBeVisible();
+    await expect(retry).toHaveAttribute('title',/network or CORS/);
+    await expect(editor.locator('.viewer video')).toHaveCount(0);
+    const frame=editor.locator('.viewer iframe.drive-inline');
+    await expect(editor.frameLocator('.viewer iframe.drive-inline').getByText('Drive preview fixture')).toBeVisible();
+    await expect(frame).toHaveAttribute('src',/t=18\d\ds$/);
+    await expect(owner.locator('.viewer iframe')).toHaveCount(0);
+    const beforeJump=previewRequests;
+    await editor.locator('.cue .ctext').first().click();
+    await expect(frame).toHaveAttribute('src',/t=96s$/);
+    await editor.locator('.vtabs .vtab').filter({hasText:'Transcript'}).click();
+    await expect(frame).toHaveAttribute('src',/t=96s$/);
+    await editor.locator('[data-word-index="1"]').first().click();
+    await expect(frame).toHaveAttribute('src',/t=480s$/);
+    await editor.locator('[data-word-index="2"]').first().click();
+    await expect(frame).toHaveAttribute('src',/t=1850s$/);
+    await expect.poll(()=>previewRequests).toBe(beforeJump+3);
+    // Rapid changes, including a return to the same word, request one new frame.
+    await editor.evaluate(()=>{
+      for(const index of [1,0,2])document.querySelector('[data-word-index="'+index+'"]').dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+    });
+    await expect.poll(()=>previewRequests).toBe(beforeJump+4);
+    await expect(frame).toHaveAttribute('src',/t=1850s$/);
     await editor.waitForTimeout(2600);
     assert.equal(blockedSeeks,2,'No automatic reload loop after an unreadable 403');
     const continued=await owner.locator('.viewer video').evaluate(v=>!v.paused&&!v.error&&v.currentTime>31);
@@ -460,9 +485,9 @@ try{
       Object.defineProperty(v,'error',{configurable:true,value:{code:2}});
       v.dispatchEvent(new Event('error'));delete v.error;
     });
-    const retry=p.getByRole('button',{name:/Retry at .*05:57/});
+    const retry=p.getByRole('button',{name:'Retry direct playback'});
     await expect(retry).toBeVisible();
-    await expect(p.locator('.drive-playback').getByRole('button',{name:'Drive preview'})).toBeVisible();
+    await expect(p.locator('.viewer iframe.drive-inline')).toHaveAttribute('src',/t=357s$/);
     await retry.click();
     await p.waitForFunction(()=>{
       const v=document.querySelector('.viewer video');
@@ -484,6 +509,20 @@ try{
     await p.waitForFunction(()=>{const v=document.querySelector('.viewer video');return !v.seeking&&v.readyState>=2&&v.currentTime>2099;});
     assert.equal(guestBytes,filled,'Reload fetched cached media from Drive');
     assert.equal(metrics.appMedia,0);assert.equal(metrics.serverReads,0);
+    await p.getByLabel('Drive playback details').click();
+    await btn(p,'Use Drive preview').click();
+    await expect(p.locator('.viewer iframe.drive-inline')).toHaveAttribute('src',/t=2100s$/);
+    await p.locator('[data-word-index="0"]').first().click();
+    await expect(p.locator('.viewer iframe.drive-inline')).toHaveAttribute('src',/t=96s$/);
+    await p.locator('.vtabs .vtab').filter({hasText:'Subtitle'}).click();
+    await p.locator('.cue .ctext').nth(1).click();
+    await expect(p.locator('.viewer iframe.drive-inline')).toHaveAttribute('src',/t=480s$/);
+    await expect(p.locator('.viewer .vscrub')).toHaveCount(0);
+    await p.keyboard.press('Escape');
+    await p.locator('.drive-cue strong').click();
+    await p.keyboard.press('Space');
+    await p.waitForTimeout(450);
+    await expect(p.locator('.viewer iframe.drive-inline')).toHaveAttribute('src',/t=480s$/);
     guest=false;
     await p.reload();
     await expect(btn(p,'Connect Google Drive')).toBeVisible({timeout:15000});
@@ -569,25 +608,22 @@ try{
     guestFailure='cors';
     const firstBlocked=guestBytes;
     const blocked=await pageFor(viewerUrl,6);
-    await expect(blocked.locator('.shared-playback')).toContainText('network or CORS',{timeout:18000});
+    await expect(btn(blocked,'Retry direct playback')).toHaveAttribute('title',/network or CORS/,{timeout:18000});
     assert.equal(guestBytes-firstBlocked,2,'Persistent CORS failure needs a bounded retry count');
-    await expect(btn(blocked,'Drive preview')).toBeVisible();
+    await expect(blocked.locator('.viewer iframe.drive-inline')).toBeVisible();
     assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
     await blocked.context().close();
     console.log('Persistent CORS error bounded, visible, no automatic relay.');
     guestFailure='forbidden';
     const startDenied=guestBytes;
+    const beforeDenied=previewRequests;
     const denied=await pageFor(viewerUrl,5);
-    await expect(btn(denied,'Drive preview')).toBeVisible({timeout:15000});
-    await expect(denied.locator('.shared-playback')).toContainText('403');
+    await expect(btn(denied,'Retry direct playback')).toHaveAttribute('title',/403/,{timeout:15000});
     assert.equal(guestBytes,startDenied+1);
-    assert.equal(previewRequests,0);
-    await btn(denied,'Drive preview').click();
-    await expect(denied.frameLocator('.guest-preview iframe').getByText('Drive preview fixture')).toBeVisible();
-    await btn(denied,'Close preview').click();
-    assert.equal(previewRequests,1);
+    await expect(denied.frameLocator('.viewer iframe.drive-inline').getByText('Drive preview fixture')).toBeVisible();
+    assert.equal(previewRequests,beforeDenied+1);
     guestFailure='';
-    await btn(denied,'Retry guest playback').click();
+    await btn(denied,'Retry direct playback').click();
     await ready(denied);
     await expect(denied.locator('.shared-playback')).toHaveCount(0);
     assert.equal(metrics.serverReads,0);assert.equal(metrics.appMedia,0);
@@ -595,6 +631,7 @@ try{
     const revoked=await pageFor(viewerUrl,4);
     await expect(btn(revoked,'Connect Google Drive')).toBeVisible({timeout:15000});
     await expect(btn(revoked,'Drive preview')).toHaveCount(0);
+    await expect(revoked.locator('.viewer iframe.drive-inline')).toHaveCount(0);
     await driveLogin(revoked);
     await btn(revoked,'Choose from Google Drive').click();
     await expect.poll(()=>pickerOrigins.length).toBeGreaterThanOrEqual(2);

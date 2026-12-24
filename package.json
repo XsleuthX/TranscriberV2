@@ -1,7 +1,7 @@
 {
   "name": "transcriber",
   "private": true,
-  "version": "10.4.9",
+  "version": "10.5.0",
   "type": "module",
   "scripts": {
     "dev": "node scripts/run.mjs dev",

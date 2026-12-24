@@ -35,11 +35,13 @@ export async function guestRead(read,wait=ms=>new Promise(resolve=>setTimeout(re
   }
 }
 
-export function driveViewURL(drive,embed=false){
+export function driveViewURL(drive,embed=false,seconds=0){
   const ref=sharedDriveReference(drive);
   if(!ref.guest)throw Error('A public Drive link is required.');
   const url=new URL('https://drive.google.com/file/d/'+ref.id+(embed?'/preview':'/view'));
   if(ref.resourceKey)url.searchParams.set('resourcekey',ref.resourceKey);
+  // Drive accepts a whole-second start hint. Never skip the start of a word.
+  if(Number.isFinite(seconds)&&seconds>=1)url.searchParams.set('t',Math.floor(seconds)+'s');
   return url.href;
 }
 
